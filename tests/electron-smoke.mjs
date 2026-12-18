@@ -187,17 +187,18 @@ try {
     };
     return {
       topbar: region('.topbar'),
-      projectName: region('.project-name-input'),
+      projectName: region('.project-name-text'),
+      projectNameInputs: document.querySelectorAll('.topbar input').length,
       tabsInTopbar: document.querySelector('.topbar .sheet-tabs') !== null,
       control: region('.window-control'),
     };
   });
   check(
     titlebarRegions.topbar === 'drag' &&
-      titlebarRegions.projectName === 'no-drag' &&
       titlebarRegions.control === 'no-drag' &&
+      titlebarRegions.projectNameInputs === 0 &&
       titlebarRegions.tabsInTopbar === false,
-    '顶栏是可拖动标题栏，输入框 / 窗口按钮不是拖动区域，标签页不在顶栏',
+    '顶栏是可拖动标题栏，文件名只读不可重命名，窗口按钮不是拖动区域，标签页不在顶栏',
   );
   const windowControlGroup = page.locator('.window-controls');
   check(
@@ -221,11 +222,15 @@ try {
     const fileName = document.querySelector('.filename-suffix');
     return {
       leftOrder: labels('.topbar-left .tb-btn, .topbar-left .tb-icon'),
+      leftSeparators: document.querySelectorAll('.topbar-left .tb-sep').length,
+      openIcon: document.querySelector('.topbar-left [aria-label="打开"] svg')?.getAttribute('data-icon') ?? '',
+      exportIcon: document.querySelector('.topbar-left [aria-label="导出"] svg')?.getAttribute('data-icon') ?? '',
       rightOrder: Array.from(right.children).map((el) =>
         el.classList.contains('save-state') ? 'save-state' : el.classList.contains('theme-toggle') ? 'theme-toggle' : el.classList.contains('window-controls') ? 'window-controls' : 'other',
       ),
       windowControlOrder: labels('.topbar-right .window-control'),
-      fileInputValue: document.querySelector('.topbar .project-name-input').value,
+      fileNameText: document.querySelector('.topbar .project-name-text')?.textContent ?? '',
+      fileNameInputs: document.querySelectorAll('.topbar .project-name-input').length,
       fileSuffix: fileName ? fileName.textContent : 'missing',
       topbarRect: rect('.topbar'),
       leftRect: rect('.topbar-left'),
@@ -240,6 +245,7 @@ try {
       oldSidebarToggle: document.querySelector('.bottom-bar-sidebar') !== null,
       oldCanvasTools: document.querySelector('.bottom-bar .canvas-tools') !== null,
       railButtons: labels('.library-rail .library-rail-btn'),
+      moreMenuButton: Boolean(document.querySelector('.topbar .tb-icon[aria-label="更多操作"]')),
       sidebarBeforeClick: document.querySelectorAll('.recipe-sidebar').length,
       viewportHeight: window.innerHeight,
       railRect: rect('.library-rail'),
@@ -257,17 +263,34 @@ try {
     const add = document.querySelector('.bottom-bar .sheet-tab-add');
     const controls = cs('.window-controls');
     const hint = cs('.canvas-hint');
-    const sheetBox = cs('.bottom-bar .sheet-tabs');
+    const sheetBoxElement = document.querySelector('.bottom-bar .sheet-tabs');
+    const sheetBox = sheetBoxElement ? getComputedStyle(sheetBoxElement) : null;
+    const bottomBar = cs('.bottom-bar');
+    const tab = tabs[0] ?? null;
+    const tabStyle = tab ? getComputedStyle(tab) : null;
     return {
       leftButtonTexts: Array.from(document.querySelectorAll('.topbar-left .tb-btn')).map((button) => button.innerText.trim()),
       controlsBorder: controls ? `${controls.borderTopWidth} ${controls.borderLeftWidth}` : 'missing',
       controlsBackground: controls?.backgroundColor ?? 'missing',
+      tabHeight: tabStyle?.height ?? 'missing',
       tabRadii: tabs.map((tab) => getComputedStyle(tab).borderRadius),
       tabBackgrounds: tabs.map((tab) => getComputedStyle(tab).backgroundColor),
       sheetBoxBackground: sheetBox?.backgroundColor ?? 'missing',
       sheetBoxBorder: sheetBox?.borderTopWidth ?? 'missing',
+      sheetAddInside: Boolean(add && sheetBoxElement?.contains(add)),
+      sheetShellOverflow: document.querySelector('.sheet-tabs-shell')?.getAttribute('data-sheet-tabs-overflow') ?? 'missing',
       addRadius: add ? getComputedStyle(add).borderRadius : 'missing',
       addBackground: add ? getComputedStyle(add).backgroundColor : 'missing',
+      bottomBarBackground: bottomBar?.backgroundImage ?? 'missing',
+      bottomBarColor: bottomBar?.backgroundColor ?? 'missing',
+      zoomCapsules: Array.from(document.querySelectorAll('.bottom-bar-right > .zoom-capsule')).map((capsule) => {
+        const capsuleStyle = getComputedStyle(capsule);
+        return {
+          height: capsuleStyle.height,
+          radius: capsuleStyle.borderRadius,
+          buttons: capsule.querySelectorAll('button').length,
+        };
+      }),
       hintBackground: hint?.backgroundColor ?? 'missing',
       hintBorder: hint ? `${hint.borderTopWidth} ${hint.borderBottomWidth}` : 'missing',
       hintText: document.querySelector('.canvas-hint')?.innerText.replace(/\s+/g, ' ') ?? '',
@@ -291,6 +314,22 @@ try {
     '每个标签页与新建标签页按钮各自是独立的胶囊容器',
   );
   check(
+    detailStyles.zoomCapsules.length === 2 &&
+      detailStyles.zoomCapsules.every(
+        (capsule) => capsule.height === detailStyles.tabHeight && capsule.radius === '999px',
+      ) &&
+      detailStyles.zoomCapsules[0].buttons === 3 &&
+      detailStyles.zoomCapsules[1].buttons === 1,
+    '页面缩放拆成「- 100% +」与「适应全部卡片」两个独立胶囊，高度与半圆两端都和标签页一致',
+  );
+  check(
+    detailStyles.sheetAddInside === true &&
+      detailStyles.sheetShellOverflow === 'false' &&
+      detailStyles.bottomBarBackground === 'none' &&
+      detailStyles.bottomBarColor === 'rgba(0, 0, 0, 0)',
+    '标签未排满时「新建标签页」留在标签组内，底栏背景纯透明无渐变',
+  );
+  check(
     detailStyles.hintBackground === 'rgba(0, 0, 0, 0)' &&
       detailStyles.hintBorder === '0px 0px' &&
       detailStyles.hintText.includes('Shift') &&
@@ -300,6 +339,12 @@ try {
   check(
     JSON.stringify(topbarLayout.leftOrder) === JSON.stringify(expectedLeft),
     '顶栏左侧依次是 ··· / 打开 / 导出 / 撤销 / 重做 / 整理为自动布局',
+  );
+  check(
+    topbarLayout.leftSeparators === 0 &&
+      topbarLayout.openIcon === 'folder' &&
+      topbarLayout.exportIcon === 'fileExport',
+    '顶栏左侧按钮组没有分隔线，打开使用文件夹图标、导出使用导出图标',
   );
   check(
     JSON.stringify(topbarLayout.rightOrder) ===
@@ -314,8 +359,10 @@ try {
     '文件名位于顶栏正中央',
   );
   check(
-    topbarLayout.fileSuffix === '.recipe-loom.json' && topbarLayout.fileInputValue === '精密装配 · 示例',
-    '顶栏中间显示可编辑文件名与 .recipe-loom.json 扩展名',
+    topbarLayout.fileSuffix === '.recipe-loom.json' &&
+      topbarLayout.fileNameText === '精密装配 · 示例' &&
+      topbarLayout.fileNameInputs === 0,
+    '顶栏中间只读显示文件名与 .recipe-loom.json 扩展名，不提供重命名输入框',
   );
   check(topbarLayout.borderBottomWidth === '0px', '顶栏没有下边框');
   check(
@@ -340,6 +387,17 @@ try {
     Math.abs((topbarLayout.railRect.top + topbarLayout.railRect.bottom) / 2 - topbarLayout.viewportHeight / 2) < 3,
     '资源库按钮列在画布左侧垂直居中',
   );
+  await page.locator('.topbar .tb-icon[aria-label="更多操作"]').click();
+  check(
+    (await page.getByRole('menuitem', { name: /开发者模式/ }).count()) === 1 &&
+      (await page.evaluate(() => typeof window.recipeLoom.toggleDevTools)) === 'function',
+    '顶栏 ··· 菜单提供「开发者模式」按钮，并通过受限桥接切换开发者工具',
+  );
+  await page.keyboard.press('Escape');
+  check(
+    (await page.locator('.topbar .menu').count()) === 0,
+    '按 Esc 可收起顶栏 ··· 菜单',
+  );
 
   // 点击分类按钮后左栏出现在按钮右侧；左侧按钮列切换成「未分类 + 分类」。
   await page.locator('.library-rail-btn[data-library-kind="items"]').click();
@@ -348,20 +406,62 @@ try {
   const libraryLayout = await page.evaluate(() => {
     const rail = document.querySelector('.library-rail').getBoundingClientRect();
     const sidebar = document.querySelector('.recipe-sidebar').getBoundingClientRect();
+    const list = document.querySelector('.recipe-sidebar .sidebar-list');
+    const search = document.querySelector('.recipe-sidebar .sidebar-search');
+    const cards = Array.from(document.querySelectorAll('.recipe-sidebar .sidebar-item'));
+    const listStyle = getComputedStyle(list);
+    const searchGap =
+      cards[0] && search ? cards[0].getBoundingClientRect().top - search.getBoundingClientRect().bottom : null;
+    const cardGap =
+      cards[1] && cards[0]
+        ? cards[1].getBoundingClientRect().top - cards[0].getBoundingClientRect().bottom
+        : null;
     return {
       railRight: Math.round(rail.right),
       sidebarLeft: Math.round(sidebar.left),
       hasHead: document.querySelector('.recipe-sidebar .sidebar-head') !== null,
       hasTabs: document.querySelector('.recipe-sidebar .sidebar-tabs') !== null,
       hasH2: document.querySelector('.recipe-sidebar h2') !== null,
-      titleText: document.querySelector('.recipe-sidebar')?.innerText.slice(0, 120) ?? '',
       itemRows: document.querySelectorAll('.recipe-sidebar .sidebar-item').length,
       isItems: document.querySelector('.recipe-sidebar')?.getAttribute('data-library-kind') === 'items',
       otherTypeButtons: document.querySelectorAll('.library-rail-btn[data-library-kind="recipes"], .library-rail-btn[data-library-kind="buildings"]').length,
-      categories: Array.from(document.querySelectorAll('.library-rail-category')).map((element) => ({
+      categories: Array.from(document.querySelectorAll('.library-rail-category[data-library-category-id]')).map((element) => ({
         id: element.getAttribute('data-library-category-id'),
         pressed: element.getAttribute('aria-pressed'),
       })),
+      newCategoryButton: (() => {
+        const button = document.querySelector('.library-rail-new-category');
+        return button ? { label: button.innerText.trim() } : null;
+      })(),
+      backLabel: document.querySelector('.library-rail-back-label')?.textContent ?? '',
+      kindTitleCount: document.querySelectorAll('.library-rail-kind').length,
+      titleAboveSearch: (() => {
+        const head = document.querySelector('.sidebar-list-head');
+        const search = document.querySelector('.sidebar-search');
+        if (!head || !search) return false;
+        return head.getBoundingClientRect().bottom <= search.getBoundingClientRect().top + 1;
+      })(),
+      titleText: document.querySelector('.sidebar-current-category-name')?.textContent ?? '',
+      sidebarNewGroupCount: document.querySelectorAll('.sidebar-new-group').length,
+      sidebarFootCount: document.querySelectorAll('.sidebar-foot').length,
+      sidebarListGap: listStyle.rowGap,
+      searchToCardGap: searchGap,
+      cardToCardGap: cardGap,
+      sidebarScrollbarWidth: listStyle.scrollbarWidth,
+      sidebarScrollbarGutter: listStyle.scrollbarGutter,
+      sidebarScrollbarPixels: list.offsetWidth - list.clientWidth,
+      deleteButton: (() => {
+        const button = document.querySelector('.sidebar-delete-category');
+        return button
+          ? { label: button.innerText.trim(), disabled: button.disabled }
+          : null;
+      })(),
+      bottomRowAligned: (() => {
+        const del = document.querySelector('.sidebar-delete-category');
+        const add = document.querySelector('.sidebar-bottom .sidebar-add');
+        if (!del || !add) return false;
+        return Math.abs(del.getBoundingClientRect().top - add.getBoundingClientRect().top) <= 1;
+      })(),
       addButtonAtBottom:
         document.querySelector('.sidebar-bottom .sidebar-add') !== null &&
         document.querySelector('.sidebar-bottom').getBoundingClientRect().top >
@@ -391,8 +491,36 @@ try {
     '弹出左栏后隐藏其他类型按钮，替换为分类列，默认选中「未分类」',
   );
   check(
-    libraryLayout.addButtonAtBottom && libraryLayout.addButtonLabel === '添加物品',
-    '添加物品按钮位于左栏底部',
+    libraryLayout.backLabel === '物品' &&
+      libraryLayout.kindTitleCount === 0 &&
+      libraryLayout.newCategoryButton?.label === '新建分类',
+    '返回按钮直接显示当前类型「物品」，其下不再重复类型标题，分类列提供同款「新建分类」按钮',
+  );
+  check(
+    libraryLayout.titleAboveSearch &&
+      libraryLayout.titleText === '未分类' &&
+      libraryLayout.sidebarNewGroupCount === 0,
+    '分类标题位于搜索框上方，左栏里不再有额外的「+ 新建分类」按钮',
+  );
+  check(
+    libraryLayout.sidebarFootCount === 0 &&
+      libraryLayout.sidebarListGap === '8px',
+    '左栏底部提示已删除，卡片之间留出 8px 间距',
+  );
+  check(
+    Math.abs(libraryLayout.searchToCardGap - libraryLayout.cardToCardGap) <= 0.75 &&
+      Math.abs(libraryLayout.cardToCardGap - 8) <= 0.75 &&
+      libraryLayout.sidebarScrollbarWidth === 'none' &&
+      libraryLayout.sidebarScrollbarPixels === 0,
+    '搜索框与第一张卡片的间距等于卡片间距，左栏列表不显示滚动条',
+  );
+  check(
+    libraryLayout.addButtonAtBottom &&
+      libraryLayout.addButtonLabel === '添加物品' &&
+      libraryLayout.deleteButton?.label === '删除分类' &&
+      libraryLayout.deleteButton?.disabled === true &&
+      libraryLayout.bottomRowAligned,
+    '左栏底部并排显示「删除分类」与「添加物品」；「未分类」不可删除',
   );
   check(libraryLayout.iconCentered, '左栏卡片里的图标垂直居中');
 
@@ -538,6 +666,33 @@ try {
       reloadedCategoryIds[0] === movedRecipeId,
     '刷新应用后左栏顺序、分类与命名仍然保留',
   );
+
+  await page.locator('.sidebar-delete-category').click();
+  await page.waitForTimeout(250);
+  const afterCategoryDelete = await page.evaluate((deletedGroupId) => {
+    const saved = JSON.parse(localStorage.getItem('recipe-loom:library:v1') ?? 'null');
+    return {
+      categoryStillExists: Boolean(
+        document.querySelector(`.library-rail-category[data-library-category-id="${deletedGroupId}"]`),
+      ),
+      title: document.querySelector('.sidebar-current-category-name')?.textContent ?? '',
+      uncategorizedIds: Array.from(
+        document.querySelectorAll('.recipe-sidebar .sidebar-item[data-sidebar-recipe-id]'),
+      ).map((element) => element.getAttribute('data-sidebar-recipe-id')),
+      membership: saved?.recipes?.membership?.[deletedGroupId] ?? null,
+      groupStillSaved: (saved?.recipes?.groups ?? []).some((group) => group.id === deletedGroupId),
+      deleteDisabled: document.querySelector('.sidebar-delete-category')?.disabled ?? false,
+    };
+  }, reloadedGroupId);
+  check(
+    !afterCategoryDelete.categoryStillExists &&
+      !afterCategoryDelete.groupStillSaved &&
+      afterCategoryDelete.membership === null &&
+      afterCategoryDelete.title === '未分类' &&
+      afterCategoryDelete.uncategorizedIds.includes(movedRecipeId) &&
+      afterCategoryDelete.deleteDisabled,
+    '删除分类后卡片回到「未分类」，当前左栏切回未分类且不能再次删除',
+  );
   await closeLibraryIfOpen(page);
 
   /* ── 自绘最小化 / 最大化还原按钮的真实行为 ─────────────── */
@@ -648,7 +803,8 @@ try {
     .waitFor({ timeout: 15000 });
   check(
     (await page.locator('.recipe-node').count()) === 9 &&
-      (await page.locator('.project-name-input').inputValue()) === '精密装配 · 示例',
+      (await page.locator('.project-name-text').textContent()) === '精密装配 · 示例' &&
+      (await page.locator('.project-name-input').count()) === 0,
     '「打开」可载入 .recipe-loom.json 文件并更新文件名',
   );
 
@@ -680,13 +836,16 @@ try {
   const themeAfter = await page.evaluate(() => document.documentElement.dataset.theme);
   check(themeBefore !== themeAfter, '主题按钮可以在 Electron 中切换主题');
 
-  const nameInput = page.locator('.project-name-input');
-  await nameInput.fill('桌面冒烟测试');
+  check(
+    (await page.locator('.project-name-input').count()) === 0 &&
+      (await page.locator('.project-name-text').textContent()) === '精密装配 · 示例',
+    '文件名没有可编辑入口',
+  );
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   const persisted = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('recipe-loom:project:v1') ?? 'null'),
   );
-  check(persisted?.name === '桌面冒烟测试', 'pagehide 触发同步保存，页面关闭前的改动不丢失');
+  check(persisted?.name === '精密装配 · 示例', 'pagehide 触发同步保存，只读文件名也完整写入本地存储');
 
   const closedByButton = new Promise((resolve) => {
     app.once('close', () => resolve(true));
@@ -706,8 +865,9 @@ try {
   /* ── 第二次启动：同一用户数据目录 ─────────────────────────── */
   await openApp('重启后');
   check(
-    (await page.locator('.project-name-input').inputValue()) === '桌面冒烟测试',
-    '重启 Electron 后仍载入修改过的项目名称',
+    (await page.locator('.project-name-text').textContent()) === '精密装配 · 示例' &&
+      (await page.locator('.project-name-input').count()) === 0,
+    '重启 Electron 后仍显示项目名称，且不会出现重命名输入框',
   );
   check(
     (await page.evaluate(() => document.documentElement.dataset.theme)) === themeAfter,
@@ -771,6 +931,84 @@ try {
       sheetSnapshot.sheets[0].visible.length === 10 &&
       sheetSnapshot.sheets[1].visible.length === 2,
     '两个标签页的显示范围分别持久化：新页默认隐藏，一页新建的配方不会加到其它页的显示范围',
+  );
+
+  /* ── 底栏排满：新建按钮独立到右侧，标签组可滚轮横移且 hover 不遮上边框 ─ */
+  for (let index = 0; index < 14; index += 1) {
+    await page.locator('.sheet-tab-add').click();
+    await page.waitForTimeout(18);
+  }
+  await page.waitForTimeout(450);
+  const fullTabLayout = await page.evaluate(() => {
+    const tabs = document.querySelector('.sheet-tabs');
+    const add = document.querySelector('.sheet-tab-add');
+    const zoom = document.querySelector('.zoom-controls');
+    const left = document.querySelector('.bottom-bar-left');
+    const rect = (element) => {
+      if (!element) return null;
+      const box = element.getBoundingClientRect();
+      return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width };
+    };
+    return {
+      count: document.querySelectorAll('.sheet-tab').length,
+      tabs: rect(tabs),
+      add: rect(add),
+      zoom: rect(zoom),
+      left: rect(left),
+      addInsideTabs: Boolean(add && tabs && tabs.contains(add)),
+      overflow: document.querySelector('.sheet-tabs-shell')?.getAttribute('data-sheet-tabs-overflow') ?? 'missing',
+      scrollWidth: tabs?.scrollWidth ?? 0,
+      clientWidth: tabs?.clientWidth ?? 0,
+      viewportWidth: window.innerWidth,
+    };
+  });
+  check(
+    fullTabLayout.count === 16 &&
+      !fullTabLayout.addInsideTabs &&
+      fullTabLayout.overflow === 'true' &&
+      fullTabLayout.tabs &&
+      fullTabLayout.add &&
+      fullTabLayout.zoom &&
+      fullTabLayout.left &&
+      fullTabLayout.scrollWidth > fullTabLayout.clientWidth + 100 &&
+      fullTabLayout.add.left >= fullTabLayout.tabs.right - 1 &&
+      fullTabLayout.add.right <= fullTabLayout.zoom.left + 1 &&
+      fullTabLayout.tabs.width > fullTabLayout.viewportWidth * 0.5,
+    '标签排满时，新建标签页按钮独立在标签组容器右侧；标签组占据底栏剩余空间',
+  );
+
+  const activeTab = page.locator('.sheet-tab.is-active');
+  const activeTabBox = await activeTab.boundingBox();
+  await page.mouse.move(activeTabBox.x + activeTabBox.width / 2, activeTabBox.y + activeTabBox.height / 2);
+  await page.waitForTimeout(150);
+  const hoverState = await page.evaluate(() => {
+    const tab = document.querySelector('.sheet-tab.is-active');
+    const tabs = document.querySelector('.sheet-tabs');
+    const tabBox = tab.getBoundingClientRect();
+    const tabsBox = tabs.getBoundingClientRect();
+    const style = getComputedStyle(tab);
+    return {
+      transform: style.transform,
+      borderTopWidth: style.borderTopWidth,
+      tabTop: tabBox.top,
+      tabsTop: tabsBox.top,
+      overflowY: getComputedStyle(tabs).overflowY,
+    };
+  });
+  check(
+    hoverState.transform === 'none' &&
+      hoverState.borderTopWidth === '1px' &&
+      hoverState.tabTop >= hoverState.tabsTop,
+    '标签页悬停时不再上移或被溢出容器裁掉上边框',
+  );
+
+  const scrollBeforeWheel = await page.locator('.sheet-tabs').evaluate((element) => element.scrollLeft);
+  await page.mouse.wheel(0, -420);
+  await page.waitForTimeout(250);
+  const scrollAfterWheel = await page.locator('.sheet-tabs').evaluate((element) => element.scrollLeft);
+  check(
+    scrollAfterWheel < scrollBeforeWheel,
+    '标签排满后，在标签页上滚动滚轮可以横向移动标签组',
   );
 
   await app.close();

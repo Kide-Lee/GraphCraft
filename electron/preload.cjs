@@ -1,9 +1,10 @@
 'use strict';
 
 /**
- * 只向渲染层暴露两个窄接口：
+ * 只向渲染层暴露三个窄接口：
  * - saveExport：把导出的字节交给主进程弹出原生保存对话框；
  * - windowControls：自绘标题栏按钮使用的最小化 / 最大化 / 关闭与状态订阅。
+ * - toggleDevTools：只从顶栏菜单切换开发者工具，不暴露通用 IPC。
  * 不暴露 ipcRenderer、文件系统或任何 Node.js 能力。
  */
 const { contextBridge, ipcRenderer } = require('electron');
@@ -41,6 +42,9 @@ const api = {
       suggestedName: options.suggestedName,
       data: options.data,
     });
+  },
+  toggleDevTools() {
+    ipcRenderer.send('recipe-loom:toggle-dev-tools');
   },
 };
 

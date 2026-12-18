@@ -25,7 +25,6 @@ import {
 } from '../lib/model';
 import {
   assignToGroup,
-  createGroup,
   placeItem,
   removeGroup,
   renameGroup,
@@ -43,7 +42,6 @@ const KIND_META: Record<
     emptyIcon: IconName;
     emptyTitle: string;
     emptyHint: string;
-    footer: string;
   }
 > = {
   items: {
@@ -53,8 +51,6 @@ const KIND_META: Record<
     emptyIcon: 'box',
     emptyTitle: '还没有物品',
     emptyHint: '点击下方「添加物品」，或先在配方里写一个原料 / 产物。',
-    footer:
-      '物品卡片按物品名自动对应。隐藏物品会收起卡片和与它相连的物料线，不会删除配方里的原料 / 产物。',
   },
   recipes: {
     addLabel: '添加配方',
@@ -63,7 +59,6 @@ const KIND_META: Record<
     emptyIcon: 'book',
     emptyTitle: '还没有配方',
     emptyHint: '点击下方「添加配方」，放下第一道配方。',
-    footer: '眼睛按钮只控制画布上的显示与隐藏，不会删除配方；隐藏的配方会保留在列表里。',
   },
   buildings: {
     addLabel: '添加建筑',
@@ -72,7 +67,6 @@ const KIND_META: Record<
     emptyIcon: 'factory',
     emptyTitle: '还没有建筑',
     emptyHint: '点击下方「添加建筑」，或在配方里填写生产建筑。',
-    footer: '隐藏建筑会一起隐藏属于它的配方卡片；显示后，之前单独隐藏的配方仍然保持隐藏。',
   },
 };
 
@@ -80,6 +74,9 @@ export interface RecipeSidebarProps {
   kind: LibraryKind;
   /** 当前分类：null = 未分类，否则是分组 id */
   categoryId: string | null;
+  /** 由左侧分类列新建的条目：拿到 id 后在搜索框上方进入分类名称编辑。 */
+  renameCategoryId: string | null;
+  onCategoryRenameHandled: () => void;
   doc: RecipeDoc;
   layout: KindLayout;
   selectedId: string | null;
@@ -143,6 +140,8 @@ type DropIntent = { type: 'item'; id: string; position: 'before' | 'after' };
 export function RecipeSidebar({
   kind,
   categoryId,
+  renameCategoryId,
+  onCategoryRenameHandled,
   doc,
   layout,
   selectedId,
@@ -173,6 +172,7 @@ export function RecipeSidebar({
   const [moveMenuId, setMoveMenuId] = useState<string | null>(null);
   const dragRef = useRef<PointerDragInfo | null>(null);
   const suppressClickRef = useRef(false);
+  const handledRenameRef = useRef<string | null>(null);
 
   // 切换类型 / 分类时清空搜索、拖拽与菜单状态。
   useEffect(() => {
@@ -181,6 +181,16 @@ export function RecipeSidebar({
     setDropIntent(null);
     setMoveMenuId(null);
   }, [kind, categoryId]);
+
+  useEffect(() => {
+    if (!renameCategoryId || handledRenameRef.current === renameCategoryId) return;
+    const group = layout.groups.find((entry) => entry.id === renameCategoryId);
+    if (!group) return;
+    handledRenameRef.current = renameCategoryId;
+    setEditingGroupId(group.id);
+    setGroupDraft(group.name);
+    onCategoryRenameHandled();
+  }, [renameCategoryId, layout.groups, onCategoryRenameHandled]);
 
   // 点击卡片「移动分类」菜单外部时收起菜单。
   useEffect(() => {
@@ -367,18 +377,11 @@ export function RecipeSidebar({
     commit(renameGroup(layout, editingGroupId, groupDraft));
     setEditingGroupId(null);
   };
-  const handleCreateGroup = () => {
-    const defaultName = `分组 ${layout.groups.length + 1}`;
-    const { layout: next, groupId } = createGroup(layout, defaultName);
-    commit(next);
-    onCategoryChange(groupId);
-    // 新建的布局还没回流到 props，直接用刚生成的名字进入重命名。
-    startRenaming(groupId, defaultName);
-  };
   const handleDeleteGroup = () => {
     if (!categoryId) return;
     commit(removeGroup(layout, categoryId));
     setEditingGroupId(null);
+    setMoveMenuId(null);
     onCategoryChange(null);
   };
 
@@ -598,24 +601,6 @@ export function RecipeSidebar({
         data-library-kind={kind}
         data-library-category={categoryId ?? 'uncategorized'}
       >
-        <div className="sidebar-tools">
-          <div className="overview-search sidebar-search">
-            <Icon name="search" size={15} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={meta.searchPlaceholder}
-              aria-label={meta.searchLabel}
-              spellCheck={false}
-            />
-            {query && (
-              <button type="button" className="search-clear" onClick={() => setQuery('')} aria-label="清空搜索">
-                <Icon name="close" size={13} />
-              </button>
-            )}
-          </div>
-        </div>
-
         <div className="sidebar-list-head">
           {editingGroupId && currentCategory && editingGroupId === currentCategory.id ? (
             <input
@@ -640,9 +625,9 @@ export function RecipeSidebar({
           ) : (
             <span className="sidebar-current-category">
               <span className="sidebar-current-category-name">
-                {hasFilter ? '搜索结果' : currentCategory ? currentCategory.name : '未分类'}
+                {currentCategory ? currentCategory.name : '未分类'}
               </span>
-              {currentCategory && !hasFilter && (
+              {currentCategory && (
                 <span className="library-group-actions">
                   <button
                     type="button"
@@ -653,31 +638,28 @@ export function RecipeSidebar({
                   >
                     <Icon name="edit" size={13} />
                   </button>
-                  <button
-                    type="button"
-                    className="sidebar-action sidebar-action-delete"
-                    onClick={handleDeleteGroup}
-                    aria-label={`删除分类「${currentCategory.name}」`}
-                    title="删除分类（卡片会回到未分类）"
-                  >
-                    <Icon name="trash" size={13} />
-                  </button>
                 </span>
               )}
             </span>
           )}
-          {!hasFilter && (
-            <button
-              type="button"
-              className="sidebar-new-group"
-              onClick={handleCreateGroup}
-              aria-label="新建分类"
-              title="新建分类"
-            >
-              <Icon name="plus" size={12} />
-              新建分类
-            </button>
-          )}
+        </div>
+
+        <div className="sidebar-tools">
+          <div className="overview-search sidebar-search">
+            <Icon name="search" size={15} />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={meta.searchPlaceholder}
+              aria-label={meta.searchLabel}
+              spellCheck={false}
+            />
+            {query && (
+              <button type="button" className="search-clear" onClick={() => setQuery('')} aria-label="清空搜索">
+                <Icon name="close" size={13} />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="sidebar-list sidebar-groups">
@@ -715,16 +697,22 @@ export function RecipeSidebar({
         </div>
 
         <div className="sidebar-bottom">
+          <button
+            type="button"
+            className="btn btn-danger-ghost sidebar-delete-category"
+            onClick={handleDeleteGroup}
+            disabled={!currentCategory}
+            aria-label="删除分类"
+            title={currentCategory ? '删除当前分类（卡片会回到未分类）' : '「未分类」不能删除'}
+          >
+            <Icon name="trash" size={15} />
+            <span>删除分类</span>
+          </button>
           <button type="button" className="btn btn-primary sidebar-add" data-add-kind={kind} onClick={addAction}>
             <Icon name="plus" size={16} strokeWidth={2.2} />
             <span>{meta.addLabel}</span>
             {kind === 'recipes' && <kbd>N</kbd>}
           </button>
-        </div>
-
-        <div className="sidebar-foot">
-          <Icon name="info" size={14} />
-          <span>{meta.footer}</span>
         </div>
       </aside>
 

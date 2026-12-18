@@ -12,6 +12,7 @@ export type IconName =
   | 'redo'
   | 'download'
   | 'upload'
+  | 'fileExport'
   | 'more'
   | 'help'
   | 'search'
@@ -97,6 +98,12 @@ const iconPaths: Record<IconName, ReactNode> = {
   redo: <path d="m16 5 4 4-4 4M20 9h-9a6 6 0 0 0 0 12h2" />,
   download: <path d="M12 4v11M7 10l5 5 5-5M4 20h16" />,
   upload: <path d="M12 16V5M7 10l5-5 5 5M4 20h16" />,
+  fileExport: (
+    <>
+      <path d="M12 15V4M7.5 8.5 12 4l4.5 4.5" />
+      <path d="M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13" />
+    </>
+  ),
   more: (
     <>
       <circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none" />
@@ -354,6 +361,7 @@ export function Icon({ name, size = 18, strokeWidth = 1.75, className, style }: 
     <svg
       className={className}
       style={style}
+      data-icon={name}
       width={size}
       height={size}
       viewBox="0 0 24 24"

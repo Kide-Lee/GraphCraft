@@ -64,6 +64,7 @@ import { BottomBar } from './components/BottomBar';
 import { LibraryRail } from './components/LibraryRail';
 import { Icon } from './components/Icon';
 import {
+  createGroup,
   loadLibraryLayout,
   normalizeLayout,
   saveLibraryLayout,
@@ -141,6 +142,8 @@ export default function App() {
   );
   // 左栏当前分类：null = 未分类；否则是用户分组 id。
   const [libraryCategory, setLibraryCategory] = useState<string | null>(null);
+  // 从左侧分类列新建分类后，让右邻列表把标题切换成名称输入框。
+  const [categoryRenameId, setCategoryRenameId] = useState<string | null>(null);
   const [libraryLayout, setLibraryLayout] = useState<LibraryLayout>(loadLibraryLayout);
   const sidebarOpen = libraryKind !== null;
   const sidebarOpenRef = useRef(sidebarOpen);
@@ -361,11 +364,22 @@ export default function App() {
     setLibraryKind((current) => (current === kind ? null : kind));
     // 每次从类型按钮打开左栏，默认回到「未分类」。
     setLibraryCategory(null);
+    setCategoryRenameId(null);
     // 左侧栏是浮层，出现 / 消失都不移动画布。
   }
   function closeLibrary() {
     setLibraryKind(null);
     setLibraryCategory(null);
+    setCategoryRenameId(null);
+  }
+  /** 左侧分类列里的「新建分类」：建组后立即进入名称编辑。 */
+  function handleCreateLibraryCategory() {
+    if (!libraryKind) return;
+    const current = normalizedLibraryLayout[libraryKind];
+    const { layout: next, groupId } = createGroup(current, `分类 ${current.groups.length + 1}`);
+    setLibraryLayout((previous) => ({ ...previous, [libraryKind]: next }));
+    setLibraryCategory(groupId);
+    setCategoryRenameId(groupId);
   }
 
   /* ── 历史与文档提交 ───────────────────────────────────────── */
@@ -1937,7 +1951,6 @@ export default function App() {
     <div className={`app ${sidebarOpen ? 'sidebar-open' : ''} ${panelVisible ? 'has-panel' : ''}`}>
       <TopBar
         fileName={doc.name}
-        onRenameFileName={(value) => commitDoc((prev) => ({ ...prev, name: value }), { historyKey: 'project-name' })}
         saveStatus={saveState.status}
         savedAt={saveState.at}
         theme={theme}
@@ -1955,6 +1968,7 @@ export default function App() {
         onOpenHelp={() => setHelpOpen(true)}
         onOpenGroups={() => setGroupsOpen(true)}
         groupCount={(doc.groups ?? []).length}
+        onToggleDevTools={() => window.recipeLoom.toggleDevTools()}
       />
 
       <Canvas
@@ -1988,6 +2002,7 @@ export default function App() {
         activeCategory={libraryCategory}
         onSelect={handleSelectLibraryKind}
         onSelectCategory={(categoryId) => setLibraryCategory(categoryId)}
+        onCreateCategory={handleCreateLibraryCategory}
         onBack={closeLibrary}
       />
 
@@ -1995,6 +2010,8 @@ export default function App() {
         <RecipeSidebar
           kind={libraryKind}
           categoryId={libraryCategory}
+          renameCategoryId={categoryRenameId}
+          onCategoryRenameHandled={() => setCategoryRenameId(null)}
           doc={doc}
           layout={normalizedLibraryLayout[libraryKind]}
           selectedId={selectedId}

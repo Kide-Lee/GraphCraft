@@ -150,6 +150,11 @@ function registerIpc() {
     'recipe-loom:window-is-maximized',
     (event) => windowFor(event)?.isMaximized() ?? false,
   );
+  ipcMain.on('recipe-loom:toggle-dev-tools', (event) => {
+    const win = windowFor(event);
+    if (!win || win.isDestroyed()) return;
+    win.webContents.toggleDevTools();
+  });
 }
 
 function showAboutDialog() {

@@ -21,6 +21,7 @@ interface LibraryRailProps {
   activeCategory: string | null;
   onSelect: (kind: LibraryKind) => void;
   onSelectCategory: (categoryId: string | null) => void;
+  onCreateCategory: () => void;
   onBack: () => void;
 }
 
@@ -36,6 +37,7 @@ export function LibraryRail({
   activeCategory,
   onSelect,
   onSelectCategory,
+  onCreateCategory,
   onBack,
 }: LibraryRailProps) {
   if (!activeKind) {
@@ -83,9 +85,8 @@ export function LibraryRail({
         onClick={onBack}
       >
         <Icon name="chevronLeft" size={16} />
-        <span className="library-rail-back-label">返回</span>
+        <span className="library-rail-back-label">{KIND_LABELS[activeKind]}</span>
       </button>
-      <div className="library-rail-kind">{KIND_LABELS[activeKind]}</div>
       <div className="library-rail-category-list">
         {categories.map((category) => {
           const active = activeCategory === category.id;
@@ -108,6 +109,19 @@ export function LibraryRail({
             </button>
           );
         })}
+        <button
+          type="button"
+          className="library-rail-btn library-rail-category library-rail-new-category"
+          data-library-action="new-category"
+          aria-label="新建分类"
+          title="新建分类"
+          onClick={onCreateCategory}
+        >
+          <span className="library-rail-icon">
+            <Icon name="plus" size={16} />
+          </span>
+          <span className="library-rail-label library-rail-category-name">新建分类</span>
+        </button>
       </div>
     </nav>
   );

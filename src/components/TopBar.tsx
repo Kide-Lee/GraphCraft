@@ -4,9 +4,8 @@ import type { Theme } from '../lib/theme';
 import { WindowControls } from './WindowControls';
 
 interface TopBarProps {
-  /** 文件名（不含扩展名）——在顶栏正中间显示与编辑。 */
+  /** 文件名（不含扩展名）——在顶栏正中间只读显示。 */
   fileName: string;
-  onRenameFileName: (name: string) => void;
   saveStatus: 'saved' | 'saving' | 'error';
   savedAt: number | null;
   theme: Theme;
@@ -24,6 +23,7 @@ interface TopBarProps {
   onOpenHelp: () => void;
   onOpenGroups: () => void;
   groupCount: number;
+  onToggleDevTools: () => void;
 }
 
 function formatTime(timestamp: number | null): string {
@@ -43,7 +43,6 @@ function formatTime(timestamp: number | null): string {
  */
 export function TopBar({
   fileName,
-  onRenameFileName,
   saveStatus,
   savedAt,
   theme,
@@ -61,6 +60,7 @@ export function TopBar({
   onOpenHelp,
   onOpenGroups,
   groupCount,
+  onToggleDevTools,
 }: TopBarProps) {
   const [menu, setMenu] = useState<'export' | 'more' | null>(null);
   useEffect(() => {
@@ -151,6 +151,16 @@ export function TopBar({
                   <small>看看怎样更快地上手</small>
                 </span>
               </button>
+              <div className="menu-sep" />
+              <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onToggleDevTools)}>
+                <span className="menu-icon">
+                  <Icon name="gear" size={17} />
+                </span>
+                <span className="menu-text">
+                  <strong>开发者模式</strong>
+                  <small>打开或关闭开发者工具</small>
+                </span>
+              </button>
             </div>
           )}
         </div>
@@ -162,7 +172,7 @@ export function TopBar({
           aria-label="打开"
           title="打开 JSON 文件"
         >
-          <Icon name="upload" size={15} />
+          <Icon name="folder" size={15} />
         </button>
 
         <div className="menu-anchor">
@@ -175,7 +185,7 @@ export function TopBar({
             aria-label="导出"
             title="导出"
           >
-            <Icon name="download" size={15} />
+            <Icon name="fileExport" size={15} />
             <Icon name="chevronDown" size={12} className="tb-chevron" />
           </button>
           {menu === 'export' && (
@@ -203,7 +213,6 @@ export function TopBar({
           )}
         </div>
 
-        <span className="tb-sep" aria-hidden="true" />
         <button
           type="button"
           className="tb-btn"
@@ -224,7 +233,6 @@ export function TopBar({
         >
           <Icon name="redo" size={15} />
         </button>
-        <span className="tb-sep" aria-hidden="true" />
         <button
           type="button"
           className="tb-btn tb-layout-btn"
@@ -237,19 +245,11 @@ export function TopBar({
       </div>
 
       <div className="topbar-center">
-        <label className="filename-edit" title="文件名（点击可重命名）">
+        <div className="filename-edit" title="文件名">
           <span className="sr-only">文件名</span>
-          <input
-            className="project-name-input"
-            value={fileName}
-            onChange={(event) => onRenameFileName(event.target.value)}
-            onFocus={(event) => event.currentTarget.select()}
-            maxLength={60}
-            spellCheck={false}
-            aria-label="项目名称"
-          />
+          <span className="project-name-text">{fileName}</span>
           <span className="filename-suffix">.recipe-loom.json</span>
-        </label>
+        </div>
       </div>
 
       <div className="topbar-right">

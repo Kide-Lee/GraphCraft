@@ -17,6 +17,7 @@ interface RecipeLoomDesktopApi {
     suggestedName: string;
     data: Uint8Array;
   }): Promise<{ saved: boolean }>;
+  toggleDevTools(): void;
 }
 
 interface Window {
