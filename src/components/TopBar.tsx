@@ -3,6 +3,7 @@ import { Icon, BrandMark } from './Icon';
 import type { Theme } from '../lib/theme';
 import type { Sheet } from '../types';
 import { SheetTabs } from './SheetTabs';
+import { WindowControls } from './WindowControls';
 
 interface TopBarProps {
   projectName: string;
@@ -247,6 +248,7 @@ export function TopBar({
           )}
         </div>
       </div>
+      <WindowControls />
     </header>
   );
 }

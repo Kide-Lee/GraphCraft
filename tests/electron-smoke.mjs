@@ -116,6 +116,56 @@ try {
     '主题与 React 界面已正常挂载',
   );
 
+  /* ── 自绘标题栏与窗口按钮 ───────────────────────────────── */
+  const windowState = () =>
+    app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      return {
+        bounds: win.getBounds(),
+        contentBounds: win.getContentBounds(),
+        maximized: win.isMaximized(),
+        minimized: win.isMinimized(),
+      };
+    });
+  const initialWindow = await windowState();
+  check(
+    JSON.stringify(initialWindow.bounds) === JSON.stringify(initialWindow.contentBounds),
+    '窗口没有系统边框，内容区与窗口边界一致（自绘标题栏）',
+  );
+  const titlebarRegions = await page.evaluate(() => {
+    const region = (selector) => {
+      const element = document.querySelector(selector);
+      if (!element) return 'missing';
+      const style = getComputedStyle(element);
+      for (const property of ['-webkit-app-region', 'app-region']) {
+        const value = style.getPropertyValue(property).trim();
+        if (value) return value;
+      }
+      return '';
+    };
+    return {
+      topbar: region('.topbar'),
+      projectName: region('.project-name-input'),
+      tabs: region('.sheet-tabs'),
+      control: region('.window-control'),
+    };
+  });
+  check(
+    titlebarRegions.topbar === 'drag' &&
+      titlebarRegions.projectName === 'no-drag' &&
+      titlebarRegions.tabs === 'no-drag' &&
+      titlebarRegions.control === 'no-drag',
+    '顶栏是可拖动标题栏，输入框 / 标签页 / 窗口按钮不是拖动区域',
+  );
+  const windowControlGroup = page.locator('.window-controls');
+  check(
+    (await windowControlGroup.getByRole('button').count()) === 3 &&
+      (await windowControlGroup.getByRole('button', { name: '最小化', exact: true }).count()) === 1 &&
+      (await windowControlGroup.getByRole('button', { name: '最大化', exact: true }).count()) === 1 &&
+      (await windowControlGroup.getByRole('button', { name: '关闭', exact: true }).count()) === 1,
+    '自绘窗口控制组包含最小化、最大化、关闭三个按钮',
+  );
+
   const menu = await app.evaluate(({ Menu }) => {
     const items = Menu.getApplicationMenu()?.items ?? [];
     return items.map((item) => ({
@@ -126,7 +176,7 @@ try {
   const menuLabels = menu.map((item) => item.label);
   check(
     ['文件', '编辑', '视图', '帮助'].every((label) => menuLabels.includes(label)),
-    '原生中文菜单包含文件 / 编辑 / 视图 / 帮助',
+    '应用菜单数据仍注册文件 / 编辑 / 视图 / 帮助（Windows 不再显示系统菜单栏）',
   );
   const editMenu = menu.find((item) => item.label === '编辑');
   check(
@@ -136,6 +186,35 @@ try {
 
   await page.screenshot({ path: screenshotPath });
   check(fs.statSync(screenshotPath).size > 10000, 'Electron 窗口截图成功');
+
+  /* ── 自绘最小化 / 最大化还原按钮的真实行为 ─────────────── */
+  await windowControlGroup.getByRole('button', { name: '最小化', exact: true }).click();
+  await waitFor(async () => (await windowState()).minimized, '窗口最小化');
+  check(true, '点击自绘最小化按钮会最小化窗口');
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    win.restore();
+    win.show();
+    win.focus();
+  });
+  await waitFor(async () => !(await windowState()).minimized, '窗口从最小化恢复');
+
+  await windowControlGroup.getByRole('button', { name: '最大化', exact: true }).click();
+  await waitFor(async () => (await windowState()).maximized, '窗口最大化');
+  await windowControlGroup.locator('[aria-label="还原"]').waitFor({ timeout: 5000 });
+  check(
+    (await windowControlGroup.getAttribute('data-maximized')) === 'true' &&
+      (await windowControlGroup.locator('[aria-label="还原"]').count()) === 1,
+    '点击最大化后窗口最大化，按钮切换为还原状态',
+  );
+  await windowControlGroup.getByRole('button', { name: '还原', exact: true }).click();
+  await waitFor(async () => !(await windowState()).maximized, '窗口取消最大化');
+  await windowControlGroup.locator('[aria-label="最大化"]').waitFor({ timeout: 5000 });
+  check(
+    (await windowControlGroup.getAttribute('data-maximized')) === 'false' &&
+      (await windowControlGroup.locator('[aria-label="最大化"]').count()) === 1,
+    '点击还原后窗口恢复原大小，按钮切回最大化状态',
+  );
 
   /* ── 原生保存：JSON 与 PNG ─────────────────────────────── */
   await app.evaluate(
@@ -244,7 +323,18 @@ try {
   );
   check(persisted?.name === '桌面冒烟测试', 'pagehide 触发同步保存，页面关闭前的改动不丢失');
 
-  await app.close();
+  const closedByButton = new Promise((resolve) => {
+    app.once('close', () => resolve(true));
+  });
+  await windowControlGroup.getByRole('button', { name: '关闭', exact: true }).click();
+  const closed = await Promise.race([
+    closedByButton,
+    new Promise((resolve) => setTimeout(() => resolve(false), 15000)),
+  ]);
+  check(closed === true, '点击自绘关闭按钮会关闭窗口并退出应用');
+  if (!closed) {
+    await app.close().catch(() => undefined);
+  }
   app = null;
   page = null;
 

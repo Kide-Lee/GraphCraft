@@ -9,7 +9,8 @@
 > 产品思路参考了 [jadevo1ce/onicanvas](https://github.com/jadevo1ce/onicanvas)（无限画布 + 生产链 + 速率参考 + JSON / PNG 导出），没有复制其源码、游戏数据或美术素材。
 
 - [x] 真实桌面窗口（Electron 45），不依赖浏览器或本地 Web 服务
-- [x] 中文原生菜单、原生保存对话框、单实例运行
+- [x] 自绘无边框标题栏与最小化 / 最大化还原 / 关闭按钮
+- [x] 原生保存对话框、单实例运行
 - [x] JSON 备份与 2× PNG 导出、导入继续编辑
 - [x] 自动保存到本机；关闭窗口前同步落盘最后改动
 - [x] MIT License
@@ -42,7 +43,7 @@ npm run test:electron    # 构建后启动真实 Electron 窗口运行冒烟测�
 | `npm start` / `npm run electron:start` | 构建后用 `scripts/start-electron.mjs` 启动 Electron，只加载本地 `dist/index.html` |
 | `npm run electron:build` | 使用 electron-builder 生成当前平台的安装包；Windows 下为 x64 NSIS 安装包 |
 | `npm run electron:pack` | 只生成免安装目录版，方便调试打包产物 |
-| `npm run test:electron` | 运行 `tests/electron-smoke.mjs` 的 22 项真实窗口冒烟检查 |
+| `npm run test:electron` | 运行 `tests/electron-smoke.mjs` 的 29 项真实窗口冒烟检查 |
 
 Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（约 116 MB，产物目录不纳入 Git）。安装包默认采用**当前用户安装**，允许更改安装目录，并在桌面与开始菜单创建「配方织机」快捷方式。安装包**未做代码签名**，Windows SmartScreen 可能提示未知发布者。
 
@@ -56,12 +57,13 @@ Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（
 
 ## Electron 桌面集成
 
+- **自绘标题栏与窗口按钮**：主窗口使用 `frame: false` 无边框窗口，现有 64px 顶栏即标题栏；顶栏空白区域与品牌区可拖动窗口，输入框、标签页、按钮和下拉菜单通过 `-webkit-app-region: no-drag` 保持可交互。右上角自绘最小化 / 最大化（还原）/ 关闭按钮，通过 preload 暴露的 `window.recipeLoom.windowControls` 调用主进程；`maximize` / `unmaximize` 事件会回传状态，按钮在「最大化」与「还原」之间切换图标和可访问名称。窄窗口下按钮组等比例收窄，顶栏布局不会溢出。
 - **窗口与生命周期**：单个应用实例；关闭最后一个窗口时退出（macOS 保留 Dock 激活行为）；启动窗口使用内容区约 1440×900，并随主屏可用区域缩小，最小 800×560。
-- **菜单**：中文「文件 / 编辑 / 视图 / 帮助」菜单。编辑菜单只提供系统剪切、复制、粘贴、全选，**不注册**菜单级撤销 / 重做，避免抢占画布自己的 100 步文档历史。视图菜单提供重新加载、开发者工具、页面缩放、全屏。
+- **菜单**：主进程仍注册「文件 / 编辑 / 视图 / 帮助」应用菜单，供 macOS 全局菜单栏与系统快捷键角色使用；Windows / Linux 的无边框窗口不显示系统菜单栏，常用操作都在应用顶栏按钮、下拉菜单与 `?` 帮助弹窗中。编辑角色只包含剪切、复制、粘贴、全选，**不注册**菜单级撤销 / 重做，避免抢占画布自己的 100 步文档历史。
 - **文件导出**：渲染层把 JSON / PNG 字节通过 preload 桥接交给主进程；主进程校验类型和大小后弹出系统原生保存对话框，再写入用户选择的位置。取消保存不会提示“已导出”；保存失败会在界面显示错误。
 - **文件导入**：仍使用 Chromium 原生文件选择器读取 JSON 备份，校验通过后载入，不破坏当前画布。
 - **保存位置**：配方、标签页、主题等保存在 Electron 用户数据目录的本地存储中，不再依赖普通浏览器资料。Windows 下用户数据目录为 `%APPDATA%\Recipe Loom`；可通过环境变量 `RECIPE_LOOM_USER_DATA_DIR` 在启动前覆盖（冒烟测试用它隔离数据）。卸载默认保留应用数据；清理或重装前请先导出 JSON。
-- **安全边界**：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；渲染层没有 `require` / `process`。preload 只暴露 `window.recipeLoom.saveExport(...)`。主进程验证 IPC 来源、导出类型（仅 `json` / `png`）、字节数组与 256 MB 大小上限；拒绝所有权限请求（摄像头、麦克风、定位、通知等）；页面不能导航到外部地址，外部 http(s) 链接交给系统浏览器，禁止新窗口与 `<webview>`。在 Chromium 沙箱无法初始化的受限环境中，启动器会自动用 `--no-sandbox` 重试一次，并在终端发出警告。
+- **安全边界**：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；渲染层没有 `require` / `process`。preload 只暴露两个受限接口：`window.recipeLoom.saveExport(...)` 与 `window.recipeLoom.windowControls`（最小化 / 切换最大化 / 关闭 / 查询与订阅最大化状态）。主进程验证窗口控制 IPC 来自主窗口；导出 IPC 校验来源、类型（仅 `json` / `png`）、字节数组与 256 MB 大小上限；拒绝所有权限请求（摄像头、麦克风、定位、通知等）；页面不能导航到外部地址，外部 http(s) 链接交给系统浏览器，禁止新窗口与 `<webview>`。在 Chromium 沙箱无法初始化的受限环境中，启动器会自动用 `--no-sandbox` 重试一次，并在终端发出警告。
 - **CSP**：Vite 构建时注入 `script-src 'self'`（禁止内联脚本）与 `connect-src 'self'`，不保留开发服务器、React Refresh 或 HMR 连接；画布定位所需的内联 `style` 属性保留 `'unsafe-inline'`。
 - **打包资源**：入口 `electron/main.cjs`，预加载 `electron/preload.cjs`；应用图标来自 `build/icon.png` / `build/icon.ico` / `build/icons/`，由 `public/favicon.svg` 渲染而来。`dist/`、`release/`、`.cache/`、`.tmp/` 等生成物均已被 Git 忽略。
 
@@ -164,7 +166,7 @@ Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（
 │  │  ├─ storage.ts            # 本地存储读写
 │  │  └─ theme.ts
 │  └─ components/              # 画布、侧栏、检查器、弹窗、菜单、小地图等
-├─ tests/electron-smoke.mjs    # 真实 Electron 窗口冒烟测试（22 项）
+├─ tests/electron-smoke.mjs    # 真实 Electron 窗口冒烟测试（29 项）
 ├─ build/                      # 应用图标：PNG / ICO / 各种尺寸
 ├─ public/favicon.svg          # 页面图标源文件
 ├─ docs/screenshots/           # 真实 Electron 窗口截图
@@ -185,16 +187,18 @@ npm run typecheck
 npm run test:electron       # npm run build 之后运行 tests/electron-smoke.mjs
 ```
 
-`test:electron` 用 Playwright 的 Electron 驱动启动**真实主进程与窗口**，当前 22 项检查覆盖：
+`test:electron` 用 Playwright 的 Electron 驱动启动**真实主进程与窗口**，当前 29 项检查覆盖：
 
 - 窗口从 `dist/index.html` 加载、标题与示例画布（9 配方 / 9 物品 / 19 连线）；
 - preload 桥接可用、渲染层没有 `require` / `process`、生产 CSP 不含内联脚本；
-- 原生中文菜单、编辑菜单不抢占画布的撤销；
+- 自绘无边框标题栏：内容区与窗口边界一致、顶栏为拖动区且输入框 / 标签页 / 窗口按钮为 `no-drag`、三个窗口按钮的可访问名称正确；
+- 点击自绘按钮真实最小化并恢复、最大化后按钮切换为还原状态、还原后切回最大化状态、点击自绘关闭按钮退出应用；
+- 应用菜单数据（macOS 全局菜单与快捷键角色使用）仍注册，编辑菜单不抢占画布的撤销；
 - JSON 与 PNG 通过原生保存 IPC 写入文件（验证内容、文件头、2× PNG 尺寸与默认文件名）；
 - 取消保存返回 `{ saved: false }`，主进程拒绝非法导出类型；
 - 主题切换、`pagehide` 同步保存、重启后项目名称 / 主题 / 画布保持。
 
-设置 `RECIPE_LOOM_SMOKE_EXECUTABLE=release/win-unpacked/Recipe Loom.exe` 可把同一套检查指向打包后的可执行文件，已验证 asar 打包产物同样通过 22 项检查。
+设置 `RECIPE_LOOM_SMOKE_EXECUTABLE=release/win-unpacked/Recipe Loom.exe` 可把同一套检查指向打包后的可执行文件，已验证 asar 打包产物同样通过 29 项检查。
 
 ---
 

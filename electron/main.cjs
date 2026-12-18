@@ -129,6 +129,27 @@ function registerIpc() {
     }
     return { saved: true };
   });
+
+  const windowFor = (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return mainWindow;
+  };
+  ipcMain.on('recipe-loom:window-minimize', (event) => {
+    windowFor(event)?.minimize();
+  });
+  ipcMain.on('recipe-loom:window-toggle-maximize', (event) => {
+    const win = windowFor(event);
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  });
+  ipcMain.on('recipe-loom:window-close', (event) => {
+    windowFor(event)?.close();
+  });
+  ipcMain.handle(
+    'recipe-loom:window-is-maximized',
+    (event) => windowFor(event)?.isMaximized() ?? false,
+  );
 }
 
 function showAboutDialog() {
@@ -252,6 +273,8 @@ function createWindow() {
     minWidth: 800,
     minHeight: 560,
     useContentSize: true,
+    // 自绘标题栏：顶栏承担拖动区与最小化 / 最大化 / 关闭按钮。
+    frame: false,
     show: false,
     title: APP_TITLE,
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
@@ -268,6 +291,12 @@ function createWindow() {
   mainWindow = win;
 
   attachNavigationGuards(win.webContents);
+  const broadcastWindowState = () => {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+    win.webContents.send('recipe-loom:window-state', win.isMaximized());
+  };
+  win.on('maximize', broadcastWindowState);
+  win.on('unmaximize', broadcastWindowState);
 
   win.once('ready-to-show', () => {
     if (!win.isDestroyed()) win.show();
