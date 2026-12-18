@@ -40,13 +40,6 @@ export function GroupPanel({
       </div>
 
       <div className="panel-body">
-        {groups.length === 0 && (
-          <p className="inspector-footnote">
-            还没有分组。框选或 Shift 点选多张卡片后，点画布上方的「创建分组」，就能把它们绑定成一组：
-            拖动任一张会带走整组，也可以整组隐藏或恢复。
-          </p>
-        )}
-
         {groups.map((group) => {
           const recipeIds = groupMembers(group, 'recipe');
           const itemKeys = groupMembers(group, 'item');

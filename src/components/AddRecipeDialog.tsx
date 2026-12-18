@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { StackDraft } from '../types';
-import { buildingColor, uid } from '../lib/model';
+import { uid } from '../lib/model';
 import { Icon } from './Icon';
 import { NumberStepper } from './NumberStepper';
 
@@ -264,18 +264,6 @@ export function AddRecipeDialog({
               </label>
             </div>
 
-            <div className="palette-note dialog-palette-note" style={{ '--accent': buildingColor(building) } as CSSProperties}>
-              <span className="palette-note-dot" aria-hidden="true" />
-              <div>
-                <strong>同建筑共用配色</strong>
-                <span>
-                  {building.trim()
-                    ? `所有「${building.trim()}」的配方会自动共用这一配色`
-                    : '填写生产建筑后，会自动匹配该建筑的卡片配色'}
-                </span>
-              </div>
-            </div>
-
             <div className="divider" />
 
             <DialogStackSection
@@ -398,7 +386,6 @@ function DialogStackSection({
                 onRawChange={(next) => onUpdate(kind, row.key, 'amount', next)}
                 min={0.01}
                 step={1}
-                prefix="×"
                 label={`${title} ${index + 1} 每批数量`}
                 title="每批数量"
                 hasError={invalidAmount}

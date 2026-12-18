@@ -9,6 +9,7 @@ import {
   collectItemNames,
   edgeGeometry,
   formatNumber,
+  isBuildingHidden,
   isItemCardVisible,
   isRecipeVisible,
   itemColor,
@@ -44,6 +45,7 @@ export interface SidePanelProps {
   onRemoveStack: (recipeId: string, kind: StackKind, stackId: string) => void;
   onDeleteRecipe: (recipeId: string) => void;
   onDuplicateRecipe: (recipeId: string) => void;
+  onToggleRecipeHidden: (recipeId: string) => void;
   onToggleItemHidden: (itemKey: string) => void;
   onToggleBuildingHidden: (buildingKey: string) => void;
   onDeleteItem: (itemKey: string) => void;
@@ -155,56 +157,39 @@ function ItemInspector(props: SidePanelProps & { item: ItemCard }) {
       <div className="panel-head">
         <div>
           <div className="panel-eyebrow">ITEM CARD</div>
-          <h2 className="panel-title">物品卡片</h2>
+          <h2 className="panel-title">{name}</h2>
         </div>
         <PanelClose onClick={onClose} label="关闭物品详情" />
       </div>
 
       <div className="panel-body inspector-body">
-        <div className="material-hero" style={{ '--item-color': accent } as CSSProperties}>
-          <span className="material-hero-dot" />
-          <div>
-            <strong>{name}</strong>
-            <span>
-              {item.manual === true
-                ? '手动添加的独立物品卡片'
-                : '由配方原料 / 产物自动生成的物品卡片'}
-            </span>
-          </div>
-        </div>
-
         <div className="inspector-status">
           <span className="accent-dot" style={{ background: accent }} />
           <span>{statusText}</span>
           <span className="inspector-status-sep">·</span>
           <span>被 {usageCount} 个配方使用</span>
-        </div>
-
-        <div className="detail-list">
-          <div className="detail-row">
-            <span>物品名称</span>
-            <strong>{name}</strong>
-          </div>
-          <div className="detail-row">
-            <span>来源</span>
-            <strong>{item.manual === true ? '左栏手动添加' : '根据配方自动生成'}</strong>
-          </div>
-          <div className="detail-row">
-            <span>产出它的配方</span>
-            <strong>{producers.length} 个</strong>
-          </div>
-          <div className="detail-row">
-            <span>使用它的配方</span>
-            <strong>{consumers.length} 个</strong>
-          </div>
+          <button
+            type="button"
+            className="inspector-status-toggle"
+            onClick={() => onToggleItemHidden(item.key)}
+            disabled={autoHidden}
+            aria-label={shown ? `在画布上隐藏物品「${name}」` : `在画布上显示物品「${name}」`}
+            aria-pressed={!shown}
+            title={
+              autoHidden
+                ? '随相关配方隐藏；请先显示相关配方'
+                : shown
+                  ? '在画布上隐藏物品'
+                  : '在画布上显示物品'
+            }
+          >
+            <Icon name={shown ? 'eyeOff' : 'eye'} size={15} />
+          </button>
         </div>
 
         <div className="usage-groups">
           <UsageRecipeGroup doc={doc} title="产出这道物品的配方" recipes={producers} onSelect={onSelectRecipe} />
           <UsageRecipeGroup doc={doc} title="把它当作原料的配方" recipes={consumers} onSelect={onSelectRecipe} />
-          {producers.length === 0 && consumers.length === 0 && (
-            <p className="inspector-footnote">目前还没有配方引用这个物品，它只作为一张独立卡片存在。</p>
-          )}
         </div>
 
         <StylePicker
@@ -216,11 +201,6 @@ function ItemInspector(props: SidePanelProps & { item: ItemCard }) {
           onIconChange={(icon) => onItemStyleChange?.(item.key, { color: item.color, icon })}
           hint="搜索图标：矿石、齿轮、芯片…"
         />
-
-        <div className="inline-notice">
-          <Icon name="info" size={15} />
-          物品卡片按名称与配方里的原料 / 产物自动对应；同名物料只有一张卡片。手动添加的物品即使没有任何配方使用，也会留在画布上。
-        </div>
 
         <div className="stacked-actions">
           <div className="quick-recipe-actions">
@@ -245,15 +225,6 @@ function ItemInspector(props: SidePanelProps & { item: ItemCard }) {
               作为产物
             </button>
           </div>
-          <button
-            type="button"
-            className="btn btn-subtle btn-block"
-            onClick={() => onToggleItemHidden(item.key)}
-            disabled={autoHidden}
-          >
-            <Icon name={shown ? 'eyeOff' : 'eye'} size={15} />
-            {shown ? '在画布上隐藏物品' : '在画布上显示物品'}
-          </button>
           {canDelete && (
             <button
               type="button"
@@ -266,16 +237,6 @@ function ItemInspector(props: SidePanelProps & { item: ItemCard }) {
           )}
         </div>
 
-        {autoHidden && (
-          <p className="inspector-footnote">
- 这个物品当前随相关配方隐藏。到「配方」或「建筑」列表显示它们后，物品卡片会重新出现。
-          </p>
-        )}
-        {!canDelete && (
-          <p className="inspector-footnote">
-            仍被 {usageCount} 个配方引用的物品不能单独删除；可以先隐藏卡片，或到配方里修改原料 / 产物。
-          </p>
-        )}
       </div>
     </aside>
   );
@@ -304,20 +265,12 @@ function BuildingInspector(props: SidePanelProps & { building: BuildingCard }) {
       <div className="panel-head">
         <div>
           <div className="panel-eyebrow">BUILDING</div>
-          <h2 className="panel-title">建筑详情</h2>
+          <h2 className="panel-title">{name}</h2>
         </div>
         <PanelClose onClick={onClose} label="关闭建筑详情" />
       </div>
 
       <div className="panel-body inspector-body">
-        <div className="material-hero" style={{ '--item-color': accent } as CSSProperties}>
-          <span className="material-hero-dot" />
-          <div>
-            <strong>{name}</strong>
-            <span>{users.length} 个配方 · 同建筑共用这一配色</span>
-          </div>
-        </div>
-
         <div className="inspector-status">
           <span className="accent-dot" style={{ background: accent }} />
           <span>{isHidden ? '已隐藏' : '显示中'}</span>
@@ -325,33 +278,8 @@ function BuildingInspector(props: SidePanelProps & { building: BuildingCard }) {
           <span>{hiddenUsers} 个配方当前隐藏</span>
         </div>
 
-        <div className="detail-list">
-          <div className="detail-row">
-            <span>建筑名称</span>
-            <strong>{name}</strong>
-          </div>
-          <div className="detail-row">
-            <span>配方数量</span>
-            <strong>{users.length} 个</strong>
-          </div>
-          <div className="detail-row">
-            <span>显示中的配方</span>
-            <strong>{users.length - hiddenUsers} 个</strong>
-          </div>
-          <div className="detail-row">
-            <span>来源</span>
-            <strong>{building.manual === true ? '左栏手动添加' : '根据配方自动汇总'}</strong>
-          </div>
-        </div>
-
         <div className="usage-groups">
           <UsageRecipeGroup doc={doc} title="属于这个建筑的配方" recipes={users} onSelect={onSelectRecipe} />
-          {users.length === 0 && (
-            <div className="inline-notice">
-              <Icon name="info" size={15} />
-              还没有配方使用这个建筑。在添加或编辑配方时，把「生产建筑」写成「{name}」即可选用。
-            </div>
-          )}
         </div>
 
         <StylePicker
@@ -363,11 +291,6 @@ function BuildingInspector(props: SidePanelProps & { building: BuildingCard }) {
           onIconChange={(icon) => onBuildingStyleChange?.(building.key, { color: building.color, icon })}
           hint="搜索图标：熔炉、齿轮、铁砧…"
         />
-
-        <div className="inline-notice">
-          <Icon name="info" size={15} />
-          同一个建筑的所有配方卡片共用这一配色，不能单独改某一张的颜色。隐藏建筑会一起隐藏属于它的全部配方卡片；显示后，之前单独隐藏的配方仍然保持隐藏。
-        </div>
 
         <div className="stacked-actions">
           <button
@@ -390,11 +313,6 @@ function BuildingInspector(props: SidePanelProps & { building: BuildingCard }) {
           )}
         </div>
 
-        {!canDelete && (
-          <p className="inspector-footnote">
-            仍被 {users.length} 个配方使用的建筑不能单独删除；可以先隐藏它，或到配方里更换生产建筑。
-          </p>
-        )}
       </div>
     </aside>
   );
@@ -413,6 +331,7 @@ function NodeInspector(props: SidePanelProps & { recipe: Recipe }) {
     onRemoveStack,
     onDeleteRecipe,
     onDuplicateRecipe,
+    onToggleRecipeHidden,
   } = props;
   const titleRef = useRef<HTMLInputElement>(null);
   const itemNames = useMemo(() => collectItemNames(doc), [doc]);
@@ -422,10 +341,8 @@ function NodeInspector(props: SidePanelProps & { recipe: Recipe }) {
   ).length;
   const bpm = batchesPerMinute(recipe);
   const accent = buildingColor(recipe.building, buildingOverride(doc, recipe.building).color);
-  const sameBuildingCount = doc.recipes.filter(
-    (item) => buildingKey(item.building) === buildingKey(recipe.building),
-  ).length;
-
+  const buildingHidden = isBuildingHidden(doc, recipe.building);
+  const recipeVisible = isRecipeVisible(recipe, doc);
   useEffect(() => {
     if (focusTitleTick > 0) {
       const input = titleRef.current;
@@ -452,6 +369,23 @@ function NodeInspector(props: SidePanelProps & { recipe: Recipe }) {
           <span>已接入 {linkCount} 条物料线</span>
           <span className="inspector-status-sep">·</span>
           <span>改动自动保存</span>
+          <button
+            type="button"
+            className="inspector-status-toggle"
+            onClick={() => onToggleRecipeHidden(recipe.id)}
+            disabled={buildingHidden}
+            aria-label={recipeVisible ? '在画布上隐藏配方' : '在画布上显示配方'}
+            aria-pressed={!recipeVisible}
+            title={
+              buildingHidden
+                ? '所属建筑已隐藏；请先显示建筑'
+                : recipeVisible
+                  ? '在画布上隐藏配方'
+                  : '在画布上显示配方'
+            }
+          >
+            <Icon name={recipeVisible ? 'eyeOff' : 'eye'} size={15} />
+          </button>
         </div>
 
         <label className="field">
@@ -500,16 +434,6 @@ function NodeInspector(props: SidePanelProps & { recipe: Recipe }) {
               label="每批耗时，单位秒"
             />
           </label>
-        </div>
-
-        <div className="palette-note" style={{ '--accent': accent } as CSSProperties}>
-          <span className="palette-note-dot" aria-hidden="true" />
-          <div>
-            <strong>同建筑共用配色</strong>
-            <span>
-              {recipe.building.trim() || '未指定建筑'} · {sameBuildingCount} 个配方使用这一配色
-            </span>
-          </div>
         </div>
 
         <div className="divider" />
@@ -585,7 +509,6 @@ function NodeInspector(props: SidePanelProps & { recipe: Recipe }) {
             删除配方
           </button>
         </div>
-        <p className="inspector-footnote">双击画布空白处，可以继续添加新的配方。</p>
       </div>
 
       <datalist id="loom-buildings">
@@ -659,7 +582,6 @@ function StackEditor({
                 onChange={(next) => onStackFieldChange(recipe.id, kind, stack.id, 'amount', next)}
                 min={0.01}
                 step={1}
-                prefix="×"
                 label={`${title}每批数量`}
                 title="每批数量"
               />
@@ -688,7 +610,7 @@ function EdgeInspector(props: SidePanelProps & { edge: Edge }) {
   const { doc, edge, onClose, onSelectRecipe } = props;
   const geometry = useMemo(() => edgeGeometry(edge, doc), [doc, edge]);
   if (!geometry) return null;
-  const { sourceBox, targetBox, edgeKind, itemName, color, rate, amount, labelText } = geometry;
+  const { sourceBox, targetBox, edgeKind, itemName, color, amount, labelText } = geometry;
   const produce = edgeKind === 'produce';
   const recipe = produce ? sourceBox.recipe! : targetBox.recipe!;
   const recipeTitle = recipe.title.trim() || '未命名配方';
@@ -707,16 +629,6 @@ function EdgeInspector(props: SidePanelProps & { edge: Edge }) {
         <PanelClose onClick={onClose} label="关闭连线详情" />
       </div>
       <div className="panel-body inspector-body">
-        <div className="material-hero" style={{ '--item-color': color } as CSSProperties}>
-          <span className="material-hero-dot" />
-          <div>
-            <strong>{itemName}</strong>
-            <span>
-              {produce ? '产出连线' : '消耗连线'} · 满速 {formatNumber(rate)} / 分
-            </span>
-          </div>
-        </div>
-
         <div className="flow-card">
           {sourceBox.kind === 'recipe' ? (
             <button type="button" className="flow-node" onClick={() => onSelectRecipe(sourceBox.recipe!.id)}>
@@ -763,33 +675,6 @@ function EdgeInspector(props: SidePanelProps & { edge: Edge }) {
             </div>
           )}
         </div>
-
-        <div className="detail-list">
-          <div className="detail-row">
-            <span>所属配方</span>
-            <strong>{recipeTitle}</strong>
-          </div>
-          <div className="detail-row">
-            <span>生产建筑</span>
-            <strong>{building}</strong>
-          </div>
-          <div className="detail-row">
-            <span>{produce ? '每批产出' : '每批消耗'}</span>
-            <strong>
-              {formatNumber(amount)} {itemName} / 批
-            </strong>
-          </div>
-          <div className="detail-row">
-            <span>配方满速节拍</span>
-            <strong>{formatNumber(batchesPerMinute(recipe))} 批/分</strong>
-          </div>
-        </div>
-
-        <div className="inline-notice">
-          <Icon name="info" size={15} />
-          连线根据配方里的原料与产物自动生成；修改检查器里的物料就会同步增删。拖动连线两端的圆点，可以沿任意卡片的四边自由调整出入点。
-        </div>
-        <p className="inspector-footnote">速率按配方的满速节拍估算，不会自动求解整张图的供需平衡。</p>
       </div>
     </aside>
   );

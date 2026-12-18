@@ -101,14 +101,6 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
               ))}
             </div>
           </div>
-
-          <div className="inline-notice help-notice">
-            <Icon name="info" size={15} />
-            <span>
-              顶栏左侧是文件操作与画布工具，中间显示当前文件名，右侧是保存提示、主题切换与窗口按钮；底栏左侧是标签页，右侧是缩放控制。新标签页默认隐藏全部配方，你可以在左栏里逐个点开需要的配方。隐藏的配方、物品与建筑仍留在各自的列表中，点眼睛即可恢复。连线与自动生成的物品卡片都由配方里的原料和产物自动生成，修改物料就会同步增删。
-              「配方织机」是一个特殊的 JSON 编辑器：用「打开」载入 .recipe-loom.json，用「导出」另存为 JSON 或 PNG。不需要账号，配方、隐藏状态与视角只保存在这台电脑的应用数据里，不会上传到任何服务器。卸载应用或重置应用数据前，记得先导出 JSON 文件。
-            </span>
-          </div>
         </div>
 
         <div className="help-foot">

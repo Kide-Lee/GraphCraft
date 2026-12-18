@@ -42,8 +42,6 @@ const PALETTE = [
   '#ff7e9d',
   '#b49bff',
   '#6fe3c1',
-  '#ffa45c',
-  '#f5a3c7',
   '#e3e27c',
   '#8fb2ff',
   '#94a3b8',

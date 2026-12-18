@@ -145,14 +145,6 @@ export function LibraryAddDialog({ kind, doc, onClose, onSubmit }: LibraryAddDia
               </div>
             </div>
 
-            <div className="inline-notice">
-              <Icon name="info" size={15} />
-              <span>
-                {isItem
-                  ? '手动添加的物品即使没有任何配方引用，也会留在画布上；隐藏后卡片与它相连的物料线会一起收起。'
-                  : '隐藏建筑会一起隐藏属于它的全部配方卡片；重新显示后，之前单独隐藏的配方仍然保持隐藏。'}
-              </span>
-            </div>
           </div>
 
           <div className="dialog-foot">

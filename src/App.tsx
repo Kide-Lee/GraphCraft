@@ -2124,6 +2124,7 @@ export default function App() {
           onRemoveStack={handleRemoveStack}
           onDeleteRecipe={handleDeleteRecipe}
           onDuplicateRecipe={handleDuplicateRecipe}
+          onToggleRecipeHidden={handleToggleHidden}
           onToggleItemHidden={handleToggleItemHidden}
           onToggleBuildingHidden={handleToggleBuildingHidden}
           onDeleteItem={handleDeleteItem}

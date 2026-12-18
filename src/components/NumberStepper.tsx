@@ -1,5 +1,4 @@
 import type { Ref } from 'react';
-import { Icon } from './Icon';
 
 interface NumberStepperProps {
   value: number;
@@ -10,8 +9,6 @@ interface NumberStepperProps {
   label: string;
   /** 自定义右侧后缀，例如「秒」；与 suffix 二者取一 */
   suffix?: string;
-  /** 是否在数值前显示「×」这类前缀 */
-  prefix?: string;
   className?: string;
   hasError?: boolean;
   /** 输入框内容允许为空字符串（编辑过程中）时使用 */
@@ -28,9 +25,9 @@ function roundTo(value: number, step: number): number {
 }
 
 /**
- * 数字输入 + 上下步进按钮。
+ * 数字输入 + 输入框右侧的上下三角步进按钮。
  * 保留原生 number 输入框（可直接键入、滚轮、方向键），
- * 同时在右侧提供明确可点的 − / + 两个按钮。
+ * 同时在右侧提供明确可点的上下小三角按钮。
  */
 export function NumberStepper({
   value,
@@ -39,7 +36,6 @@ export function NumberStepper({
   step = 1,
   label,
   suffix,
-  prefix,
   className = '',
   hasError = false,
   raw,
@@ -58,7 +54,24 @@ export function NumberStepper({
   };
   return (
     <div className={`input-suffix stepper ${className} ${hasError ? 'has-error' : ''}`}>
-      {prefix && <span className="stepper-prefix">{prefix}</span>}
+      <span className="stepper-buttons">
+        <button
+          type="button"
+          className="stepper-btn stepper-btn-up"
+          onClick={() => nudge(1)}
+          aria-hidden="true"
+          title={`增加 ${step}`}
+          tabIndex={-1}
+        />
+        <button
+          type="button"
+          className="stepper-btn stepper-btn-down"
+          onClick={() => nudge(-1)}
+          aria-hidden="true"
+          title={`减少 ${step}`}
+          tabIndex={-1}
+        />
+      </span>
       <input
         ref={inputRef}
         className="input"
@@ -76,28 +89,6 @@ export function NumberStepper({
         title={title ?? label}
       />
       {suffix && <span className="stepper-suffix">{suffix}</span>}
-      <span className="stepper-buttons">
-        <button
-          type="button"
-          className="stepper-btn"
-          onClick={() => nudge(-1)}
-          aria-hidden="true"
-          title={`减少 ${step}`}
-          tabIndex={-1}
-        >
-          <Icon name="minus" size={11} />
-        </button>
-        <button
-          type="button"
-          className="stepper-btn"
-          onClick={() => nudge(1)}
-          aria-hidden="true"
-          title={`增加 ${step}`}
-          tabIndex={-1}
-        >
-          <Icon name="plus" size={11} />
-        </button>
-      </span>
     </div>
   );
 }
