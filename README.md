@@ -49,6 +49,8 @@ Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（
 `electron-builder.yml` 同时配置了 Windows NSIS、macOS DMG 与 Linux AppImage；macOS / Linux 包应在对应系统上构建。Windows 上只对 `Recipe Loom.exe`（`release/win-unpacked/`）与 NSIS 安装包做过实际验证。
 
 > 某些受限终端 / CI 的嵌套沙箱里，Chromium 进程沙箱可能无法初始化，Electron 会在窗口创建前以退出码 `-2147483645` 退出。`npm run dev` / `npm start` 使用的启动器检测到这种立即失败后，会在终端给出警告，并用 `--no-sandbox` 自动重试一次，让窗口仍能打开；正常桌面环境仍使用默认沙箱。也可以在启动前显式设置 `RECIPE_LOOM_DISABLE_SANDBOX=1` 直接跳过重试；这会降低进程隔离，非必要不要设置。
+>
+> **Windows 完整性标签提示**：如果禁用沙箱后仍以 `4294930435`（`0xFFFF7003`）退出，通常是外部沙箱工具给项目目录及其中的 `electron.exe` 写入了 **Low 完整性级别**。在普通 PowerShell（Medium 完整性，而不是被降级的沙箱终端）中执行 `icacls "<项目目录>" /setintegritylevel "(OI)(CI)M" /T /C`，把目录和文件的完整性标签恢复为 Medium，再运行 `npm run dev`。该命令只调整完整性标签，不改文件内容或所有者；修复后可运行 `icacls "<项目目录>\node_modules\electron\dist\electron.exe"`，确认显示 `Medium Mandatory Level`。
 
 ---
 

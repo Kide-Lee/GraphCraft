@@ -23,6 +23,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
  */
 const SANDBOX_FAILURE_CODES = new Set([-2147483645, 2147483651]);
 const SANDBOX_FALLBACK_WINDOW_MS = 15000;
+/** Crashpad 自身的 0xFFFF7003：进程处于低完整性或用户数据目录不可用时会出现。 */
+const CRASHPAD_FAILURE_CODES = new Set([-36861, 4294930435]);
 
 let electronBinary;
 try {
@@ -90,6 +92,13 @@ async function main() {
   }
   if (result.code !== 0) {
     console.error(`[桌面版] Electron 异常退出，退出码 ${result.code}。`);
+    if (CRASHPAD_FAILURE_CODES.has(result.code)) {
+      console.error(
+        '[桌面版] 禁用沙箱后仍然无法初始化 Crashpad。常见原因是工作区目录或 electron.exe 被外部沙箱工具标成了 Low 完整性级别（文件本身和代码没有问题）。\n' +
+          '[桌面版] 请在普通 PowerShell（Medium 完整性）中执行以下命令恢复工作区的完整性标签，然后重新运行 npm run dev：\n' +
+          `  icacls "${root}" /setintegritylevel "(OI)(CI)M" /T /C`,
+      );
+    }
     process.exitCode = 1;
     return;
   }
