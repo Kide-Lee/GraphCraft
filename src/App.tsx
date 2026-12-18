@@ -67,16 +67,17 @@ interface ToastOptions {
   onAction?: () => void;
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+/**
+ * 保存导出的文件：通过 preload 桥接交给主进程弹出原生保存对话框，
+ * 并写入用户选择的位置。返回 false 表示用户取消了保存。
+ */
+async function saveBlob(blob: Blob, filename: string, kind: 'json' | 'png'): Promise<boolean> {
+  const result = await window.recipeLoom.saveExport({
+    kind,
+    suggestedName: filename,
+    data: new Uint8Array(await blob.arrayBuffer()),
+  });
+  return result.saved;
 }
 
 /** WASD 平移画布：键位 → 方向。 */
@@ -646,13 +647,34 @@ export default function App() {
         activeSheetIdRef.current,
       );
       setSaveState({ status: 'saved', at: Date.now() });
-      showToast('已保存到本机浏览器', { tone: 'success' });
+      showToast('已保存到本机', { tone: 'success' });
     } catch (error) {
       console.warn('[recipe-loom] 手动保存失败', error);
       setSaveState((prev) => ({ ...prev, status: 'error' }));
-      showToast('保存失败：浏览器的本地存储当前不可用', { tone: 'error' });
+      showToast('保存失败：本地存储当前不可用', { tone: 'error' });
     }
   }
+
+  /**
+   * 页面卸载 / 窗口关闭前同步写入一次，避免 320ms 防抖窗口内的最后改动丢失。
+   */
+  useEffect(() => {
+    const flushSave = () => {
+      try {
+        saveProject(
+          docRef.current,
+          viewportRef.current,
+          sidebarOpenRef.current,
+          sheetsWithActive(),
+          activeSheetIdRef.current,
+        );
+      } catch (error) {
+        console.warn('[recipe-loom] 关闭前保存失败', error);
+      }
+    };
+    window.addEventListener('pagehide', flushSave);
+    return () => window.removeEventListener('pagehide', flushSave);
+  }, []);
 
   /* ── 首次加载：让示例或存档完整可见 ───────────────────────── */
   useLayoutEffect(() => {
@@ -1657,7 +1679,7 @@ export default function App() {
       showToast(`导入失败：${error instanceof Error ? error.message : '文件格式无法识别'}`, { tone: 'error' });
     }
   }
-  function handleExportJson() {
+  async function handleExportJson() {
     const current = docRef.current;
     const payload = {
       app: 'recipe-loom',
@@ -1672,16 +1694,30 @@ export default function App() {
       viewport: viewportRef.current,
       sidebarOpen: sidebarOpenRef.current,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    downloadBlob(blob, `${sanitizeFileName(current.name)}.recipe-loom.json`);
-    showToast('JSON 备份已导出', { tone: 'success' });
+    try {
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const saved = await saveBlob(
+        blob,
+        `${sanitizeFileName(current.name)}.recipe-loom.json`,
+        'json',
+      );
+      if (saved) showToast('JSON 备份已导出', { tone: 'success' });
+    } catch (error) {
+      console.warn('[recipe-loom] 导出 JSON 失败', error);
+      showToast('导出失败，请检查保存位置后重试', { tone: 'error' });
+    }
   }
   async function handleExportPng() {
     try {
       const blob = await exportDocToPng(docRef.current, theme);
-      downloadBlob(blob, `${sanitizeFileName(docRef.current.name)}.png`);
-      showToast('PNG 高清图已导出', { tone: 'success' });
+      const saved = await saveBlob(
+        blob,
+        `${sanitizeFileName(docRef.current.name)}.png`,
+        'png',
+      );
+      if (saved) showToast('PNG 高清图已导出', { tone: 'success' });
     } catch (error) {
+      console.warn('[recipe-loom] 导出 PNG 失败', error);
       showToast(error instanceof Error ? error.message : '导出图片失败，请稍后再试', { tone: 'error' });
     }
   }
@@ -1740,7 +1776,7 @@ export default function App() {
       return;
     }
     if (panDirection) {
-      // 按住不放时的自动重复事件：吞掉，避免触发浏览器默认行为。
+      // 按住不放时的自动重复事件：吞掉，避免触发系统默认行为。
       event.preventDefault();
       return;
     }

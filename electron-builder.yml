@@ -1,0 +1,53 @@
+appId: com.recipeloom.app
+productName: Recipe Loom
+copyright: Copyright © 2026 Kide-Lee
+
+directories:
+  output: release
+  buildResources: build
+
+# 只打包运行时需要的文件；界面代码已经由 Vite 打进 dist/。
+files:
+  - dist/**/*
+  - electron/**/*
+  - build/icon.png
+  - package.json
+  - LICENSE
+  - '!node_modules/**/*'
+
+asar: true
+# 渲染层已由 Vite 完整打包，主进程只用 Node.js 内置模块，没有需要重建的原生依赖。
+npmRebuild: false
+artifactName: Recipe-Loom-${version}-${os}-${arch}.${ext}
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 配方织机
+  uninstallDisplayName: 配方织机
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+
+mac:
+  icon: build/icon.png
+  category: public.app-category.productivity
+  target:
+    - dmg
+
+linux:
+  icon: build/icons
+  executableName: recipe-loom
+  category: Graphics
+  synopsis: 配方织机 — 无边画布上的生产网
+  target:
+    - AppImage

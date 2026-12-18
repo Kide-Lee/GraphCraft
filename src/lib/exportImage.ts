@@ -479,7 +479,7 @@ export function renderDocToCanvas(doc: RecipeDoc, theme: Theme = 'dark'): HTMLCa
   canvas.width = Math.max(1, Math.round(worldW * scale));
   canvas.height = Math.max(1, Math.round(worldH * scale));
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('当前浏览器不支持 Canvas 2D，无法导出图片。');
+  if (!ctx) throw new Error('当前环境不支持 Canvas 2D，无法导出图片。');
   ctx.scale(scale, scale);
   ctx.translate(-originX, -originY);
 

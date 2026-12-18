@@ -1,7 +1,9 @@
 node_modules/
 dist/
-test-results/
-playwright-report/
 .npm-cache/
+.cache/
+release/
+.tmp/
 *.local
+*.log
 .DS_Store

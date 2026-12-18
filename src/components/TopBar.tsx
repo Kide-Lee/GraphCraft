@@ -127,7 +127,7 @@ export function TopBar({
       />
 
       <div className="topbar-right">
-        <div className={`save-state save-${saveStatus}`} role="status" aria-live="polite" title="所有改动都会自动保存到本机浏览器">
+        <div className={`save-state save-${saveStatus}`} role="status" aria-live="polite" title="所有改动都会自动保存到本机">
           <span className="save-dot" />
           <span>{saveLabel}</span>
         </div>
