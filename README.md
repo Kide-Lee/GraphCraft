@@ -48,7 +48,7 @@ Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（
 
 `electron-builder.yml` 同时配置了 Windows NSIS、macOS DMG 与 Linux AppImage；macOS / Linux 包应在对应系统上构建。Windows 上只对 `Recipe Loom.exe`（`release/win-unpacked/`）与 NSIS 安装包做过实际验证。
 
-> 自动化 / 无桌面沙箱的 CI 环境中，Chromium 进程沙箱可能无法启动。只为当前启动进程设置 `RECIPE_LOOM_DISABLE_SANDBOX=1`（或给 `electron.exe` 传 `--no-sandbox`）可绕过该环境限制；这会降低进程隔离，正常桌面环境不要设置。
+> 某些受限终端 / CI 的嵌套沙箱里，Chromium 进程沙箱可能无法初始化，Electron 会在窗口创建前以退出码 `-2147483645` 退出。`npm run dev` / `npm start` 使用的启动器检测到这种立即失败后，会在终端给出警告，并用 `--no-sandbox` 自动重试一次，让窗口仍能打开；正常桌面环境仍使用默认沙箱。也可以在启动前显式设置 `RECIPE_LOOM_DISABLE_SANDBOX=1` 直接跳过重试；这会降低进程隔离，非必要不要设置。
 
 ---
 
@@ -59,7 +59,7 @@ Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（
 - **文件导出**：渲染层把 JSON / PNG 字节通过 preload 桥接交给主进程；主进程校验类型和大小后弹出系统原生保存对话框，再写入用户选择的位置。取消保存不会提示“已导出”；保存失败会在界面显示错误。
 - **文件导入**：仍使用 Chromium 原生文件选择器读取 JSON 备份，校验通过后载入，不破坏当前画布。
 - **保存位置**：配方、标签页、主题等保存在 Electron 用户数据目录的本地存储中，不再依赖普通浏览器资料。Windows 下用户数据目录为 `%APPDATA%\Recipe Loom`；可通过环境变量 `RECIPE_LOOM_USER_DATA_DIR` 在启动前覆盖（冒烟测试用它隔离数据）。卸载默认保留应用数据；清理或重装前请先导出 JSON。
-- **安全边界**：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；渲染层没有 `require` / `process`。preload 只暴露 `window.recipeLoom.saveExport(...)`。主进程验证 IPC 来源、导出类型（仅 `json` / `png`）、字节数组与 256 MB 大小上限；拒绝所有权限请求（摄像头、麦克风、定位、通知等）；页面不能导航到外部地址，外部 http(s) 链接交给系统浏览器，禁止新窗口与 `<webview>`。
+- **安全边界**：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；渲染层没有 `require` / `process`。preload 只暴露 `window.recipeLoom.saveExport(...)`。主进程验证 IPC 来源、导出类型（仅 `json` / `png`）、字节数组与 256 MB 大小上限；拒绝所有权限请求（摄像头、麦克风、定位、通知等）；页面不能导航到外部地址，外部 http(s) 链接交给系统浏览器，禁止新窗口与 `<webview>`。在 Chromium 沙箱无法初始化的受限环境中，启动器会自动用 `--no-sandbox` 重试一次，并在终端发出警告。
 - **CSP**：Vite 构建时注入 `script-src 'self'`（禁止内联脚本）与 `connect-src 'self'`，不保留开发服务器、React Refresh 或 HMR 连接；画布定位所需的内联 `style` 属性保留 `'unsafe-inline'`。
 - **打包资源**：入口 `electron/main.cjs`，预加载 `electron/preload.cjs`；应用图标来自 `build/icon.png` / `build/icon.ico` / `build/icons/`，由 `public/favicon.svg` 渲染而来。`dist/`、`release/`、`.cache/`、`.tmp/` 等生成物均已被 Git 忽略。
 
