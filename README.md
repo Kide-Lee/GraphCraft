@@ -22,6 +22,7 @@
 
 ```bash
 npm install              # 安装依赖（含 Electron 二进制）
+npm run dev              # Vite 构建后启动 Electron 窗口（不监听端口）
 npm run electron:start   # 类型检查并构建渲染层，然后启动桌面版
 npm start                # 等价于 npm run electron:start
 npm run electron:build   # 构建当前平台的安装包到 release/
@@ -29,12 +30,13 @@ npm run electron:pack    # 仅生成未封装的可运行目录 release/win-unpa
 npm run test:electron    # 构建后启动真实 Electron 窗口运行冒烟测试
 ```
 
-项目不保留 Vite 开发服务器或热更新；每次启动都先构建到 `dist/`，Electron 只加载这份本地构建产物。修改渲染层代码后重新运行 `npm start` 即可。
+项目不保留 Vite 开发服务器、端口或热更新；每次启动都先由 Vite 构建到 `dist/`，Electron 只加载这份本地构建产物。修改渲染层代码后重新运行 `npm run dev` 或 `npm start` 即可。
 
 常用脚本：
 
 | 命令 | 作用 |
 | --- | --- |
+| `npm run dev` | 等价于 `npm start`：Vite 构建后启动 Electron，不监听端口、没有热更新 |
 | `npm run build` | `tsc --noEmit` + Vite 生产构建，输出到 `dist/` |
 | `npm run typecheck` | 仅执行 TypeScript 类型检查 |
 | `npm start` / `npm run electron:start` | 构建后用 `scripts/start-electron.mjs` 启动 Electron，只加载本地 `dist/index.html` |

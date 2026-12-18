@@ -12,6 +12,7 @@
   },
   "description": "配方织机 — 一张无边画布，把原料、建筑与产物织成清晰的生产网。",
   "scripts": {
+    "dev": "npm run electron:start",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "start": "npm run electron:start",
