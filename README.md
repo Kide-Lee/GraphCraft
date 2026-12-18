@@ -22,7 +22,6 @@
 
 ```bash
 npm install              # 安装依赖（含 Electron 二进制）
-npm run dev              # 启动 Vite 开发服务 + Electron 窗口，支持热更新
 npm run electron:start   # 类型检查并构建渲染层，然后启动桌面版
 npm start                # 等价于 npm run electron:start
 npm run electron:build   # 构建当前平台的安装包到 release/
@@ -30,14 +29,15 @@ npm run electron:pack    # 仅生成未封装的可运行目录 release/win-unpa
 npm run test:electron    # 构建后启动真实 Electron 窗口运行冒烟测试
 ```
 
+项目不保留 Vite 开发服务器或热更新；每次启动都先构建到 `dist/`，Electron 只加载这份本地构建产物。修改渲染层代码后重新运行 `npm start` 即可。
+
 常用脚本：
 
 | 命令 | 作用 |
 | --- | --- |
-| `npm run dev` | `scripts/dev-electron.mjs` 启动或复用 `http://127.0.0.1:5173` 的 Vite 开发服务，再打开 Electron；Electron 退出时一并关闭它启动的 Vite |
 | `npm run build` | `tsc --noEmit` + Vite 生产构建，输出到 `dist/` |
 | `npm run typecheck` | 仅执行 TypeScript 类型检查 |
-| `npm run electron:start` | 构建后用 `scripts/start-electron.mjs` 启动 Electron |
+| `npm start` / `npm run electron:start` | 构建后用 `scripts/start-electron.mjs` 启动 Electron，只加载本地 `dist/index.html` |
 | `npm run electron:build` | 使用 electron-builder 生成当前平台的安装包；Windows 下为 x64 NSIS 安装包 |
 | `npm run electron:pack` | 只生成免安装目录版，方便调试打包产物 |
 | `npm run test:electron` | 运行 `tests/electron-smoke.mjs` 的 22 项真实窗口冒烟检查 |
@@ -58,7 +58,7 @@ Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（
 - **文件导入**：仍使用 Chromium 原生文件选择器读取 JSON 备份，校验通过后载入，不破坏当前画布。
 - **保存位置**：配方、标签页、主题等保存在 Electron 用户数据目录的本地存储中，不再依赖普通浏览器资料。Windows 下用户数据目录为 `%APPDATA%\Recipe Loom`；可通过环境变量 `RECIPE_LOOM_USER_DATA_DIR` 在启动前覆盖（冒烟测试用它隔离数据）。卸载默认保留应用数据；清理或重装前请先导出 JSON。
 - **安全边界**：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；渲染层没有 `require` / `process`。preload 只暴露 `window.recipeLoom.saveExport(...)`。主进程验证 IPC 来源、导出类型（仅 `json` / `png`）、字节数组与 256 MB 大小上限；拒绝所有权限请求（摄像头、麦克风、定位、通知等）；页面不能导航到外部地址，外部 http(s) 链接交给系统浏览器，禁止新窗口与 `<webview>`。
-- **CSP**：Vite 生产构建注入 `script-src 'self'`（禁止内联脚本），开发模式仅额外放行 Vite 的 React Refresh 内联脚本与 `127.0.0.1:5173` 的 HMR WebSocket；画布定位所需的内联 `style` 属性保留 `'unsafe-inline'`。
+- **CSP**：Vite 构建时注入 `script-src 'self'`（禁止内联脚本）与 `connect-src 'self'`，不保留开发服务器、React Refresh 或 HMR 连接；画布定位所需的内联 `style` 属性保留 `'unsafe-inline'`。
 - **打包资源**：入口 `electron/main.cjs`，预加载 `electron/preload.cjs`；应用图标来自 `build/icon.png` / `build/icon.ico` / `build/icons/`，由 `public/favicon.svg` 渲染而来。`dist/`、`release/`、`.cache/`、`.tmp/` 等生成物均已被 Git 忽略。
 
 ---
@@ -146,7 +146,6 @@ Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（
 │  ├─ main.cjs                 # 窗口、菜单、权限、导航守卫、保存 IPC、安全配置
 │  └─ preload.cjs              # contextBridge：只暴露 window.recipeLoom.saveExport
 ├─ scripts/
-│  ├─ dev-electron.mjs         # 启动 / 复用 Vite + Electron 开发窗口，退出时清理
 │  └─ start-electron.mjs       # 构建后的 Electron 启动器（清理外层 ELECTRON_RUN_AS_NODE）
 ├─ src/
 │  ├─ App.tsx                  # 渲染层状态、历史、导入导出、快捷键、自动保存
@@ -166,7 +165,7 @@ Windows 上已经生成过安装包：`release/Recipe-Loom-1.0.0-win-x64.exe`（
 ├─ public/favicon.svg          # 页面图标源文件
 ├─ docs/screenshots/           # 真实 Electron 窗口截图
 ├─ electron-builder.yml        # NSIS / DMG / AppImage 打包配置
-├─ vite.config.ts              # Vite 配置 + 生产 / 开发 CSP
+├─ vite.config.ts              # Vite 构建配置 + 注入 CSP
 ├─ LICENSE                     # MIT License
 └─ package.json
 ```

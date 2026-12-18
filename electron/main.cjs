@@ -3,8 +3,9 @@
 /**
  * 配方织机 · Recipe Loom — Electron 主进程。
  *
- * 渲染层仍是 src/ 下的 React 应用：开发时加载 Vite 开发服务，
- * 打包后加载 dist/index.html。主进程只负责窗口、菜单、文件对话框与安全边界。
+ * 渲染层是 src/ 下的 React 应用，由 Vite 构建到 dist/index.html；
+ * Electron 只加载本地构建产物，不启动任何开发服务器。
+ * 主进程只负责窗口、菜单、文件对话框与安全边界。
  */
 
 const {
@@ -35,9 +36,6 @@ const preloadPath = path.join(__dirname, 'preload.cjs');
 const iconPath = path.join(appRoot, 'build', 'icon.png');
 const distDir = path.join(appRoot, 'dist');
 const indexPath = path.join(distDir, 'index.html');
-const devServerUrl = app.isPackaged
-  ? ''
-  : normalizeDevServerUrl(process.env.VITE_DEV_SERVER_URL);
 
 const EXPORT_SPECS = {
   json: { extension: 'json', title: '导出 JSON 备份', filterName: 'JSON 配方备份' },
@@ -46,22 +44,6 @@ const EXPORT_SPECS = {
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
-
-/** 只接受 loopback 上的 http 开发服务，且仅未打包的开发构建可启用。 */
-function normalizeDevServerUrl(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  try {
-    const parsed = new URL(raw);
-    const loopback =
-      parsed.hostname === '127.0.0.1' ||
-      parsed.hostname === 'localhost' ||
-      parsed.hostname === '[::1]';
-    if (parsed.protocol !== 'http:' || !loopback) return '';
-    return parsed.origin;
-  } catch {
-    return '';
-  }
-}
 
 function isExternalWebUrl(raw) {
   try {
@@ -72,11 +54,10 @@ function isExternalWebUrl(raw) {
   }
 }
 
-/** 只放行当前开发服务，或打包目录内的本地页面。 */
+/** 只放行打包目录 dist 内的本地页面。 */
 function isAllowedAppUrl(raw) {
   try {
     const target = new URL(raw);
-    if (devServerUrl) return target.origin === devServerUrl;
     if (target.protocol !== 'file:') return false;
     target.search = '';
     target.hash = '';
@@ -252,7 +233,7 @@ function buildApplicationMenu() {
 }
 
 function createWindow() {
-  if (!devServerUrl && !fs.existsSync(indexPath)) {
+  if (!fs.existsSync(indexPath)) {
     dialog.showErrorBox(
       '无法启动配方织机',
       `找不到构建产物：\n${indexPath}\n\n请在项目目录执行 npm run build 后重试。`,
@@ -303,15 +284,9 @@ function createWindow() {
     console.error(`[recipe-loom] 渲染进程退出：${details.reason}`);
   });
 
-  if (devServerUrl) {
-    win.loadURL(devServerUrl).catch((error) => {
-      console.error('[recipe-loom] 无法加载 Vite 开发服务:', error);
-    });
-  } else {
-    win.loadFile(indexPath).catch((error) => {
-      console.error('[recipe-loom] 无法加载本地页面:', error);
-    });
-  }
+  win.loadFile(indexPath).catch((error) => {
+    console.error('[recipe-loom] 无法加载本地页面:', error);
+  });
   return win;
 }
 
