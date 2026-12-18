@@ -60,7 +60,9 @@ export type IconName =
   | 'pipe'
   | 'tank'
   | 'tool'
-  | 'edit';
+  | 'edit'
+  | 'folder'
+  | 'layers';
 
 const iconPaths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -326,6 +328,15 @@ const iconPaths: Record<IconName, ReactNode> = {
     <>
       <path d="M4 20h4l10.5-10.5a2.6 2.6 0 0 0-3.7-3.7L4.3 16.3 4 20Z" />
       <path d="m13.5 6.5 4 4" />
+    </>
+  ),
+  folder: (
+    <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9Z" />
+  ),
+  layers: (
+    <>
+      <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+      <path d="m3 12 9 5 9-5M3 16l9 5 9-5" />
     </>
   ),
 };

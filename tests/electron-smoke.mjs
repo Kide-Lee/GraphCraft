@@ -74,6 +74,26 @@ async function sidebarOrder(page) {
     .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-sidebar-recipe-id')));
 }
 
+/** 打开某个类型的左栏；若已打开则确保回到「未分类」。 */
+async function openLibrary(page, kind) {
+  if ((await page.locator('.recipe-sidebar').count()) > 0) {
+    await closeLibraryIfOpen(page);
+  }
+  await page.locator(`.library-rail-btn[data-library-kind="${kind}"]`).click();
+  await page.locator(`.recipe-sidebar[data-library-kind="${kind}"]`).waitFor({ state: 'visible', timeout: 5000 });
+  await page.waitForTimeout(350);
+  const uncategorized = page.locator('.library-rail-category[data-library-category-id="uncategorized"]');
+  if ((await uncategorized.getAttribute('aria-pressed')) !== 'true') {
+    await uncategorized.click();
+  }
+}
+
+async function closeLibraryIfOpen(page) {
+  if ((await page.locator('.recipe-sidebar').count()) === 0) return;
+  await page.locator('.library-rail-back').click();
+  await page.locator('.recipe-sidebar').waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
+}
+
 /** 启动一个真实的 Electron 窗口，并等待示例画布渲染完成。 */
 async function openApp(label) {
   const env = { ...process.env };
@@ -228,6 +248,55 @@ try {
     };
   });
   const expectedLeft = ['更多操作', '打开', '导出', '撤销', '重做', '整理为自动布局'];
+  const detailStyles = await page.evaluate(() => {
+    const cs = (selector) => {
+      const element = document.querySelector(selector);
+      return element ? getComputedStyle(element) : null;
+    };
+    const tabs = Array.from(document.querySelectorAll('.bottom-bar .sheet-tabs .sheet-tab'));
+    const add = document.querySelector('.bottom-bar .sheet-tab-add');
+    const controls = cs('.window-controls');
+    const hint = cs('.canvas-hint');
+    const sheetBox = cs('.bottom-bar .sheet-tabs');
+    return {
+      leftButtonTexts: Array.from(document.querySelectorAll('.topbar-left .tb-btn')).map((button) => button.innerText.trim()),
+      controlsBorder: controls ? `${controls.borderTopWidth} ${controls.borderLeftWidth}` : 'missing',
+      controlsBackground: controls?.backgroundColor ?? 'missing',
+      tabRadii: tabs.map((tab) => getComputedStyle(tab).borderRadius),
+      tabBackgrounds: tabs.map((tab) => getComputedStyle(tab).backgroundColor),
+      sheetBoxBackground: sheetBox?.backgroundColor ?? 'missing',
+      sheetBoxBorder: sheetBox?.borderTopWidth ?? 'missing',
+      addRadius: add ? getComputedStyle(add).borderRadius : 'missing',
+      addBackground: add ? getComputedStyle(add).backgroundColor : 'missing',
+      hintBackground: hint?.backgroundColor ?? 'missing',
+      hintBorder: hint ? `${hint.borderTopWidth} ${hint.borderBottomWidth}` : 'missing',
+      hintText: document.querySelector('.canvas-hint')?.innerText.replace(/\s+/g, ' ') ?? '',
+    };
+  });
+  check(
+    detailStyles.leftButtonTexts.length > 0 && detailStyles.leftButtonTexts.every((text) => text === ''),
+    '顶栏左侧按钮全部是纯图标按钮，不显示文字标签',
+  );
+  check(
+    detailStyles.controlsBorder === '0px 0px' && detailStyles.controlsBackground === 'rgba(0, 0, 0, 0)',
+    '窗口控制按钮组没有外边框和背景颜色',
+  );
+  check(
+    detailStyles.tabRadii.length === 1 &&
+      detailStyles.tabRadii.every((radius) => radius === '999px') &&
+      detailStyles.addRadius === '999px' &&
+      detailStyles.sheetBoxBackground === 'rgba(0, 0, 0, 0)' &&
+      detailStyles.sheetBoxBorder === '0px' &&
+      detailStyles.addBackground !== 'rgba(0, 0, 0, 0)',
+    '每个标签页与新建标签页按钮各自是独立的胶囊容器',
+  );
+  check(
+    detailStyles.hintBackground === 'rgba(0, 0, 0, 0)' &&
+      detailStyles.hintBorder === '0px 0px' &&
+      detailStyles.hintText.includes('Shift') &&
+      detailStyles.hintText.includes('拖拽平移'),
+    '右下角提示为 Shift + 拖拽平移，且提示背景透明',
+  );
   check(
     JSON.stringify(topbarLayout.leftOrder) === JSON.stringify(expectedLeft),
     '顶栏左侧依次是 ··· / 打开 / 导出 / 撤销 / 重做 / 整理为自动布局',
@@ -272,7 +341,7 @@ try {
     '资源库按钮列在画布左侧垂直居中',
   );
 
-  // 点击分类按钮后左栏出现在按钮右侧，并且没有旧的标题与页签。
+  // 点击分类按钮后左栏出现在按钮右侧；左侧按钮列切换成「未分类 + 分类」。
   await page.locator('.library-rail-btn[data-library-kind="items"]').click();
   await page.locator('.recipe-sidebar[data-library-kind="items"]').waitFor({ timeout: 5000 });
   await page.waitForTimeout(350);
@@ -288,6 +357,24 @@ try {
       titleText: document.querySelector('.recipe-sidebar')?.innerText.slice(0, 120) ?? '',
       itemRows: document.querySelectorAll('.recipe-sidebar .sidebar-item').length,
       isItems: document.querySelector('.recipe-sidebar')?.getAttribute('data-library-kind') === 'items',
+      otherTypeButtons: document.querySelectorAll('.library-rail-btn[data-library-kind="recipes"], .library-rail-btn[data-library-kind="buildings"]').length,
+      categories: Array.from(document.querySelectorAll('.library-rail-category')).map((element) => ({
+        id: element.getAttribute('data-library-category-id'),
+        pressed: element.getAttribute('aria-pressed'),
+      })),
+      addButtonAtBottom:
+        document.querySelector('.sidebar-bottom .sidebar-add') !== null &&
+        document.querySelector('.sidebar-bottom').getBoundingClientRect().top >
+          document.querySelector('.sidebar-list').getBoundingClientRect().bottom - 1,
+      addButtonLabel: document.querySelector('.sidebar-bottom .sidebar-add')?.innerText.trim() ?? '',
+      iconCentered: (() => {
+        const main = document.querySelector('.recipe-sidebar .sidebar-item-main');
+        const icon = main?.querySelector('.library-icon');
+        if (!main || !icon) return false;
+        const a = main.getBoundingClientRect();
+        const b = icon.getBoundingClientRect();
+        return Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2) <= 1.5;
+      })(),
     };
   });
   check(
@@ -298,8 +385,29 @@ try {
     !libraryLayout.hasHead && !libraryLayout.hasTabs && !libraryLayout.hasH2,
     '左栏没有标题与配方 / 物品 / 建筑切换页签',
   );
-  await page.locator('.library-rail-btn[data-library-kind="items"]').click();
-  check((await page.locator('.recipe-sidebar').count()) === 0, '再次点击当前分类按钮会收起左栏');
+  check(
+    libraryLayout.otherTypeButtons === 0 && libraryLayout.categories.length === 1 &&
+      libraryLayout.categories[0].id === 'uncategorized' && libraryLayout.categories[0].pressed === 'true',
+    '弹出左栏后隐藏其他类型按钮，替换为分类列，默认选中「未分类」',
+  );
+  check(
+    libraryLayout.addButtonAtBottom && libraryLayout.addButtonLabel === '添加物品',
+    '添加物品按钮位于左栏底部',
+  );
+  check(libraryLayout.iconCentered, '左栏卡片里的图标垂直居中');
+
+  const uncategorizedCategory = page.locator('.library-rail-category[data-library-category-id="uncategorized"]');
+  check(
+    (await uncategorizedCategory.count()) === 1 &&
+      (await uncategorizedCategory.getAttribute('aria-pressed')) === 'true',
+    '分类列默认提供并选中「未分类」',
+  );
+  await page.locator('.library-rail-back').click();
+  check(
+    (await page.locator('.recipe-sidebar').count()) === 0 &&
+      (await page.locator('.library-rail-btn[data-library-kind="items"]').count()) === 1,
+    '点击返回后收起左栏，恢复物品 / 配方 / 建筑类型按钮',
+  );
 
   const menu = await app.evaluate(({ Menu }) => {
     const items = Menu.getApplicationMenu()?.items ?? [];
@@ -322,93 +430,115 @@ try {
   await page.screenshot({ path: screenshotPath });
   check(fs.statSync(screenshotPath).size > 10000, 'Electron 窗口截图成功');
 
-  /* ── 左栏：拖动排序、拖动分组、命名与刷新后保留 ─────────── */
-  await page.locator('.library-rail-btn[data-library-kind="recipes"]').click();
-  await page.locator('.recipe-sidebar[data-library-kind="recipes"]').waitFor({ timeout: 5000 });
+  /* ── 左栏：分类列、拖动排序（不改分类）、移动到分类、命名与持久化 ─ */
+  await openLibrary(page, 'recipes');
   const orderBefore = await sidebarOrder(page);
-  check(orderBefore.length === 9, '配方左栏按实际数据列出 9 张卡片');
+  check(orderBefore.length === 9, '配方左栏「未分类」按实际数据列出 9 张卡片');
   const locatorForRecipe = (id) =>
     page.locator(`.recipe-sidebar .sidebar-item[data-sidebar-recipe-id="${id}"]`);
-  await pointerDrag(page, locatorForRecipe(orderBefore[1]), locatorForRecipe(orderBefore[0]), 6);
+
+  // 拖动：中途检查幽灵卡片，结束后检查顺序与分类。
+  const dragSourceBox = await locatorForRecipe(orderBefore[1]).boundingBox();
+  const dragTargetBox = await locatorForRecipe(orderBefore[0]).boundingBox();
+  await page.mouse.move(dragSourceBox.x + 60, dragSourceBox.y + dragSourceBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dragSourceBox.x + 90, dragSourceBox.y + dragSourceBox.height / 2, { steps: 4 });
+  await page.mouse.move(dragTargetBox.x + 60, dragTargetBox.y + 6, { steps: 8 });
+  const dragGhostVisible =
+    (await page.locator('.library-drag-ghost').count()) === 1 &&
+    (await page.locator('.sidebar-item.is-dragging').count()) === 1;
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  check(dragGhostVisible, '拖动时出现跟随指针的幽灵卡片与浮起的源卡片等特效');
   const orderAfterDrag = await sidebarOrder(page);
   check(
     orderAfterDrag[0] === orderBefore[1] && orderAfterDrag[1] === orderBefore[0],
-    '拖动卡片可以调整左栏顺序',
+    '拖动卡片可以调整当前分类内的顺序',
   );
-  await page.waitForTimeout(450);
-  const savedRecipeIdsAfterDrag = await page.evaluate(() => {
-    try {
-      return JSON.parse(localStorage.getItem('recipe-loom:project:v1') ?? 'null')?.recipes?.map((recipe) => recipe.id) ?? [];
-    } catch {
-      return [];
-    }
-  });
+  const layoutAfterDrag = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('recipe-loom:library:v1') ?? 'null'),
+  );
   check(
-    (await page.locator('.recipe-node').count()) === 9 &&
-      savedRecipeIdsAfterDrag.length === 9 &&
-      savedRecipeIdsAfterDrag.every((id) => orderBefore.includes(id)),
-    '左栏拖动只调整列表顺序，不改变画布上的配方数据',
+    Object.values(layoutAfterDrag?.recipes?.membership ?? {}).every((owner) => owner === null),
+    '拖动只改变排序，不改变卡片的分类',
   );
 
-  await page.getByRole('button', { name: '新建分组' }).click();
+  await page.getByRole('button', { name: '新建分类' }).click();
   const groupInput = page.locator('.library-group-name-input');
   await groupInput.waitFor({ timeout: 5000 });
   await groupInput.fill('冶炼组');
   await groupInput.press('Enter');
-  await page.waitForTimeout(200);
-  const groupNames = await page.locator('.library-group-head .library-group-name').allInnerTexts();
+  await page.waitForTimeout(250);
+  const groupId = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('recipe-loom:library:v1') ?? '{}')?.recipes?.groups?.[0]?.id ?? null,
+  );
+  const categoryButton = page.locator(`.library-rail-category[data-library-category-id="${groupId}"]`);
   check(
-    groupNames.includes('冶炼组') && groupNames.includes('未分组'),
-    '可以新建分组并为分组命名',
+    Boolean(groupId) && (await categoryButton.count()) === 1 &&
+      (await categoryButton.innerText()).includes('冶炼组'),
+    '可以新建分类并为分类命名，分类出现在左侧按钮列',
+  );
+  check(
+    (await page.locator('.sidebar-current-category-name').innerText()) === '冶炼组' &&
+      (await sidebarOrder(page)).length === 0,
+    '新建分类后左栏切换到该分类，且只显示该分类下的元素',
   );
 
-  let targetGroupHead = page.locator('.library-group-head').filter({ hasText: '冶炼组' });
-  const groupId = await targetGroupHead.getAttribute('data-library-group-id');
-  const draggedIntoGroupId = (await sidebarOrder(page))[0];
-  await pointerDrag(page, locatorForRecipe(draggedIntoGroupId), targetGroupHead, 14);
-  const groupedIds = await page
-    .locator(`.library-group[data-library-group-id="${groupId}"] .sidebar-item[data-sidebar-recipe-id]`)
-    .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-sidebar-recipe-id')));
-  check(groupedIds.includes(draggedIntoGroupId), '把卡片拖到分组标题上即可归入该分组');
+  // 通过卡片上的「移动到分类」菜单把一张卡片移入分类。
+  await page.locator('.library-rail-category[data-library-category-id="uncategorized"]').click();
+  const movedRecipeId = (await sidebarOrder(page))[0];
+  await locatorForRecipe(movedRecipeId).getByRole('button', { name: /移动到分类/ }).click();
+  await page.getByRole('menuitemradio', { name: '冶炼组' }).click();
+  await page.waitForTimeout(250);
+  check(
+    !(await sidebarOrder(page)).includes(movedRecipeId),
+    '移动到分类后，卡片从当前分类的列表里消失',
+  );
+  await categoryButton.click();
+  const categoryContents = await sidebarOrder(page);
+  check(
+    categoryContents.length === 1 && categoryContents[0] === movedRecipeId,
+    '选中某个分类后，左栏只显示该分类下的元素',
+  );
 
-  await targetGroupHead.getByRole('button', { name: /重命名分组/ }).click();
+  await page.getByRole('button', { name: /重命名分类/ }).click();
   const renameInput = page.locator('.library-group-name-input');
   await renameInput.waitFor({ timeout: 5000 });
   await renameInput.fill('冶炼工序');
   await renameInput.press('Enter');
   await page.waitForTimeout(200);
-  targetGroupHead = page.locator('.library-group-head').filter({ hasText: '冶炼工序' });
-  check((await targetGroupHead.count()) === 1, '分组可以通过重命名按钮修改名称');
+  check(
+    (await page.locator('.library-rail-category-name').filter({ hasText: '冶炼工序' }).count()) === 1,
+    '分类可以通过重命名按钮修改名称',
+  );
 
   const storedLayout = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('recipe-loom:library:v1') ?? 'null'),
   );
   check(
     storedLayout?.recipes?.groups?.some((group) => group.name === '冶炼工序') &&
-      storedLayout.recipes.membership[draggedIntoGroupId] === groupId,
-    '左栏排序、分组与命名写入本地存储',
+      storedLayout.recipes.membership[movedRecipeId] === groupId,
+    '左栏排序、分类与命名写入本地存储',
   );
 
   await page.waitForTimeout(500);
   await page.reload();
   await page.locator('.recipe-node').first().waitFor({ timeout: 30000 });
   await page.waitForTimeout(300);
-  if ((await page.locator('.recipe-sidebar[data-library-kind="recipes"]').count()) === 0) {
-    await page.locator('.library-rail-btn[data-library-kind="recipes"]').click();
-    await page.locator('.recipe-sidebar[data-library-kind="recipes"]').waitFor({ timeout: 5000 });
-  }
-  const reloadedGroupHead = page.locator('.library-group-head').filter({ hasText: '冶炼工序' });
-  const reloadedGroupId = await reloadedGroupHead.getAttribute('data-library-group-id');
-  const reloadedGroupIds = await page
-    .locator(`.library-group[data-library-group-id="${reloadedGroupId}"] .sidebar-item[data-sidebar-recipe-id]`)
-    .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-sidebar-recipe-id')));
+  await openLibrary(page, 'recipes');
+  const reloadedUncategorizedFirst = (await sidebarOrder(page))[0];
+  const reloadedGroupButton = page.locator('.library-rail-category').filter({ hasText: '冶炼工序' });
+  const reloadedGroupId = await reloadedGroupButton.getAttribute('data-library-category-id');
+  await page.locator(`.library-rail-category[data-library-category-id="${reloadedGroupId}"]`).click();
+  await page.waitForTimeout(250);
+  const reloadedCategoryIds = await sidebarOrder(page);
   check(
-    reloadedGroupIds.includes(draggedIntoGroupId) &&
-      (await sidebarOrder(page))[0] === orderBefore[1],
-    '刷新应用后左栏顺序、分组与命名仍然保留',
+    reloadedUncategorizedFirst === orderBefore[0] &&
+      reloadedCategoryIds.length === 1 &&
+      reloadedCategoryIds[0] === movedRecipeId,
+    '刷新应用后左栏顺序、分类与命名仍然保留',
   );
-  await page.locator('.library-rail-btn[data-library-kind="recipes"]').click();
-  await page.locator('.recipe-sidebar').waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
+  await closeLibraryIfOpen(page);
 
   /* ── 自绘最小化 / 最大化还原按钮的真实行为 ─────────────── */
   await windowControlGroup.getByRole('button', { name: '最小化', exact: true }).click();
@@ -590,8 +720,7 @@ try {
   );
 
   /* ── 新标签页默认全隐藏；新配方只在当前标签页显示 ───────── */
-  await page.locator('.library-rail-btn[data-library-kind="recipes"]').click();
-  await page.locator('.recipe-sidebar[data-library-kind="recipes"]').waitFor({ timeout: 5000 });
+  await openLibrary(page, 'recipes');
   await page.locator('.recipe-sidebar .sidebar-item-main').first().click();
   await waitFor(async () => (await page.locator('.recipe-node.is-selected').count()) === 1, '选中一个配方');
   await page.keyboard.press('Control+d');

@@ -163,7 +163,6 @@ export function TopBar({
           title="打开 JSON 文件"
         >
           <Icon name="upload" size={15} />
-          <span className="tb-label">打开</span>
         </button>
 
         <div className="menu-anchor">
@@ -177,7 +176,6 @@ export function TopBar({
             title="导出"
           >
             <Icon name="download" size={15} />
-            <span className="tb-label">导出</span>
             <Icon name="chevronDown" size={12} className="tb-chevron" />
           </button>
           {menu === 'export' && (
@@ -215,7 +213,6 @@ export function TopBar({
           title="撤销（Ctrl + Z）"
         >
           <Icon name="undo" size={15} />
-          <span className="tb-label">撤销</span>
         </button>
         <button
           type="button"
@@ -226,7 +223,6 @@ export function TopBar({
           title="重做（Ctrl + Shift + Z）"
         >
           <Icon name="redo" size={15} />
-          <span className="tb-label">重做</span>
         </button>
         <span className="tb-sep" aria-hidden="true" />
         <button
@@ -237,7 +233,6 @@ export function TopBar({
           title="整理为自动布局（按物料流向排列）"
         >
           <Icon name="layout" size={15} />
-          <span className="tb-label">整理为自动布局</span>
         </button>
       </div>
 

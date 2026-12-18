@@ -126,25 +126,7 @@ export function saveLibraryLayout(layout: LibraryLayout): void {
   }
 }
 
-export interface LibrarySection {
-  /** null 表示「未分组」区。 */
-  group: LibraryGroup | null;
-  ids: string[];
-}
-
-/** 把某个分类的条目按组展开：先是各个组，最后是未分组。 */
-export function sectionsOf(layout: KindLayout): LibrarySection[] {
-  const members = (groupId: string | null) =>
-    layout.order.filter((id) => (layout.membership[id] ?? null) === groupId);
-  const sections: LibrarySection[] = layout.groups.map((group) => ({
-    group,
-    ids: members(group.id),
-  }));
-  sections.push({ group: null, ids: members(null) });
-  return sections;
-}
-
-/** 把条目拖到另一个条目前 / 后：位置移动，并跟随目标所属的分组。 */
+/** 把条目拖到另一个条目前 / 后：只调整顺序，不改变所属分类。 */
 export function placeItem(
   current: KindLayout,
   draggedId: string,
@@ -156,11 +138,7 @@ export function placeItem(
   const order = current.order.filter((id) => id !== draggedId);
   const targetIndex = order.indexOf(targetId);
   order.splice(position === 'before' ? targetIndex : targetIndex + 1, 0, draggedId);
-  return {
-    ...current,
-    order,
-    membership: { ...current.membership, [draggedId]: current.membership[targetId] ?? null },
-  };
+  return { ...current, order };
 }
 
 /** 把条目放进指定分组（groupId 为 null 时移回未分组），放在该组末尾。 */

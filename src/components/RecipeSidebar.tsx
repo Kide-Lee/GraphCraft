@@ -7,6 +7,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import type { RecipeDoc } from '../types';
 import {
   buildingColor,
@@ -28,16 +29,22 @@ import {
   placeItem,
   removeGroup,
   renameGroup,
-  sectionsOf,
   type KindLayout,
-  type LibraryGroup,
   type LibraryKind,
 } from '../lib/libraryLayout';
 import { Icon, buildingIcon, type IconName } from './Icon';
 
 const KIND_META: Record<
   LibraryKind,
-  { addLabel: string; searchPlaceholder: string; searchLabel: string; emptyIcon: IconName; emptyTitle: string; emptyHint: string; footer: string }
+  {
+    addLabel: string;
+    searchPlaceholder: string;
+    searchLabel: string;
+    emptyIcon: IconName;
+    emptyTitle: string;
+    emptyHint: string;
+    footer: string;
+  }
 > = {
   items: {
     addLabel: '添加物品',
@@ -45,7 +52,7 @@ const KIND_META: Record<
     searchLabel: '搜索物品',
     emptyIcon: 'box',
     emptyTitle: '还没有物品',
-    emptyHint: '点击上方「添加物品」，或先在配方里写一个原料 / 产物。',
+    emptyHint: '点击下方「添加物品」，或先在配方里写一个原料 / 产物。',
     footer:
       '物品卡片按物品名自动对应。隐藏物品会收起卡片和与它相连的物料线，不会删除配方里的原料 / 产物。',
   },
@@ -55,7 +62,7 @@ const KIND_META: Record<
     searchLabel: '搜索配方',
     emptyIcon: 'book',
     emptyTitle: '还没有配方',
-    emptyHint: '点击上方「添加配方」，放下第一道配方。',
+    emptyHint: '点击下方「添加配方」，放下第一道配方。',
     footer: '眼睛按钮只控制画布上的显示与隐藏，不会删除配方；隐藏的配方会保留在列表里。',
   },
   buildings: {
@@ -64,19 +71,22 @@ const KIND_META: Record<
     searchLabel: '搜索建筑',
     emptyIcon: 'factory',
     emptyTitle: '还没有建筑',
-    emptyHint: '点击上方「添加建筑」，或在配方里填写生产建筑。',
+    emptyHint: '点击下方「添加建筑」，或在配方里填写生产建筑。',
     footer: '隐藏建筑会一起隐藏属于它的配方卡片；显示后，之前单独隐藏的配方仍然保持隐藏。',
   },
 };
 
 export interface RecipeSidebarProps {
   kind: LibraryKind;
+  /** 当前分类：null = 未分类，否则是分组 id */
+  categoryId: string | null;
   doc: RecipeDoc;
   layout: KindLayout;
   selectedId: string | null;
   selectedItemKey: string | null;
   selectedBuildingKey: string | null;
   onClose: () => void;
+  onCategoryChange: (categoryId: string | null) => void;
   onChangeLayout: (next: KindLayout) => void;
   onAddRecipe: () => void;
   onAddItem: () => void;
@@ -121,24 +131,25 @@ interface PointerDragInfo {
   element: HTMLElement;
 }
 
-type DropIntent =
-  | { type: 'item'; id: string; position: 'before' | 'after' }
-  | { type: 'group'; groupId: string | null }
-  | { type: 'new-group' };
+type DropIntent = { type: 'item'; id: string; position: 'before' | 'after' };
 
 /**
- * 左侧资源库。左侧常驻按钮选择分类，这里只显示当前分类的内容：
- * 没有标题和页签，工具区之后直接是卡片列表。
- * 卡片可以拖动排序；拖到另一个分组标题上归组，拖到另一个卡片上跟随它的位置与分组。
+ * 左栏：只显示当前类型 + 当前分类下的卡片。
+ * - 类型与分类由左侧按钮列切换，这里没有类型页签和标题；
+ * - 卡片可以拖动排序，但拖动不改变分类；
+ * - 分类的调整通过卡片的「移动到分类」菜单完成；
+ * - 左上角是搜索，底部是添加入口。
  */
 export function RecipeSidebar({
   kind,
+  categoryId,
   doc,
   layout,
   selectedId,
   selectedItemKey,
   selectedBuildingKey,
   onClose,
+  onCategoryChange,
   onChangeLayout,
   onAddRecipe,
   onAddItem,
@@ -155,21 +166,32 @@ export function RecipeSidebar({
 }: RecipeSidebarProps) {
   const [query, setQuery] = useState('');
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragPoint, setDragPoint] = useState({ x: 0, y: 0 });
   const [dropIntent, setDropIntent] = useState<DropIntent | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [groupDraft, setGroupDraft] = useState('');
+  const [moveMenuId, setMoveMenuId] = useState<string | null>(null);
   const dragRef = useRef<PointerDragInfo | null>(null);
   const suppressClickRef = useRef(false);
-  const meta = KIND_META[kind];
 
-  // 切换分类时清空搜索与拖拽痕迹，不保留上一个分类的状态。
+  // 切换类型 / 分类时清空搜索、拖拽与菜单状态。
   useEffect(() => {
     setQuery('');
     setDraggingId(null);
     setDropIntent(null);
-    setEditingGroupId(null);
-  }, [kind]);
+    setMoveMenuId(null);
+  }, [kind, categoryId]);
+
+  // 点击卡片「移动分类」菜单外部时收起菜单。
+  useEffect(() => {
+    if (!moveMenuId) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target?.closest('.sidebar-category-menu-anchor')) setMoveMenuId(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [moveMenuId]);
 
   const entries = useMemo<LibraryEntry[]>(() => {
     if (kind === 'recipes') {
@@ -203,7 +225,7 @@ export function RecipeSidebar({
               ? `显示配方「${title}」`
               : `隐藏配方「${title}」`,
           toggleTitle: buildingIsHidden
-            ? '所属建筑已隐藏；请到「建筑」分类显示它'
+            ? '所属建筑已隐藏；请到「建筑」列表显示它'
             : hidden
               ? '在画布上重新显示'
               : '在画布上隐藏（不会删除配方）',
@@ -254,7 +276,7 @@ export function RecipeSidebar({
               ? `显示物品「${name}」`
               : `隐藏物品「${name}」`,
           toggleTitle: autoHidden
-            ? '随相关配方隐藏；请到「配方」或「建筑」分类显示它们'
+            ? '随相关配方隐藏；请到「配方」或「建筑」列表显示它们'
             : explicitHidden
               ? '在画布上重新显示物品卡片'
               : '隐藏物品卡片和与它相连的物料线（不会删除配方里的原料 / 产物）',
@@ -313,29 +335,32 @@ export function RecipeSidebar({
   ]);
 
   const entriesById = useMemo(() => new Map(entries.map((entry) => [entry.id, entry])), [entries]);
+  const meta = KIND_META[kind];
+  const addAction = kind === 'recipes' ? onAddRecipe : kind === 'items' ? onAddItem : onAddBuilding;
+  const currentCategory = categoryId ? layout.groups.find((group) => group.id === categoryId) ?? null : null;
+  // 只显示当前分类下的条目；分类外的内容完全不进入列表。
+  const categoryIds = layout.order.filter((id) =>
+    categoryId === null ? (layout.membership[id] ?? null) === null : layout.membership[id] === categoryId,
+  );
+  const categoryEntries = categoryIds.map((id) => entriesById.get(id)).filter(Boolean) as LibraryEntry[];
   const q = query.trim().toLocaleLowerCase();
   const filteredEntries = q
-    ? entries.filter((entry) =>
+    ? categoryEntries.filter((entry) =>
         [entry.title, entry.subtitle].join(' ').toLocaleLowerCase().includes(q),
       )
-    : entries;
-  const sections = useMemo(() => sectionsOf(layout), [layout]);
-  const total = entries.length;
-
-  const addAction = kind === 'recipes' ? onAddRecipe : kind === 'items' ? onAddItem : onAddBuilding;
+    : categoryEntries;
 
   const commit = (next: KindLayout) => {
     if (next !== layout) onChangeLayout(next);
   };
-  const clearDrag = () => {
-    dragRef.current = null;
-    setDraggingId(null);
-    setDropIntent(null);
+  const startRenaming = (groupId: string, name: string) => {
+    setEditingGroupId(groupId);
+    setGroupDraft(name);
   };
-
-  const beginRename = (group: LibraryGroup) => {
-    setEditingGroupId(group.id);
-    setGroupDraft(group.name);
+  const beginRename = (groupId: string) => {
+    const group = layout.groups.find((entry) => entry.id === groupId);
+    if (!group) return;
+    startRenaming(groupId, group.name);
   };
   const commitRename = () => {
     if (!editingGroupId) return;
@@ -343,31 +368,24 @@ export function RecipeSidebar({
     setEditingGroupId(null);
   };
   const handleCreateGroup = () => {
-    const { layout: next, groupId } = createGroup(layout, `分组 ${layout.groups.length + 1}`);
+    const defaultName = `分组 ${layout.groups.length + 1}`;
+    const { layout: next, groupId } = createGroup(layout, defaultName);
     commit(next);
-    setCollapsedGroups((prev) => ({ ...prev, [groupId]: false }));
-    beginRename(next.groups.find((group) => group.id === groupId)!);
+    onCategoryChange(groupId);
+    // 新建的布局还没回流到 props，直接用刚生成的名字进入重命名。
+    startRenaming(groupId, defaultName);
   };
-  const handleDeleteGroup = (group: LibraryGroup) => {
-    commit(removeGroup(layout, group.id));
-    if (editingGroupId === group.id) setEditingGroupId(null);
+  const handleDeleteGroup = () => {
+    if (!categoryId) return;
+    commit(removeGroup(layout, categoryId));
+    setEditingGroupId(null);
+    onCategoryChange(null);
   };
 
-  /* ── 拖动：卡片排序、归组、新建分组 ─────────────────────────
-     用 Pointer 事件而不是 HTML5 拖放：在 Electron 里指针事件在鼠标与触控下一致，
-     并且能自己决定落点（卡片上沿 / 下沿、分组标题、新建分组区）。 */
+  /* ── 拖动：只调整顺序，不改变分类 ───────────────────────── */
   const intentAt = (x: number, y: number): DropIntent | null => {
     const element = document.elementFromPoint(x, y) as HTMLElement | null;
     if (!element) return null;
-    if (element.closest('.library-new-group-drop')) return { type: 'new-group' };
-    const groupHead = element.closest('.library-group-head');
-    if (groupHead) {
-      const rawGroupId = groupHead.getAttribute('data-library-group-id');
-      return {
-        type: 'group',
-        groupId: !rawGroupId || rawGroupId === 'ungrouped' ? null : rawGroupId,
-      };
-    }
     const item = element.closest('.sidebar-item');
     const targetId = item?.getAttribute('data-library-entry-id');
     if (item && targetId) {
@@ -381,25 +399,14 @@ export function RecipeSidebar({
     return null;
   };
 
-  const applyDropIntent = (draggedId: string, intent: DropIntent | null) => {
-    if (!intent) return;
-    if (intent.type === 'item') {
-      commit(placeItem(layout, draggedId, intent.id, intent.position));
-    } else if (intent.type === 'group') {
-      commit(assignToGroup(layout, draggedId, intent.groupId));
-    } else {
-      const created = createGroup(layout, `分组 ${layout.groups.length + 1}`);
-      commit(assignToGroup(created.layout, draggedId, created.groupId));
-      beginRename(created.layout.groups.find((group) => group.id === created.groupId)!);
-    }
-  };
-
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>, entry: LibraryEntry) => {
     if (event.button !== 0 || q) return;
     const target = event.target as Element;
-    // 眼睛 / 删除按钮与搜索输入框不开始拖动；卡片正文与拖动把手可以。
-    if (target.closest('.sidebar-action, input')) return;
+    // 眼睛 / 删除 / 分类菜单与搜索输入框不开始拖动；卡片正文与拖动把手可以。
+    if (target.closest('.sidebar-action, .sidebar-category-select, input')) return;
     // 先不捕获指针：普通点击要能正常落到正文按钮上；越过拖动阈值后才捕获。
+    setMoveMenuId(null);
+    setDragPoint({ x: event.clientX, y: event.clientY });
     dragRef.current = {
       id: entry.id,
       pointerId: event.pointerId,
@@ -422,8 +429,9 @@ export function RecipeSidebar({
       }
       setDraggingId(info.id);
     }
+    setDragPoint({ x: event.clientX, y: event.clientY });
     const intent = intentAt(event.clientX, event.clientY);
-    setDropIntent(intent?.type === 'item' && intent.id === info.id ? null : intent);
+    setDropIntent(intent && intent.id !== info.id ? intent : null);
   };
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const info = dragRef.current;
@@ -439,7 +447,11 @@ export function RecipeSidebar({
       window.setTimeout(() => {
         suppressClickRef.current = false;
       }, 60);
-      applyDropIntent(info.id, intentAt(event.clientX, event.clientY));
+      const intent = intentAt(event.clientX, event.clientY);
+      // 排序只使用 placeItem：它不修改 membership，因此分类不会改变。
+      if (intent && intent.id !== info.id) {
+        commit(placeItem(layout, info.id, intent.id, intent.position));
+      }
     }
     setDraggingId(null);
     setDropIntent(null);
@@ -448,6 +460,11 @@ export function RecipeSidebar({
     dragRef.current = null;
     setDraggingId(null);
     setDropIntent(null);
+  };
+
+  const moveToCategory = (entryId: string, targetGroupId: string | null) => {
+    commit(assignToGroup(layout, entryId, targetGroupId));
+    setMoveMenuId(null);
   };
 
   const renderEntry = (entry: LibraryEntry) => {
@@ -479,7 +496,7 @@ export function RecipeSidebar({
         data-dragging={draggingId === entry.id ? 'true' : undefined}
         style={{ '--accent': entry.accent } as CSSProperties}
       >
-        <span className="sidebar-drag-handle" aria-hidden="true" title="拖动排序 / 分组">
+        <span className="sidebar-drag-handle" aria-hidden="true" title="拖动排序">
           <Icon name="more" size={14} />
         </span>
         <button
@@ -505,6 +522,43 @@ export function RecipeSidebar({
           </span>
         </button>
         <div className="sidebar-item-actions">
+          <span className="sidebar-category-menu-anchor sidebar-category-select">
+            <button
+              type="button"
+              className="sidebar-action"
+              onClick={() => setMoveMenuId((previous) => (previous === entry.id ? null : entry.id))}
+              aria-label={`移动到分类：${entry.title}`}
+              title="移动到分类"
+            >
+              <Icon name="folder" size={15} />
+            </button>
+            {moveMenuId === entry.id && (
+              <div className="library-category-menu" role="menu" aria-label="移动到分类">
+                <div className="library-category-menu-caption">移动到分类</div>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={currentCategory === null}
+                  className={currentCategory === null ? 'is-current' : ''}
+                  onClick={() => moveToCategory(entry.id, null)}
+                >
+                  未分类
+                </button>
+                {layout.groups.map((group) => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={currentCategory?.id === group.id}
+                    className={currentCategory?.id === group.id ? 'is-current' : ''}
+                    onClick={() => moveToCategory(entry.id, group.id)}
+                  >
+                    {group.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </span>
           <button
             type="button"
             className={`sidebar-action ${entry.hidden ? 'is-hidden-on' : ''}`}
@@ -532,93 +586,8 @@ export function RecipeSidebar({
     );
   };
 
-  const renderGroupHead = (group: LibraryGroup | null, ids: string[]) => {
-    const isUngrouped = group === null;
-    const collapsed = group ? collapsedGroups[group.id] === true : false;
-    const dropActive =
-      dropIntent?.type === 'group' && dropIntent.groupId === (group ? group.id : null);
-    return (
-      <header
-        className={`library-group-head ${isUngrouped ? 'is-ungrouped' : ''} ${dropActive ? 'is-drop-target' : ''}`}
-        data-library-group-id={group?.id ?? 'ungrouped'}
-        title={isUngrouped ? '把卡片拖到这里移出分组' : '把卡片拖到这里加入分组'}
-      >
-        {group ? (
-          <button
-            type="button"
-            className={`library-group-chevron ${collapsed ? 'is-collapsed' : ''}`}
-            onClick={() =>
-              setCollapsedGroups((prev) => ({ ...prev, [group.id]: !collapsed }))
-            }
-            aria-label={`${collapsed ? '展开' : '收起'}分组「${group.name}」`}
-            aria-expanded={!collapsed}
-            title={collapsed ? '展开分组' : '收起分组'}
-          >
-            <Icon name="chevronDown" size={14} />
-          </button>
-        ) : (
-          <span className="library-group-chevron is-ungrouped-mark" aria-hidden="true">
-            <Icon name="chevronDown" size={14} />
-          </span>
-        )}
-        {group && editingGroupId === group.id ? (
-          <input
-            className="library-group-name-input"
-            value={groupDraft}
-            autoFocus
-            maxLength={40}
-            aria-label="分组名称"
-            onChange={(event) => setGroupDraft(event.target.value)}
-            onBlur={commitRename}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                commitRename();
-              } else if (event.key === 'Escape') {
-                event.preventDefault();
-                setEditingGroupId(null);
-              }
-            }}
-            onFocus={(event) => event.currentTarget.select()}
-          />
-        ) : (
-          <span
-            className="library-group-name"
-            onDoubleClick={() => group && beginRename(group)}
-            title={group ? '双击重命名分组' : undefined}
-          >
-            {isUngrouped ? '未分组' : group.name}
-          </span>
-        )}
-        <span className="library-group-count">{ids.length}</span>
-        {group && (
-          <div className="library-group-actions">
-            <button
-              type="button"
-              className="sidebar-action"
-              onClick={() => beginRename(group)}
-              aria-label={`重命名分组「${group.name}」`}
-              title="重命名分组"
-            >
-              <Icon name="edit" size={14} />
-            </button>
-            <button
-              type="button"
-              className="sidebar-action sidebar-action-delete"
-              onClick={() => handleDeleteGroup(group)}
-              aria-label={`删除分组「${group.name}」`}
-              title="删除分组（卡片会回到未分组）"
-            >
-              <Icon name="trash" size={13} />
-            </button>
-          </div>
-        )}
-      </header>
-    );
-  };
-
-  const showGroupHeaders = layout.groups.length > 0;
   const hasFilter = q.length > 0;
+  const draggingEntry = draggingId ? entriesById.get(draggingId) : null;
 
   return (
     <>
@@ -627,13 +596,9 @@ export function RecipeSidebar({
         className="recipe-sidebar"
         aria-label={`${kind === 'recipes' ? '配方' : kind === 'items' ? '物品' : '建筑'}列表`}
         data-library-kind={kind}
+        data-library-category={categoryId ?? 'uncategorized'}
       >
         <div className="sidebar-tools">
-          <button type="button" className="btn btn-primary sidebar-add" data-add-kind={kind} onClick={addAction}>
-            <Icon name="plus" size={16} strokeWidth={2.2} />
-            <span>{meta.addLabel}</span>
-            {kind === 'recipes' && <kbd>N</kbd>}
-          </button>
           <div className="overview-search sidebar-search">
             <Icon name="search" size={15} />
             <input
@@ -652,17 +617,65 @@ export function RecipeSidebar({
         </div>
 
         <div className="sidebar-list-head">
-          <span>{hasFilter ? '搜索结果' : '拖动卡片排序，拖到分组上归组'}</span>
+          {editingGroupId && currentCategory && editingGroupId === currentCategory.id ? (
+            <input
+              className="library-group-name-input"
+              value={groupDraft}
+              autoFocus
+              maxLength={40}
+              aria-label="分类名称"
+              onChange={(event) => setGroupDraft(event.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitRename();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setEditingGroupId(null);
+                }
+              }}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          ) : (
+            <span className="sidebar-current-category">
+              <span className="sidebar-current-category-name">
+                {hasFilter ? '搜索结果' : currentCategory ? currentCategory.name : '未分类'}
+              </span>
+              {currentCategory && !hasFilter && (
+                <span className="library-group-actions">
+                  <button
+                    type="button"
+                    className="sidebar-action"
+                    onClick={() => beginRename(currentCategory.id)}
+                    aria-label={`重命名分类「${currentCategory.name}」`}
+                    title="重命名分类"
+                  >
+                    <Icon name="edit" size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="sidebar-action sidebar-action-delete"
+                    onClick={handleDeleteGroup}
+                    aria-label={`删除分类「${currentCategory.name}」`}
+                    title="删除分类（卡片会回到未分类）"
+                  >
+                    <Icon name="trash" size={13} />
+                  </button>
+                </span>
+              )}
+            </span>
+          )}
           {!hasFilter && (
             <button
               type="button"
               className="sidebar-new-group"
               onClick={handleCreateGroup}
-              aria-label="新建分组"
-              title="新建分组"
+              aria-label="新建分类"
+              title="新建分类"
             >
               <Icon name="plus" size={12} />
-              新建分组
+              新建分类
             </button>
           )}
         </div>
@@ -681,49 +694,32 @@ export function RecipeSidebar({
 
           {!hasFilter && (
             <>
-              {sections.map((section) => {
-                const showHeader = showGroupHeaders || Boolean(section.group);
-                const displayIds = section.ids.filter((id) => entriesById.has(id));
-                const isCollapsed = section.group ? collapsedGroups[section.group.id] === true : false;
-                return (
-                  <section
-                    key={section.group?.id ?? '__ungrouped__'}
-                    className="library-group"
-                    data-library-group-id={section.group?.id ?? 'ungrouped'}
-                  >
-                    {showHeader && renderGroupHead(section.group, displayIds)}
-                    {!isCollapsed && (
-                      <div className="library-group-items">
-                        {displayIds.map((id) => renderEntry(entriesById.get(id)!))}
-                        {displayIds.length === 0 && (
-                          <div className="library-group-empty">
-                            {section.group ? '把卡片拖到这里' : '还没有未分组的条目'}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </section>
-                );
-              })}
-
-              {total === 0 && (
+              {categoryEntries.map((entry) => renderEntry(entry))}
+              {categoryEntries.length === 0 && (
                 <div className="sidebar-empty">
                   <Icon name={meta.emptyIcon} size={22} />
-                  <strong>{meta.emptyTitle}</strong>
-                  <span>{meta.emptyHint}</span>
-                </div>
-              )}
-
-              {draggingId && (
-                <div
-                  className={`library-new-group-drop ${dropIntent?.type === 'new-group' ? 'is-drop-target' : ''}`}
-                >
-                  <Icon name="plus" size={14} />
-                  拖到这里创建新分组
+                  <strong>
+                    {currentCategory ? `「${currentCategory.name}」还没有卡片` : '当前分类还没有卡片'}
+                  </strong>
+                  <span>
+                    {kind === 'recipes'
+                      ? '点击下方「添加配方」放下第一道配方，或用卡片上的文件夹按钮把已有卡片移到这里。'
+                      : kind === 'items'
+                        ? '点击下方「添加物品」，或用卡片上的文件夹按钮把已有卡片移到这里。'
+                        : '点击下方「添加建筑」，或用卡片上的文件夹按钮把已有卡片移到这里。'}
+                  </span>
                 </div>
               )}
             </>
           )}
+        </div>
+
+        <div className="sidebar-bottom">
+          <button type="button" className="btn btn-primary sidebar-add" data-add-kind={kind} onClick={addAction}>
+            <Icon name="plus" size={16} strokeWidth={2.2} />
+            <span>{meta.addLabel}</span>
+            {kind === 'recipes' && <kbd>N</kbd>}
+          </button>
         </div>
 
         <div className="sidebar-foot">
@@ -731,6 +727,22 @@ export function RecipeSidebar({
           <span>{meta.footer}</span>
         </div>
       </aside>
+
+      {draggingEntry &&
+        createPortal(
+          <div
+            className="library-drag-ghost"
+            style={{ left: dragPoint.x + 16, top: dragPoint.y + 12 } as CSSProperties}
+            aria-hidden="true"
+          >
+            <span className="library-drag-ghost-icon" style={{ '--accent': draggingEntry.accent } as CSSProperties}>
+              <Icon name={draggingEntry.icon} size={14} />
+            </span>
+            <span className="library-drag-ghost-title">{draggingEntry.title}</span>
+            {dropIntent && <span className="library-drag-ghost-hint">松开以放置</span>}
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

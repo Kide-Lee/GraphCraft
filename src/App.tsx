@@ -139,6 +139,8 @@ export default function App() {
   const [libraryKind, setLibraryKind] = useState<LibraryKind | null>(
     initial.sidebarOpen === true ? 'recipes' : null,
   );
+  // 左栏当前分类：null = 未分类；否则是用户分组 id。
+  const [libraryCategory, setLibraryCategory] = useState<string | null>(null);
   const [libraryLayout, setLibraryLayout] = useState<LibraryLayout>(loadLibraryLayout);
   const sidebarOpen = libraryKind !== null;
   const sidebarOpenRef = useRef(sidebarOpen);
@@ -357,10 +359,13 @@ export default function App() {
   /** 点击左侧常驻分类按钮：打开该分类；再点当前分类则收起左栏。 */
   function handleSelectLibraryKind(kind: LibraryKind) {
     setLibraryKind((current) => (current === kind ? null : kind));
+    // 每次从类型按钮打开左栏，默认回到「未分类」。
+    setLibraryCategory(null);
     // 左侧栏是浮层，出现 / 消失都不移动画布。
   }
   function closeLibrary() {
     setLibraryKind(null);
+    setLibraryCategory(null);
   }
 
   /* ── 历史与文档提交 ───────────────────────────────────────── */
@@ -1979,18 +1984,24 @@ export default function App() {
       <LibraryRail
         activeKind={libraryKind}
         counts={libraryCounts}
+        layout={normalizedLibraryLayout}
+        activeCategory={libraryCategory}
         onSelect={handleSelectLibraryKind}
+        onSelectCategory={(categoryId) => setLibraryCategory(categoryId)}
+        onBack={closeLibrary}
       />
 
       {libraryKind && (
         <RecipeSidebar
           kind={libraryKind}
+          categoryId={libraryCategory}
           doc={doc}
           layout={normalizedLibraryLayout[libraryKind]}
           selectedId={selectedId}
           selectedItemKey={selectedItemKey}
           selectedBuildingKey={selectedBuildingKey}
           onClose={closeLibrary}
+          onCategoryChange={(categoryId) => setLibraryCategory(categoryId)}
           onChangeLayout={(next) =>
             setLibraryLayout((current) => ({ ...current, [libraryKind]: next }))
           }
@@ -2034,7 +2045,7 @@ export default function App() {
       {!panelVisible && visibleRecipes.length > 0 && (
         <div className="canvas-hint">
           <span>
-            <kbd>空格</kbd> + 拖拽平移
+            <kbd>Shift</kbd> + 拖拽平移
           </span>
           <i />
           <span>滚轮缩放</span>
