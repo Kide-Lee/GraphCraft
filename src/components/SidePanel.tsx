@@ -268,7 +268,7 @@ function ItemInspector(props: SidePanelProps & { item: ItemCard }) {
 
         {autoHidden && (
           <p className="inspector-footnote">
-            这个物品当前随相关配方隐藏。到「配方」或「建筑」页签显示它们后，物品卡片会重新出现。
+ 这个物品当前随相关配方隐藏。到「配方」或「建筑」列表显示它们后，物品卡片会重新出现。
           </p>
         )}
         {!canDelete && (

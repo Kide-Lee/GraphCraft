@@ -27,6 +27,9 @@ export const ZOOM_MAX = 2.4;
 
 export const PANEL_W = 352;
 export const SIDEBAR_W = 280;
+/** 画布左侧常驻的资源库分类按钮列宽度；展开左栏时，左栏位于这列按钮的右侧。 */
+export const LIBRARY_RAIL_W = 68;
+export const LIBRARY_RAIL_GAP = 10;
 
 export const BUILDING_COLORS = [
   { name: '青柠', value: '#c8f36b' },
@@ -1203,7 +1206,7 @@ export function fitViewport(
   if (!bounds) return { x: 0, y: 0, zoom: 1 };
   const narrow = windowWidth < 920;
   const top = narrow ? 138 : 136;
-  const left = narrow ? 16 : sidebarOpen ? SIDEBAR_W + 16 : 20;
+  const left = narrow ? 16 : sidebarOpen ? SIDEBAR_W + LIBRARY_RAIL_W + 30 : 20;
   const right = narrow ? 16 : panelOpen ? PANEL_W + 16 + 32 : 28;
   const bottom = narrow ? 112 : 164;
   const availableW = Math.max(240, windowWidth - left - right);
@@ -1228,7 +1231,7 @@ export function viewportCenterWorld(
 ): { x: number; y: number } {
   const narrow = windowWidth < 920;
   const panelW = panelOpen && !narrow ? PANEL_W + 32 : 0;
-  const sidebarW = sidebarOpen && !narrow ? SIDEBAR_W : 0;
+  const sidebarW = sidebarOpen && !narrow ? SIDEBAR_W + LIBRARY_RAIL_W + LIBRARY_RAIL_GAP : 0;
   const screenCenterX = sidebarW + (windowWidth - sidebarW - panelW) / 2;
   const screenCenterY =
     narrow && panelOpen
@@ -1249,7 +1252,7 @@ export function centerOnNode(
   sidebarOpen = false,
 ): Viewport {
   const narrow = windowWidth < 920;
-  const sidebarW = sidebarOpen && !narrow ? SIDEBAR_W : 0;
+  const sidebarW = sidebarOpen && !narrow ? SIDEBAR_W + LIBRARY_RAIL_W + LIBRARY_RAIL_GAP : 0;
   const usableW = narrow ? windowWidth : windowWidth - sidebarW - (panelOpen ? PANEL_W + 32 : 0);
   const zoom = Math.max(viewport.zoom, narrow ? 0.62 : 0.82);
   const centerX = sidebarW + usableW / 2;
@@ -1273,7 +1276,7 @@ export function centerOnItem(
   sidebarOpen = false,
 ): Viewport {
   const narrow = windowWidth < 920;
-  const sidebarW = sidebarOpen && !narrow ? SIDEBAR_W : 0;
+  const sidebarW = sidebarOpen && !narrow ? SIDEBAR_W + LIBRARY_RAIL_W + LIBRARY_RAIL_GAP : 0;
   const usableW = narrow ? windowWidth : windowWidth - sidebarW - (panelOpen ? PANEL_W + 32 : 0);
   const zoom = Math.max(viewport.zoom, narrow ? 0.62 : 0.82);
   const centerX = sidebarW + usableW / 2;

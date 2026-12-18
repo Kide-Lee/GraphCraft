@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -10,6 +11,7 @@ import {
   CARD_W,
   ITEM_CARD_H,
   ITEM_CARD_W,
+  LIBRARY_RAIL_W,
   PANEL_W,
   SIDEBAR_W,
   applyLayout,
@@ -58,8 +60,16 @@ import { Toast, type ToastData } from './components/Toast';
 import { EmptyState } from './components/EmptyState';
 import { RecipeSidebar } from './components/RecipeSidebar';
 import { GroupPanel } from './components/GroupPanel';
-import { SheetTabs } from './components/SheetTabs';
+import { BottomBar } from './components/BottomBar';
+import { LibraryRail } from './components/LibraryRail';
 import { Icon } from './components/Icon';
+import {
+  loadLibraryLayout,
+  normalizeLayout,
+  saveLibraryLayout,
+  type LibraryKind,
+  type LibraryLayout,
+} from './lib/libraryLayout';
 
 interface ToastOptions {
   tone?: ToastData['tone'];
@@ -125,9 +135,12 @@ export default function App() {
   const selectedIdsRef = useRef<string[]>([]);
   const selectedItemKeysRef = useRef<string[]>([]);
   const panelVisibleRef = useRef(false);
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(
-    initial.sidebarOpen ?? (typeof window !== 'undefined' && window.innerWidth >= 920),
+  // 左栏由左侧常驻按钮展开：null 表示收起，否则显示对应分类的列表。
+  const [libraryKind, setLibraryKind] = useState<LibraryKind | null>(
+    initial.sidebarOpen === true ? 'recipes' : null,
   );
+  const [libraryLayout, setLibraryLayout] = useState<LibraryLayout>(loadLibraryLayout);
+  const sidebarOpen = libraryKind !== null;
   const sidebarOpenRef = useRef(sidebarOpen);
   sidebarOpenRef.current = sidebarOpen;
 
@@ -184,7 +197,6 @@ export default function App() {
   const multiCount = selectedIds.length + selectedItemKeys.length;
   const visibleRecipes = doc.recipes.filter((recipe) => isRecipeVisible(recipe, doc));
   const visibleItems = visibleItemCards(doc);
-  const hiddenCount = doc.recipes.length - visibleRecipes.length;
   panelVisibleRef.current = panelVisible;
   void historyTick;
 
@@ -330,7 +342,8 @@ export default function App() {
     const zoom = clampZoom(vp.zoom * factor);
     if (Math.abs(zoom - vp.zoom) < 0.0001) return;
     const narrow = window.innerWidth < 920;
-    const sidebarWidth = sidebarOpenRef.current && !narrow ? SIDEBAR_W : 0;
+    const sidebarWidth =
+      sidebarOpenRef.current && !narrow ? SIDEBAR_W + LIBRARY_RAIL_W + 10 : 0;
     const panelWidth = panelVisibleRef.current && !narrow ? PANEL_W + 32 : 0;
     const cx = sidebarWidth + (window.innerWidth - sidebarWidth - panelWidth) / 2;
     const cy = (window.innerHeight * (narrow && panelVisibleRef.current ? 0.42 : 0.5));
@@ -341,11 +354,13 @@ export default function App() {
   function resetZoom() {
     zoomAroundCenter(1 / viewportRef.current.zoom, true);
   }
-  function handleToggleSidebar() {
-    const next = !sidebarOpenRef.current;
-    sidebarOpenRef.current = next;
-    setSidebarOpen(next);
+  /** 点击左侧常驻分类按钮：打开该分类；再点当前分类则收起左栏。 */
+  function handleSelectLibraryKind(kind: LibraryKind) {
+    setLibraryKind((current) => (current === kind ? null : kind));
     // 左侧栏是浮层，出现 / 消失都不移动画布。
+  }
+  function closeLibrary() {
+    setLibraryKind(null);
   }
 
   /* ── 历史与文档提交 ───────────────────────────────────────── */
@@ -479,21 +494,6 @@ export default function App() {
     };
   }
 
-  /**
-   * 新配方要出现在所有页（各页共用同一套配方数据），
-   * 但位置只记进当前页，其它页按它创建时的位置显示。
-   */
-  function addRecipeToAllSheets(recipeId: string) {
-    const next = sheetsRef.current.map((sheet) => ({
-      ...sheet,
-      visibleRecipes: sheet.visibleRecipes.includes(recipeId)
-        ? sheet.visibleRecipes
-        : [...sheet.visibleRecipes, recipeId],
-    }));
-    sheetsRef.current = next;
-    setSheets(next);
-  }
-
   /** 当前页的完整快照列表（把正在编辑的页也一起固化）。 */
   function sheetsWithActive(): Sheet[] {
     const id = activeSheetIdRef.current;
@@ -562,7 +562,8 @@ export default function App() {
       recipePositions: {},
       itemPositions: {},
       // 新页显示全部配方（共用同一套数据）。
-      visibleRecipes: docRef.current.recipes.map((recipe) => recipe.id),
+      // 新标签页默认全隐藏：在左侧常驻的「配方」里逐个点开需要的配方。
+      visibleRecipes: [],
       viewport: {
         x: Math.round(window.innerWidth / 2),
         y: Math.round(window.innerHeight / 2),
@@ -760,7 +761,7 @@ export default function App() {
     applyViewport(target, true, 320);
     if (narrow && sidebarOpenRef.current) {
       sidebarOpenRef.current = false;
-      setSidebarOpen(false);
+      setLibraryKind(null);
     }
   }
   function handleNodeDoubleClick(id: string) {
@@ -799,7 +800,7 @@ export default function App() {
     }
     const visibleItem = docRef.current.items.find((entry) => entry.key === key);
     if (!visibleItem || !isItemCardVisible(docRef.current, visibleItem)) {
-      showToast('这个物品当前随相关配方隐藏，请先在配方页签显示相关配方', { tone: 'info' });
+      showToast('这个物品当前随相关配方隐藏，请先在配方列表显示相关配方', { tone: 'info' });
       return;
     }
     selectItem(key);
@@ -819,7 +820,7 @@ export default function App() {
     );
     if (narrow && sidebarOpenRef.current) {
       sidebarOpenRef.current = false;
-      setSidebarOpen(false);
+      setLibraryKind(null);
     }
   }
 
@@ -856,7 +857,7 @@ export default function App() {
     }
     if (narrow && sidebarOpenRef.current) {
       sidebarOpenRef.current = false;
-      setSidebarOpen(false);
+      setLibraryKind(null);
     }
   }
 
@@ -1121,7 +1122,7 @@ export default function App() {
     const position = findFreePosition(current, desired, { w: CARD_W, h: height });
     const placed: Recipe = { ...base, ...position };
     commitDoc({ ...current, recipes: [...current.recipes, placed] });
-    addRecipeToAllSheets(placed.id);
+    // 新配方只在当前标签页显示；其它标签页保持自己的显示范围，因此对它保持隐藏。
     setAddDialog({ open: false, at: null, seedItem: null });
     setSettling(false);
     selectNode(placed.id);
@@ -1234,7 +1235,6 @@ export default function App() {
     copy.x = position.x;
     copy.y = position.y;
     commitDoc({ ...docRef.current, recipes: [...docRef.current.recipes, copy] });
-    addRecipeToAllSheets(copy.id);
     selectNode(copy.id);
     showToast(`已复制为「${copy.title}」`, { tone: 'success', actionLabel: '撤销', onAction: undoLatest });
   }
@@ -1645,16 +1645,16 @@ export default function App() {
     showToast('已加载示例配方网', { tone: 'success', actionLabel: '撤销', onAction: undoLatest });
   }
 
-  /* ── 导入 / 导出 ──────────────────────────────────────────── */
-  function handleImportClick() {
+  /* ── 打开 / 导出 ──────────────────────────────────────────── */
+  function handleOpenClick() {
     fileInputRef.current?.click();
   }
-  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+  async function handleOpenFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
     if (file.size > 3_000_000) {
-      showToast('导入失败：文件超过 3 MB，无法读取', { tone: 'error' });
+      showToast('打开失败：文件超过 3 MB，无法读取', { tone: 'error' });
       return;
     }
     try {
@@ -1668,15 +1668,15 @@ export default function App() {
       const parsed = parseProjectFile(raw);
       if (typeof parsed.sidebarOpen === 'boolean') {
         sidebarOpenRef.current = parsed.sidebarOpen;
-        setSidebarOpen(parsed.sidebarOpen);
+        setLibraryKind(parsed.sidebarOpen ? 'recipes' : null);
       }
       commitDoc(parsed.doc);
       clearSelection();
       setSettling(false);
       window.setTimeout(() => fitView(false), 30);
-      showToast(`已导入「${parsed.doc.name}」`, { tone: 'success', actionLabel: '撤销', onAction: undoLatest });
+      showToast(`已打开「${parsed.doc.name}」`, { tone: 'success', actionLabel: '撤销', onAction: undoLatest });
     } catch (error) {
-      showToast(`导入失败：${error instanceof Error ? error.message : '文件格式无法识别'}`, { tone: 'error' });
+      showToast(`打开失败：${error instanceof Error ? error.message : '文件格式无法识别'}`, { tone: 'error' });
     }
   }
   async function handleExportJson() {
@@ -1701,7 +1701,7 @@ export default function App() {
         `${sanitizeFileName(current.name)}.recipe-loom.json`,
         'json',
       );
-      if (saved) showToast('JSON 备份已导出', { tone: 'success' });
+      if (saved) showToast('JSON 文件已导出', { tone: 'success' });
     } catch (error) {
       console.warn('[recipe-loom] 导出 JSON 失败', error);
       showToast('导出失败，请检查保存位置后重试', { tone: 'error' });
@@ -1814,7 +1814,7 @@ export default function App() {
       }
       if (window.innerWidth < 920 && sidebarOpenRef.current) {
         sidebarOpenRef.current = false;
-        setSidebarOpen(false);
+        setLibraryKind(null);
       }
       return;
     }
@@ -1902,32 +1902,54 @@ export default function App() {
 
   const canUndo = undoRef.current.length > 0;
   const canRedo = redoRef.current.length > 0;
-  const zoomPercent = Math.round(viewport.zoom * 100);
+  const libraryCounts = useMemo<Record<LibraryKind, number>>(
+    () => ({
+      items: doc.items.length,
+      recipes: doc.recipes.length,
+      buildings: (doc.buildings ?? []).length,
+    }),
+    [doc.items, doc.recipes, doc.buildings],
+  );
+  // 左栏排序 / 分组单独保存为界面偏好；新出现的条目自动补到未分组末尾。
+  const normalizedLibraryLayout = useMemo(
+    () =>
+      normalizeLayout(libraryLayout, {
+        items: doc.items.map((item) => item.key),
+        recipes: doc.recipes.map((recipe) => recipe.id),
+        buildings: (doc.buildings ?? []).map((building) => building.key),
+      }),
+    [libraryLayout, doc.items, doc.recipes, doc.buildings],
+  );
+  useEffect(() => {
+    saveLibraryLayout(normalizedLibraryLayout);
+  }, [normalizedLibraryLayout]);
+  // 像编辑器一样，标题栏 / 任务栏标题跟随当前文件名。
+  useEffect(() => {
+    document.title = `${doc.name.trim() || '未命名配方网'} · 配方织机`;
+  }, [doc.name]);
 
   return (
     <div className={`app ${sidebarOpen ? 'sidebar-open' : ''} ${panelVisible ? 'has-panel' : ''}`}>
       <TopBar
-        projectName={doc.name}
-        onRenameProject={(value) => commitDoc((prev) => ({ ...prev, name: value }), { historyKey: 'project-name' })}
+        fileName={doc.name}
+        onRenameFileName={(value) => commitDoc((prev) => ({ ...prev, name: value }), { historyKey: 'project-name' })}
         saveStatus={saveState.status}
         savedAt={saveState.at}
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        onImport={handleImportClick}
+        onOpen={handleOpenClick}
         onExportJson={handleExportJson}
         onExportPng={handleExportPng}
         onLayout={handleAutoLayout}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={() => undoFnRef.current()}
+        onRedo={() => redoFnRef.current()}
         onNewBlank={handleNewBlank}
         onLoadSample={handleLoadSample}
         onOpenHelp={() => setHelpOpen(true)}
         onOpenGroups={() => setGroupsOpen(true)}
         groupCount={(doc.groups ?? []).length}
-        sheets={sheets}
-        activeSheetId={activeSheetId}
-        onSwitchSheet={switchSheet}
-        onAddSheet={addSheet}
-        onRenameSheet={renameSheet}
-        onRemoveSheet={removeSheet}
       />
 
       <Canvas
@@ -1954,13 +1976,24 @@ export default function App() {
         onAddAt={handleAddAt}
       />
 
-      {sidebarOpen && (
+      <LibraryRail
+        activeKind={libraryKind}
+        counts={libraryCounts}
+        onSelect={handleSelectLibraryKind}
+      />
+
+      {libraryKind && (
         <RecipeSidebar
+          kind={libraryKind}
           doc={doc}
+          layout={normalizedLibraryLayout[libraryKind]}
           selectedId={selectedId}
           selectedItemKey={selectedItemKey}
           selectedBuildingKey={selectedBuildingKey}
-          onClose={handleToggleSidebar}
+          onClose={closeLibrary}
+          onChangeLayout={(next) =>
+            setLibraryLayout((current) => ({ ...current, [libraryKind]: next }))
+          }
           onAddRecipe={() => openAddDialog()}
           onAddItem={() => setLibraryDialog({ kind: 'item' })}
           onAddBuilding={() => setLibraryDialog({ kind: 'building' })}
@@ -1985,93 +2018,18 @@ export default function App() {
         />
       )}
 
-      <div className="bottom-bar" aria-label="画布底栏">
-        <button
-          type="button"
-          className={`bottom-bar-sidebar ${sidebarOpen ? 'is-active' : ''}`}
-          onClick={handleToggleSidebar}
-          aria-pressed={sidebarOpen}
-          aria-label={sidebarOpen ? '收起左侧配方栏' : '展开左侧配方栏'}
-          title={sidebarOpen ? '收起左侧配方栏' : `展开左侧配方栏${hiddenCount > 0 ? `（${hiddenCount} 个配方已隐藏）` : ''}`}
-        >
-          <Icon name="book" size={16} />
-          <span>配方</span>
-          <span className="bottom-bar-count">{doc.recipes.length}</span>
-        </button>
-        <div className="canvas-tools" aria-label="画布工具">
-          <div className="tool-group">
-            <button
-              type="button"
-              className="tool-btn"
-              onClick={() => undoFnRef.current()}
-              disabled={!canUndo}
-              aria-label="撤销"
-              title="撤销（Ctrl + Z）"
-            >
-              <Icon name="undo" size={18} />
-            </button>
-            <button
-              type="button"
-              className="tool-btn"
-              onClick={() => redoFnRef.current()}
-              disabled={!canRedo}
-              aria-label="重做"
-              title="重做（Ctrl + Shift + Z）"
-            >
-              <Icon name="redo" size={18} />
-            </button>
-            <span className="tool-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className="tool-btn"
-              onClick={handleAutoLayout}
-              aria-label="整理为自动布局"
-              title="整理为自动布局"
-            >
-              <Icon name="layout" size={18} />
-            </button>
-          </div>
-        </div>
-        <div className="bottom-dock" aria-label="缩放控制">
-          <button
-            type="button"
-            className="dock-btn"
-            onClick={() => zoomAroundCenter(1 / 1.2, true)}
-            aria-label="缩小画布"
-            title="缩小"
-          >
-            <Icon name="minus" size={16} />
-          </button>
-          <button
-            type="button"
-            className="zoom-readout"
-            onClick={resetZoom}
-            aria-label={`当前缩放 ${zoomPercent}%，点击恢复到 100%`}
-            title="恢复到 100%"
-          >
-            {zoomPercent}%
-          </button>
-          <button
-            type="button"
-            className="dock-btn"
-            onClick={() => zoomAroundCenter(1.2, true)}
-            aria-label="放大画布"
-            title="放大"
-          >
-            <Icon name="plus" size={16} />
-          </button>
-          <span className="dock-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="dock-fit"
-            onClick={() => fitView(true)}
-            title="适应全部卡片（F）"
-          >
-            <Icon name="fit" size={16} />
-            <span>适应</span>
-          </button>
-        </div>
-      </div>
+      <BottomBar
+        sheets={sheets}
+        activeSheetId={activeSheetId}
+        onSwitchSheet={switchSheet}
+        onAddSheet={addSheet}
+        onRenameSheet={renameSheet}
+        onRemoveSheet={removeSheet}
+        onZoomOut={() => zoomAroundCenter(1 / 1.2, true)}
+        onResetZoom={resetZoom}
+        onZoomIn={() => zoomAroundCenter(1.2, true)}
+        onFit={() => fitView(true)}
+      />
 
       {!panelVisible && visibleRecipes.length > 0 && (
         <div className="canvas-hint">
@@ -2174,7 +2132,7 @@ export default function App() {
         type="file"
         accept=".json,application/json"
         hidden
-        onChange={handleFileChange}
+        onChange={handleOpenFileChange}
         aria-hidden="true"
         tabIndex={-1}
       />

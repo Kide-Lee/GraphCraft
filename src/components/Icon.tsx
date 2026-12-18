@@ -59,7 +59,8 @@ export type IconName =
   | 'chip'
   | 'pipe'
   | 'tank'
-  | 'tool';
+  | 'tool'
+  | 'edit';
 
 const iconPaths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -321,6 +322,12 @@ const iconPaths: Record<IconName, ReactNode> = {
       <path d="m5 15 4 4" />
     </>
   ),
+  edit: (
+    <>
+      <path d="M4 20h4l10.5-10.5a2.6 2.6 0 0 0-3.7-3.7L4.3 16.3 4 20Z" />
+      <path d="m13.5 6.5 4 4" />
+    </>
+  ),
 };
 
 export interface IconProps {
@@ -421,5 +428,5 @@ export const ICON_KEYWORDS: Record<string, string> = {
   sparkles: '闪光 特效 sparkle',
 };
 
-/** 全部内置图标名（供导入校验与选择器使用）。 */
+/** 全部内置图标名（供文件校验与选择器使用）。 */
 export const ICON_NAMES = new Set<string>(Object.keys(iconPaths));

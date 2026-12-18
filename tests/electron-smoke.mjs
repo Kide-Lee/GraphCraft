@@ -55,6 +55,25 @@ async function waitFor(predicate, description, timeoutMs = 15000, intervalMs = 1
   throw new Error(`等待超时：${description}`);
 }
 
+/** 用真实鼠标事件拖动左栏卡片（组件采用 Pointer Events，而不是 HTML5 DnD）。 */
+async function pointerDrag(page, source, target, offsetY = 6) {
+  const from = await source.boundingBox();
+  const to = await target.boundingBox();
+  if (!from || !to) throw new Error('拖拽源或目标不可见');
+  await page.mouse.move(from.x + 60, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 80, from.y + from.height / 2, { steps: 4 });
+  await page.mouse.move(to.x + 60, to.y + offsetY, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+}
+
+async function sidebarOrder(page) {
+  return page
+    .locator('.recipe-sidebar .sidebar-item[data-sidebar-recipe-id]')
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-sidebar-recipe-id')));
+}
+
 /** 启动一个真实的 Electron 窗口，并等待示例画布渲染完成。 */
 async function openApp(label) {
   const env = { ...process.env };
@@ -95,7 +114,10 @@ try {
 
   /* ── 第一次启动 ─────────────────────────────────────────── */
   await openApp('首次启动');
-  check((await page.title()) === '配方织机 · Recipe Loom', '窗口加载 dist 页面，标题正确');
+  check(
+    (await page.title()) === '精密装配 · 示例 · 配方织机',
+    '窗口加载 dist 页面，标题跟随当前文件名',
+  );
   check(
     await page.evaluate(() => typeof window.recipeLoom?.saveExport === 'function'),
     'preload 注入受限的桌面导出接口',
@@ -116,7 +138,7 @@ try {
     '主题与 React 界面已正常挂载',
   );
 
-  /* ── 自绘标题栏与窗口按钮 ───────────────────────────────── */
+  /* ── 自绘标题栏、顶栏 / 底栏结构与左侧资源库按钮 ─────────── */
   const windowState = () =>
     app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
@@ -146,16 +168,16 @@ try {
     return {
       topbar: region('.topbar'),
       projectName: region('.project-name-input'),
-      tabs: region('.sheet-tabs'),
+      tabsInTopbar: document.querySelector('.topbar .sheet-tabs') !== null,
       control: region('.window-control'),
     };
   });
   check(
     titlebarRegions.topbar === 'drag' &&
       titlebarRegions.projectName === 'no-drag' &&
-      titlebarRegions.tabs === 'no-drag' &&
-      titlebarRegions.control === 'no-drag',
-    '顶栏是可拖动标题栏，输入框 / 标签页 / 窗口按钮不是拖动区域',
+      titlebarRegions.control === 'no-drag' &&
+      titlebarRegions.tabsInTopbar === false,
+    '顶栏是可拖动标题栏，输入框 / 窗口按钮不是拖动区域，标签页不在顶栏',
   );
   const windowControlGroup = page.locator('.window-controls');
   check(
@@ -165,6 +187,119 @@ try {
       (await windowControlGroup.getByRole('button', { name: '关闭', exact: true }).count()) === 1,
     '自绘窗口控制组包含最小化、最大化、关闭三个按钮',
   );
+  const topbarLayout = await page.evaluate(() => {
+    const rect = (selector) => {
+      const element = document.querySelector(selector);
+      if (!element) return null;
+      const box = element.getBoundingClientRect();
+      return { left: Math.round(box.left), right: Math.round(box.right), top: Math.round(box.top), bottom: Math.round(box.bottom), width: Math.round(box.width) };
+    };
+    const labels = (selector) =>
+      Array.from(document.querySelectorAll(selector)).map((element) => element.getAttribute('aria-label'));
+    const topbar = document.querySelector('.topbar');
+    const right = document.querySelector('.topbar-right');
+    const fileName = document.querySelector('.filename-suffix');
+    return {
+      leftOrder: labels('.topbar-left .tb-btn, .topbar-left .tb-icon'),
+      rightOrder: Array.from(right.children).map((el) =>
+        el.classList.contains('save-state') ? 'save-state' : el.classList.contains('theme-toggle') ? 'theme-toggle' : el.classList.contains('window-controls') ? 'window-controls' : 'other',
+      ),
+      windowControlOrder: labels('.topbar-right .window-control'),
+      fileInputValue: document.querySelector('.topbar .project-name-input').value,
+      fileSuffix: fileName ? fileName.textContent : 'missing',
+      topbarRect: rect('.topbar'),
+      leftRect: rect('.topbar-left'),
+      centerRect: rect('.topbar-center'),
+      rightRect: rect('.topbar-right'),
+      borderBottomWidth: getComputedStyle(topbar).borderBottomWidth,
+      bottomRect: rect('.bottom-bar'),
+      bottomLeftRect: rect('.bottom-bar-left'),
+      bottomRightRect: rect('.bottom-bar-right'),
+      bottomLeftTabs: document.querySelectorAll('.bottom-bar-left .sheet-tabs .sheet-tab').length,
+      bottomRightButtons: labels('.bottom-bar-right button'),
+      oldSidebarToggle: document.querySelector('.bottom-bar-sidebar') !== null,
+      oldCanvasTools: document.querySelector('.bottom-bar .canvas-tools') !== null,
+      railButtons: labels('.library-rail .library-rail-btn'),
+      sidebarBeforeClick: document.querySelectorAll('.recipe-sidebar').length,
+      viewportHeight: window.innerHeight,
+      railRect: rect('.library-rail'),
+      hiddenAtStart: document.querySelectorAll('.recipe-node').length,
+      viewportWidth: window.innerWidth,
+    };
+  });
+  const expectedLeft = ['更多操作', '打开', '导出', '撤销', '重做', '整理为自动布局'];
+  check(
+    JSON.stringify(topbarLayout.leftOrder) === JSON.stringify(expectedLeft),
+    '顶栏左侧依次是 ··· / 打开 / 导出 / 撤销 / 重做 / 整理为自动布局',
+  );
+  check(
+    JSON.stringify(topbarLayout.rightOrder) ===
+      JSON.stringify(['save-state', 'theme-toggle', 'window-controls']) &&
+      JSON.stringify(topbarLayout.windowControlOrder) ===
+        JSON.stringify(['最小化', '最大化', '关闭']),
+    '顶栏右侧依次是保存提示 / 主题切换 / 最小化 / 最大化 / 关闭',
+  );
+  check(
+    topbarLayout.centerRect &&
+      Math.abs((topbarLayout.centerRect.left + topbarLayout.centerRect.right) / 2 - topbarLayout.viewportWidth / 2) < 4,
+    '文件名位于顶栏正中央',
+  );
+  check(
+    topbarLayout.fileSuffix === '.recipe-loom.json' && topbarLayout.fileInputValue === '精密装配 · 示例',
+    '顶栏中间显示可编辑文件名与 .recipe-loom.json 扩展名',
+  );
+  check(topbarLayout.borderBottomWidth === '0px', '顶栏没有下边框');
+  check(
+    topbarLayout.bottomLeftTabs === 1 &&
+      !topbarLayout.oldSidebarToggle &&
+      !topbarLayout.oldCanvasTools &&
+      topbarLayout.bottomLeftRect.left < topbarLayout.bottomRightRect.left,
+    '底栏左侧是标签页，旧的侧栏开关与画布工具已移出底栏',
+  );
+  check(
+    JSON.stringify(topbarLayout.bottomRightButtons) ===
+      JSON.stringify(['缩小画布', '恢复到 100%', '放大画布', '适应全部卡片']),
+    '底栏右侧依次是缩小 / 恢复到 100% / 放大 / 适应全部卡片',
+  );
+  check(
+    JSON.stringify(topbarLayout.railButtons) ===
+      JSON.stringify(['物品（打开列表）', '配方（打开列表）', '建筑（打开列表）']) &&
+      topbarLayout.sidebarBeforeClick === 0,
+    '画布左侧常驻「物品 / 配方 / 建筑」按钮，左栏默认不展开',
+  );
+  check(
+    Math.abs((topbarLayout.railRect.top + topbarLayout.railRect.bottom) / 2 - topbarLayout.viewportHeight / 2) < 3,
+    '资源库按钮列在画布左侧垂直居中',
+  );
+
+  // 点击分类按钮后左栏出现在按钮右侧，并且没有旧的标题与页签。
+  await page.locator('.library-rail-btn[data-library-kind="items"]').click();
+  await page.locator('.recipe-sidebar[data-library-kind="items"]').waitFor({ timeout: 5000 });
+  await page.waitForTimeout(350);
+  const libraryLayout = await page.evaluate(() => {
+    const rail = document.querySelector('.library-rail').getBoundingClientRect();
+    const sidebar = document.querySelector('.recipe-sidebar').getBoundingClientRect();
+    return {
+      railRight: Math.round(rail.right),
+      sidebarLeft: Math.round(sidebar.left),
+      hasHead: document.querySelector('.recipe-sidebar .sidebar-head') !== null,
+      hasTabs: document.querySelector('.recipe-sidebar .sidebar-tabs') !== null,
+      hasH2: document.querySelector('.recipe-sidebar h2') !== null,
+      titleText: document.querySelector('.recipe-sidebar')?.innerText.slice(0, 120) ?? '',
+      itemRows: document.querySelectorAll('.recipe-sidebar .sidebar-item').length,
+      isItems: document.querySelector('.recipe-sidebar')?.getAttribute('data-library-kind') === 'items',
+    };
+  });
+  check(
+    libraryLayout.isItems && libraryLayout.itemRows === 9 && libraryLayout.sidebarLeft >= libraryLayout.railRight,
+    '点击「物品」后物品左栏出现在常驻按钮右侧',
+  );
+  check(
+    !libraryLayout.hasHead && !libraryLayout.hasTabs && !libraryLayout.hasH2,
+    '左栏没有标题与配方 / 物品 / 建筑切换页签',
+  );
+  await page.locator('.library-rail-btn[data-library-kind="items"]').click();
+  check((await page.locator('.recipe-sidebar').count()) === 0, '再次点击当前分类按钮会收起左栏');
 
   const menu = await app.evaluate(({ Menu }) => {
     const items = Menu.getApplicationMenu()?.items ?? [];
@@ -186,6 +321,94 @@ try {
 
   await page.screenshot({ path: screenshotPath });
   check(fs.statSync(screenshotPath).size > 10000, 'Electron 窗口截图成功');
+
+  /* ── 左栏：拖动排序、拖动分组、命名与刷新后保留 ─────────── */
+  await page.locator('.library-rail-btn[data-library-kind="recipes"]').click();
+  await page.locator('.recipe-sidebar[data-library-kind="recipes"]').waitFor({ timeout: 5000 });
+  const orderBefore = await sidebarOrder(page);
+  check(orderBefore.length === 9, '配方左栏按实际数据列出 9 张卡片');
+  const locatorForRecipe = (id) =>
+    page.locator(`.recipe-sidebar .sidebar-item[data-sidebar-recipe-id="${id}"]`);
+  await pointerDrag(page, locatorForRecipe(orderBefore[1]), locatorForRecipe(orderBefore[0]), 6);
+  const orderAfterDrag = await sidebarOrder(page);
+  check(
+    orderAfterDrag[0] === orderBefore[1] && orderAfterDrag[1] === orderBefore[0],
+    '拖动卡片可以调整左栏顺序',
+  );
+  await page.waitForTimeout(450);
+  const savedRecipeIdsAfterDrag = await page.evaluate(() => {
+    try {
+      return JSON.parse(localStorage.getItem('recipe-loom:project:v1') ?? 'null')?.recipes?.map((recipe) => recipe.id) ?? [];
+    } catch {
+      return [];
+    }
+  });
+  check(
+    (await page.locator('.recipe-node').count()) === 9 &&
+      savedRecipeIdsAfterDrag.length === 9 &&
+      savedRecipeIdsAfterDrag.every((id) => orderBefore.includes(id)),
+    '左栏拖动只调整列表顺序，不改变画布上的配方数据',
+  );
+
+  await page.getByRole('button', { name: '新建分组' }).click();
+  const groupInput = page.locator('.library-group-name-input');
+  await groupInput.waitFor({ timeout: 5000 });
+  await groupInput.fill('冶炼组');
+  await groupInput.press('Enter');
+  await page.waitForTimeout(200);
+  const groupNames = await page.locator('.library-group-head .library-group-name').allInnerTexts();
+  check(
+    groupNames.includes('冶炼组') && groupNames.includes('未分组'),
+    '可以新建分组并为分组命名',
+  );
+
+  let targetGroupHead = page.locator('.library-group-head').filter({ hasText: '冶炼组' });
+  const groupId = await targetGroupHead.getAttribute('data-library-group-id');
+  const draggedIntoGroupId = (await sidebarOrder(page))[0];
+  await pointerDrag(page, locatorForRecipe(draggedIntoGroupId), targetGroupHead, 14);
+  const groupedIds = await page
+    .locator(`.library-group[data-library-group-id="${groupId}"] .sidebar-item[data-sidebar-recipe-id]`)
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-sidebar-recipe-id')));
+  check(groupedIds.includes(draggedIntoGroupId), '把卡片拖到分组标题上即可归入该分组');
+
+  await targetGroupHead.getByRole('button', { name: /重命名分组/ }).click();
+  const renameInput = page.locator('.library-group-name-input');
+  await renameInput.waitFor({ timeout: 5000 });
+  await renameInput.fill('冶炼工序');
+  await renameInput.press('Enter');
+  await page.waitForTimeout(200);
+  targetGroupHead = page.locator('.library-group-head').filter({ hasText: '冶炼工序' });
+  check((await targetGroupHead.count()) === 1, '分组可以通过重命名按钮修改名称');
+
+  const storedLayout = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('recipe-loom:library:v1') ?? 'null'),
+  );
+  check(
+    storedLayout?.recipes?.groups?.some((group) => group.name === '冶炼工序') &&
+      storedLayout.recipes.membership[draggedIntoGroupId] === groupId,
+    '左栏排序、分组与命名写入本地存储',
+  );
+
+  await page.waitForTimeout(500);
+  await page.reload();
+  await page.locator('.recipe-node').first().waitFor({ timeout: 30000 });
+  await page.waitForTimeout(300);
+  if ((await page.locator('.recipe-sidebar[data-library-kind="recipes"]').count()) === 0) {
+    await page.locator('.library-rail-btn[data-library-kind="recipes"]').click();
+    await page.locator('.recipe-sidebar[data-library-kind="recipes"]').waitFor({ timeout: 5000 });
+  }
+  const reloadedGroupHead = page.locator('.library-group-head').filter({ hasText: '冶炼工序' });
+  const reloadedGroupId = await reloadedGroupHead.getAttribute('data-library-group-id');
+  const reloadedGroupIds = await page
+    .locator(`.library-group[data-library-group-id="${reloadedGroupId}"] .sidebar-item[data-sidebar-recipe-id]`)
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-sidebar-recipe-id')));
+  check(
+    reloadedGroupIds.includes(draggedIntoGroupId) &&
+      (await sidebarOrder(page))[0] === orderBefore[1],
+    '刷新应用后左栏顺序、分组与命名仍然保留',
+  );
+  await page.locator('.library-rail-btn[data-library-kind="recipes"]').click();
+  await page.locator('.recipe-sidebar').waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
 
   /* ── 自绘最小化 / 最大化还原按钮的真实行为 ─────────────── */
   await windowControlGroup.getByRole('button', { name: '最小化', exact: true }).click();
@@ -235,8 +458,8 @@ try {
   );
 
   await page.getByRole('button', { name: '导出' }).click();
-  await page.getByRole('menuitem', { name: /JSON 备份/ }).click();
-  await page.locator('.toast-message').filter({ hasText: 'JSON 备份已导出' }).waitFor({ timeout: 15000 });
+  await page.getByRole('menuitem', { name: /JSON 文件/ }).click();
+  await page.locator('.toast-message').filter({ hasText: 'JSON 文件已导出' }).waitFor({ timeout: 15000 });
   await waitFor(() => fs.existsSync(jsonPath), 'JSON 导出文件写入磁盘');
   const exportedJson = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
   check(
@@ -276,7 +499,7 @@ try {
   const saveCalls = await app.evaluate(() => globalThis.__rlSmoke.saves);
   check(
     saveCalls.length === 2 &&
-      saveCalls[0].title === '导出 JSON 备份' &&
+      saveCalls[0].title === '导出 JSON 文件' &&
       path.basename(saveCalls[0].defaultPath) === '精密装配 · 示例.recipe-loom.json',
     'JSON 导出调用原生保存对话框并带合理的默认文件名',
   );
@@ -285,6 +508,18 @@ try {
       saveCalls[1].filters?.[0]?.extensions?.includes('png') === true &&
       path.basename(saveCalls[1].defaultPath) === '精密装配 · 示例.png',
     'PNG 导出调用原生保存对话框并限制 PNG 扩展名',
+  );
+
+  /* ── 打开：载入导出的 JSON 文件 ───────────────────────────── */
+  await page.locator('input[type="file"]').setInputFiles(jsonPath);
+  await page
+    .locator('.toast-message')
+    .filter({ hasText: '已打开「精密装配 · 示例」' })
+    .waitFor({ timeout: 15000 });
+  check(
+    (await page.locator('.recipe-node').count()) === 9 &&
+      (await page.locator('.project-name-input').inputValue()) === '精密装配 · 示例',
+    '「打开」可载入 .recipe-loom.json 文件并更新文件名',
   );
 
   /* ── 取消保存与 IPC 入参校验 ─────────────────────────────── */
@@ -352,6 +587,61 @@ try {
     (await page.locator('.recipe-node').count()) === 9 &&
       (await page.locator('.item-node').count()) === 9,
     '重启后画布仍完整',
+  );
+
+  /* ── 新标签页默认全隐藏；新配方只在当前标签页显示 ───────── */
+  await page.locator('.library-rail-btn[data-library-kind="recipes"]').click();
+  await page.locator('.recipe-sidebar[data-library-kind="recipes"]').waitFor({ timeout: 5000 });
+  await page.locator('.recipe-sidebar .sidebar-item-main').first().click();
+  await waitFor(async () => (await page.locator('.recipe-node.is-selected').count()) === 1, '选中一个配方');
+  await page.keyboard.press('Control+d');
+  await waitFor(async () => (await page.locator('.recipe-node').count()) === 10, '复制出新配方');
+  check(true, '在当前标签页新建的配方立即显示');
+
+  await page.locator('.sheet-tab-add').click();
+  await page.waitForTimeout(500);
+  check(
+    (await page.locator('.sheet-tab').count()) === 2 &&
+      (await page.locator('.recipe-node').count()) === 0 &&
+      (await page.locator('.empty-state').count()) >= 1,
+    '新建标签页默认隐藏全部配方并显示空状态提示',
+  );
+
+  // 在新标签页显示一个配方，再在该页新建一个配方。
+  await page.locator('.recipe-sidebar .sidebar-item-main').first().click();
+  await waitFor(async () => (await page.locator('.recipe-node').count()) === 1, '在新标签页显示选中的配方');
+  await page.keyboard.press('Control+d');
+  await waitFor(async () => (await page.locator('.recipe-node').count()) === 2, '在新标签页新建第二个配方');
+  check(true, '在新标签页可以逐个显示配方，并在该页新建配方');
+
+  // 回到第一个标签页：之前新建的配方在这里可见；在新标签页新建的配方仍保持隐藏。
+  await page.locator('.sheet-tab').nth(0).locator('.sheet-tab-main').click();
+  await page.waitForTimeout(400);
+  check(
+    (await page.locator('.recipe-node').count()) === 10,
+    '切回原标签页：原标签页保留自己的显示范围，新标签页新建的配方仍隐藏',
+  );
+  await page.locator('.sheet-tab').nth(1).locator('.sheet-tab-main').click();
+  await page.waitForTimeout(400);
+  check(
+    (await page.locator('.recipe-node').count()) === 2,
+    '再切回新标签页：只显示在这一页明确显示或新建的配方',
+  );
+
+  await page.waitForTimeout(450);
+  const sheetSnapshot = await page.evaluate(() => {
+    const record = JSON.parse(localStorage.getItem('recipe-loom:project:v1') ?? 'null');
+    return {
+      recipeCount: record?.recipes?.length ?? 0,
+      sheets: (record?.sheets ?? []).map((sheet) => ({ name: sheet.name, visible: sheet.visibleRecipes })),
+    };
+  });
+  check(
+    sheetSnapshot.recipeCount === 11 &&
+      sheetSnapshot.sheets.length === 2 &&
+      sheetSnapshot.sheets[0].visible.length === 10 &&
+      sheetSnapshot.sheets[1].visible.length === 2,
+    '两个标签页的显示范围分别持久化：新页默认隐藏，一页新建的配方不会加到其它页的显示范围',
   );
 
   await app.close();

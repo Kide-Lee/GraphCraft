@@ -38,7 +38,7 @@ const distDir = path.join(appRoot, 'dist');
 const indexPath = path.join(distDir, 'index.html');
 
 const EXPORT_SPECS = {
-  json: { extension: 'json', title: '导出 JSON 备份', filterName: 'JSON 配方备份' },
+  json: { extension: 'json', title: '导出 JSON 文件', filterName: 'Recipe Loom JSON 文件' },
   png: { extension: 'png', title: '导出 PNG 高清图', filterName: 'PNG 图片' },
 };
 
@@ -160,7 +160,8 @@ function showAboutDialog() {
     detail: [
       `版本 ${app.getVersion()}`,
       '',
-      '一张无边画布，把配方、建筑与物品织成清晰的生产网。',
+      '一个以无边画布呈现生产配方的特殊 JSON 编辑器。',
+      '打开 .recipe-loom.json 编辑配方网，或导出 PNG 分享。',
       '',
       'MIT License · Copyright © 2026 Kide-Lee',
       '',
