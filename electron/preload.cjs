@@ -30,9 +30,57 @@ const windowControls = Object.freeze({
   },
 });
 
+/**
+ * 文件地址字段专用的窄接口。渲染层只能：
+ * - 让系统弹出文件 / 目录选择器；
+ * - 查询某个路径是否存在；
+ * - 在系统文件管理器中显示文件 / 打开所在目录；
+ * - 取得默认工程目录（系统“文档”目录）。
+ * 不暴露任意读写文件的能力。
+ */
+const files = Object.freeze({
+  pickFile(options) {
+    return ipcRenderer.invoke('recipe-loom:pick-file', options && typeof options === 'object' ? options : {});
+  },
+  pickDirectory(options) {
+    return ipcRenderer.invoke(
+      'recipe-loom:pick-directory',
+      options && typeof options === 'object' ? options : {},
+    );
+  },
+  statPath(target) {
+    return ipcRenderer.invoke('recipe-loom:path-stat', String(target ?? ''));
+  },
+  revealPath(target) {
+    return ipcRenderer.invoke('recipe-loom:reveal-path', String(target ?? ''));
+  },
+  defaultProjectDir() {
+    return ipcRenderer.invoke('recipe-loom:default-project-dir');
+  },
+});
+
 const api = {
   isDesktop: true,
   windowControls,
+  files,
+  /** 打开一个 .json 工程：主进程弹原生选择器并读回文本与正斜杠路径。 */
+  openProject() {
+    return ipcRenderer.invoke('recipe-loom:open-project');
+  },
+  /** 先选导出位置（返回一次性 token 与路径），渲染层可在写入前按新目录重定位文件地址。 */
+  prepareExport(options) {
+    if (!options || typeof options !== 'object') {
+      return Promise.reject(new TypeError('导出参数无效'));
+    }
+    return ipcRenderer.invoke('recipe-loom:prepare-export', {
+      kind: options.kind,
+      suggestedName: options.suggestedName,
+    });
+  },
+  /** 用 prepareExport 得到的 token 写入导出字节。 */
+  writeExport(token, data) {
+    return ipcRenderer.invoke('recipe-loom:write-export', { token, data });
+  },
   saveExport(options) {
     if (!options || typeof options !== 'object') {
       return Promise.reject(new TypeError('导出参数无效'));

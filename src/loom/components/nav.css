@@ -1,0 +1,370 @@
+/* ─────────────────────────────────────────────────────────────
+   配方织机 v2 · 左栏补充样式（ui-sidebar）
+   .library-rail* / .recipe-sidebar / .sidebar-* 的基础皮肤在旧
+   styles.css、workspace.css 中；这里只补新控件：类型色点、枚举类型行、
+   头部齿轮按钮、元素摘要行与浅色主题对比度。
+   请在 styles.css / workspace.css 之后加载本文件。
+   ───────────────────────────────────────────────────────────── */
+
+/* ── 枚举类型色点（Rail 类型行 / Sidebar 头部） ─────────────── */
+.nav-type-dot {
+  display: block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+html[data-theme='light'] .nav-type-dot {
+  border-color: rgba(24, 35, 52, 0.22);
+}
+
+.library-rail .library-rail-icon .nav-type-dot {
+  width: 10px;
+  height: 10px;
+}
+
+/* 展开态：当前枚举类型的色点也跟随主色高亮。 */
+.library-rail .library-rail-btn.is-active .nav-type-dot {
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* ── Rail 展开态：底部「新建枚举类型」 ──────────────────────── */
+.library-rail .rail-new-type {
+  flex: none;
+  height: 50px;
+  margin-top: 2px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  color: var(--text-3);
+}
+
+.library-rail .rail-new-type:hover {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border-strong));
+  background: var(--bar-button-hover);
+  color: var(--text);
+}
+
+html[data-theme='light'] .library-rail .rail-new-type:hover {
+  background: rgba(24, 35, 52, 0.055);
+}
+
+/* 按钮列只有 68px 宽：新建入口的两行小字放得下，长类型名仍用省略号 + title。 */
+.library-rail .rail-new-type .library-rail-label {
+  max-width: 100%;
+  font-size: 9.5px;
+  line-height: 1.2;
+  text-align: center;
+  white-space: normal;
+}
+
+/* 窄窗口（--rail-w: 56px）时，四字中文类型名会贴着 44px 内宽被截断。
+   这里把展开态的类型名缩小到 9px，让「物品类型 / 配方类型 / 建筑类型」完整显示；
+   更长的自定义类型名仍按 title 提示省略。 */
+@media (max-width: 920px) {
+  .library-rail-categories .library-rail-category .library-rail-label {
+    font-size: 9px;
+    letter-spacing: -0.02em;
+  }
+
+  .library-rail-categories .rail-new-type .library-rail-label {
+    font-size: 9px;
+    letter-spacing: 0;
+  }
+
+  .library-rail-categories .library-rail-count {
+    top: 2px;
+    right: 2px;
+    font-size: 8px;
+  }
+}
+
+/* ── Sidebar 头部：类型名 / 计数 / 靠右齿轮 ────────────────── */
+.recipe-sidebar.nav-sidebar .sidebar-list-head {
+  align-items: center;
+  gap: 6px;
+  padding: 14px 10px 0 16px;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-head-type {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-head-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-head-type .sidebar-list-count {
+  flex: none;
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 450;
+  letter-spacing: 0;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-settings {
+  flex: none;
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--text-2);
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-settings svg {
+  transition: transform 0.18s ease;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-settings:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-settings:hover svg {
+  transform: rotate(38deg);
+}
+
+html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
+  background: rgba(24, 35, 52, 0.07);
+}
+
+/* ── Sidebar 元素行 ────────────────────────────────────────── */
+.recipe-sidebar.nav-sidebar .sidebar-item {
+  cursor: default;
+  user-select: none;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-item:active {
+  cursor: default;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-item-main {
+  align-items: center;
+  padding: 9px 4px 9px 9px;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-item .library-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-item-title {
+  font-size: 12.5px;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-item-sub {
+  min-height: 14px;
+}
+
+/* 未显示元素：整行略弱化；悬停或选中时恢复，方便继续操作。 */
+.recipe-sidebar.nav-sidebar .sidebar-item.is-hidden {
+  opacity: 0.62;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-item.is-hidden:hover,
+.recipe-sidebar.nav-sidebar .sidebar-item.is-hidden.is-selected {
+  opacity: 1;
+}
+
+/* 隐藏标记沿用 .sidebar-hidden-tag，这里只保证窄宽度下不挤压元素名。 */
+.recipe-sidebar.nav-sidebar .sidebar-item-title-row .sidebar-hidden-tag {
+  flex: none;
+}
+
+/* ── 审查修复：窄窗口 Rail / 侧栏 + 检查器层叠 / 底栏 / 空状态 ───── */
+@media (max-width: 920px) {
+  /* 56px 下四字类型名稳定截断；展开态给到 64px，侧栏同步右移 8px。 */
+  .library-rail.library-rail-categories {
+    width: 64px;
+  }
+
+  .recipe-sidebar.nav-sidebar {
+    left: 78px;
+    width: min(300px, calc(100vw - 86px));
+  }
+
+  .library-rail.library-rail-categories .library-rail-category .library-rail-label {
+    font-size: 10px;
+    letter-spacing: -0.01em;
+  }
+
+  .library-rail.library-rail-categories .library-rail-count {
+    top: 2px;
+    right: 3px;
+    font-size: 9px;
+  }
+
+  .library-rail.library-rail-categories .rail-new-type .library-rail-label {
+    font-size: 9.5px;
+    white-space: nowrap;
+    letter-spacing: 0;
+  }
+
+  .library-rail.library-rail-categories .library-rail-back {
+    height: 28px;
+    font-size: 10px;
+  }
+
+  .library-rail.library-rail-categories .library-rail-back-label {
+    font-size: 10px;
+  }
+
+  /* 检查器 sheet 要压住 sidebar 遮罩（37），但不能盖住 Rail（39）；
+     同层的 Sidebar 因 DOM 顺序在 sheet 之下，窄窗口下 sheet 仍完整可见。 */
+  .side-panel.inspector-panel {
+    z-index: 38;
+  }
+
+
+  /* 900 档保留紧凑底栏；更窄（<=640）才隐藏，给 sheet 让位。 */
+  .app.has-panel .bottom-bar {
+    display: flex;
+    height: 44px;
+    bottom: 0;
+    padding: 4px 10px;
+  }
+
+  .app.has-panel .side-panel.inspector-panel {
+    top: auto;
+    bottom: calc(44px + 12px);
+    max-height: min(52vh, 480px);
+  }
+
+  .app .empty-state {
+    padding-bottom: calc(var(--bottombar-h, 54px) + 16px);
+  }
+
+  .app .empty-card {
+    width: min(520px, calc(100vw - 40px));
+  }
+}
+
+@media (max-width: 640px) {
+  .app.has-panel .bottom-bar {
+    display: none;
+  }
+
+  .app.has-panel .side-panel.inspector-panel {
+    bottom: 10px;
+    max-height: min(62vh, 560px);
+  }
+}
+
+/* 删除按钮默认安静，行悬停 / 聚焦时出现，减少列表右侧两条常显图标带。 */
+.recipe-sidebar.nav-sidebar .sidebar-item-actions .sidebar-action-delete {
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-item:hover .sidebar-action-delete,
+.recipe-sidebar.nav-sidebar .sidebar-item:focus-within .sidebar-action-delete {
+  opacity: 1;
+}
+
+@media (min-width: 921px) {
+  .library-rail.library-rail-categories .library-rail-category .library-rail-label {
+    font-size: 10.5px;
+  }
+
+  .library-rail.library-rail-categories .library-rail-count {
+    font-size: 9px;
+  }
+
+  .library-rail.library-rail-categories .rail-new-type .library-rail-label {
+    font-size: 9.5px;
+    white-space: nowrap;
+    letter-spacing: 0;
+  }
+
+  .library-rail.library-rail-categories .library-rail-back,
+  .library-rail.library-rail-categories .library-rail-back-label {
+    font-size: 10px;
+  }
+}
+
+/* 中窄窗口保留可读的保存状态文字，不只剩一个绿点。 */
+@media (min-width: 641px) and (max-width: 980px) {
+  .app .topbar .save-state {
+    gap: 5px;
+    margin-right: 3px;
+    font-size: 10.5px;
+  }
+
+  .app .topbar .save-state .save-dot {
+    width: 7px;
+    height: 7px;
+  }
+}
+
+/* ── 第三轮：资源库大类的小类导航 / 小类重命名与删除 ───────── */
+.rail-empty-hint {
+  padding: 10px 4px;
+  color: var(--text-3);
+  font-size: 9.5px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-head-sep {
+  flex: none;
+  margin: 0 -3px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-subcategory {
+  flex: 0 1 auto;
+  max-width: 82px;
+  overflow: hidden;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-subcategory-input {
+  flex: 0 1 86px;
+  width: 86px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-subcategory-edit,
+.recipe-sidebar.nav-sidebar .sidebar-subcategory-delete {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-left: -3px;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-subcategory-delete {
+  color: var(--text-3);
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-subcategory-delete:hover {
+  color: #ff8d8d;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-sub-error {
+  margin: 0;
+  padding: 3px 16px 2px;
+  font-size: 10.5px;
+  line-height: 1.35;
+}

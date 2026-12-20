@@ -1,0 +1,480 @@
+/**
+ * 工程文件序列化 / 解析（core-data）。
+ *
+ * 导出格式（键顺序固定）：
+ *   { name, types, editor }
+ * 业务数据 `types` 在前，编辑器元数据（schema / 标签页 / 位置 / 表格）集中在最后的
+ * `editor` 字段里，方便游戏程序直接读取。
+ *
+ * `editor.order` 额外记录类型顺序与每个类型的元素顺序：JS 对象里纯数字键会被引擎
+ * 提前排序，仅靠对象键顺序无法在重新打开后恢复「b,2,a,1」这类原始顺序；它只属于
+ * 编辑器元数据，不进入业务数据。
+ */
+
+import {
+  LoomError,
+  type EditorSnapshot,
+  type EnumType,
+  type FieldDef,
+  type ImportedProject,
+  type LayoutState,
+  type LoomDoc,
+  type ScalarSpec,
+  type ScalarType,
+  type ScalarValue,
+  type SheetMeta,
+  type TableState,
+  type UIState,
+  type ViewState,
+  type Viewport,
+} from './types';
+import {
+  normalizeFieldValue,
+  orderedElementNames,
+} from './schema';
+import { createBlankEditorSnapshot, reconcileDoc, reconcileEditor, uid } from './document';
+
+/** 工程文件标识与版本。 */
+export const PROJECT_FORMAT = 'recipe-loom';
+export const PROJECT_VERSION = 2;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/* ── 导出 ─────────────────────────────────────────────────── */
+
+function serializeScalarSpec(spec: ScalarSpec): Record<string, unknown> {
+  switch (spec.type) {
+    case 'integer': {
+      const out: Record<string, unknown> = { type: 'integer' };
+      if (spec.min !== undefined) out.min = spec.min;
+      if (spec.max !== undefined) out.max = spec.max;
+      out.step = spec.step;
+      out.default = spec.default;
+      return out;
+    }
+    case 'decimal':
+      return {
+        type: 'decimal',
+        ...(spec.min !== undefined ? { min: spec.min } : {}),
+        ...(spec.max !== undefined ? { max: spec.max } : {}),
+        default: spec.default,
+        sliderLeft: spec.sliderLeft,
+        sliderRight: spec.sliderRight,
+        ticks: [...spec.ticks],
+        snapToTicks: spec.snapToTicks,
+      };
+    case 'string':
+      return {
+        type: 'string',
+        multiline: spec.multiline,
+        ...(spec.maxLength !== undefined ? { maxLength: spec.maxLength } : {}),
+        default: spec.default,
+      };
+    case 'boolean':
+      return { type: 'boolean', default: spec.default };
+    case 'enum':
+      return {
+        type: 'enum',
+        enumType: spec.enumType,
+        autoExtend: spec.autoExtend,
+        allowCycle: spec.allowCycle,
+        direction: spec.direction,
+        default: spec.default,
+      };
+    case 'file':
+      return {
+        type: 'file',
+        rootMode: spec.rootMode,
+        rootPath: spec.rootPath,
+        allowedExtensions: [...spec.allowedExtensions],
+        default: spec.default,
+      };
+    default:
+      return { type: 'string', multiline: false, default: '' };
+  }
+}
+
+function serializeField(field: FieldDef): Record<string, unknown> {
+  const base: Record<string, unknown> = { name: field.name };
+  if (field.type === 'array') {
+    const spec = field as FieldDef & { type: 'array'; element: ScalarSpec; default: ScalarValue[] };
+    base.type = 'array';
+    base.element = serializeScalarSpec(spec.element);
+    base.default = spec.default.slice();
+    return base;
+  }
+  if (field.type === 'dict') {
+    const spec = field as FieldDef & {
+      type: 'dict';
+      key: { kind: 'string' } | { kind: 'enum'; enumType: string; autoExtend: boolean; allowCycle: boolean; direction: 'in' | 'out' };
+      value: ScalarSpec;
+      valueByKey: Record<string, ScalarSpec>;
+      default: Record<string, ScalarValue>;
+    };
+    base.type = 'dict';
+    base.key =
+      spec.key.kind === 'enum'
+        ? {
+            kind: 'enum',
+            enumType: spec.key.enumType,
+            autoExtend: spec.key.autoExtend,
+            allowCycle: spec.key.allowCycle,
+            direction: spec.key.direction,
+          }
+        : { kind: 'string' };
+    base.value = serializeScalarSpec(spec.value);
+    const valueByKey: Record<string, unknown> = {};
+    for (const [key, valueSpec] of Object.entries(spec.valueByKey)) {
+      valueByKey[key] = serializeScalarSpec(valueSpec);
+    }
+    base.valueByKey = valueByKey;
+    base.default = { ...spec.default };
+    return base;
+  }
+  const scalar = serializeScalarSpec(field as ScalarSpec);
+  // name 必须在最前；type 紧随其后，其余配置按各类型顺序。
+  const ordered: Record<string, unknown> = { name: field.name };
+  for (const [key, value] of Object.entries(scalar)) ordered[key] = value;
+  return ordered;
+}
+
+function serializeViewport(viewport: Viewport | undefined): Record<string, number> {
+  const x = finiteNumber(viewport?.x);
+  const y = finiteNumber(viewport?.y);
+  const zoom = finiteNumber(viewport?.zoom);
+  return { x: x ?? 0, y: y ?? 0, zoom: zoom !== undefined && zoom > 0 ? zoom : 1 };
+}
+
+function serializeSheet(sheet: SheetMeta, view: ViewState): Record<string, unknown> {
+  const visible: Record<string, string[]> = {};
+  if (isPlainObject(sheet.visible)) {
+    for (const [typeName, names] of Object.entries(sheet.visible)) {
+      if (Array.isArray(names)) visible[typeName] = names.filter((name): name is string => typeof name === 'string');
+    }
+  }
+  const positions: Record<string, Record<string, { x: number; y: number }>> = {};
+  if (isPlainObject(sheet.positions)) {
+    for (const [typeName, map] of Object.entries(sheet.positions)) {
+      if (!isPlainObject(map)) continue;
+      const typePositions: Record<string, { x: number; y: number }> = {};
+      for (const [name, point] of Object.entries(map)) {
+        if (!isPlainObject(point)) continue;
+        const x = finiteNumber(point.x);
+        const y = finiteNumber(point.y);
+        if (x === undefined || y === undefined) continue;
+        typePositions[name] = { x, y };
+      }
+      positions[typeName] = typePositions;
+    }
+  }
+  const tables = (Array.isArray(sheet.tables) ? sheet.tables : []).map((table) => ({
+    id: table.id,
+    enumType: table.enumType,
+    columnOrder: Array.isArray(table.columnOrder) ? table.columnOrder.slice() : [],
+    hiddenColumns: Array.isArray(table.hiddenColumns) ? table.hiddenColumns.slice() : [],
+    rowOrder: Array.isArray(table.rowOrder) ? table.rowOrder.slice() : [],
+    hiddenRows: Array.isArray(table.hiddenRows) ? table.hiddenRows.slice() : [],
+    x: finiteNumber(table.x) ?? 0,
+    y: finiteNumber(table.y) ?? 0,
+  }));
+  return {
+    id: sheet.id,
+    name: sheet.name,
+    viewport: serializeViewport(view.views?.[sheet.id]),
+    visible,
+    positions,
+    tables,
+  };
+}
+
+/**
+ * 把当前快照与视图状态转成导出 JSON 对象（不含时间戳等易变字段）。
+ * 键顺序严格为 name → types → editor。
+ */
+export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record<string, unknown> {
+  const doc = snapshot.doc;
+  const typesOut: Record<string, Record<string, Record<string, unknown>>> = {};
+  for (const type of doc.types) {
+    const elementsOut: Record<string, Record<string, unknown>> = {};
+    for (const elementName of orderedElementNames(type)) {
+      const element = type.elements[elementName];
+      if (!element) continue;
+      const valuesOut: Record<string, unknown> = {};
+      for (const field of type.fields) {
+        const raw = element.values?.[field.name];
+        const normalized = normalizeFieldValue(field, raw, doc);
+        valuesOut[field.name] = Array.isArray(normalized)
+          ? normalized.slice()
+          : isPlainObject(normalized)
+            ? { ...(normalized as Record<string, ScalarValue>) }
+            : normalized;
+      }
+      elementsOut[elementName] = valuesOut;
+    }
+    typesOut[type.name] = elementsOut;
+  }
+
+  const schemaOut: Record<string, Record<string, unknown>> = {};
+  for (const type of doc.types) {
+    schemaOut[type.name] = {
+      builtin: Boolean(type.builtin),
+      card: Boolean(type.card),
+      cardFields: Array.isArray(type.cardFields) ? type.cardFields.slice() : [],
+      fields: type.fields.map((field) => serializeField(field)),
+    };
+  }
+
+  const sheets = snapshot.layout.sheets;
+  const sheetsOut = sheets.map((sheet) => serializeSheet(sheet, view));
+  // 显式的类型 / 元素顺序元数据：JSON 对象中纯数字键会被引擎提前排序，
+  // 因此顺序必须单独记录在 editor 里，解析时据此恢复业务数据的顺序。
+  const orderOut = {
+    types: doc.types.map((type) => type.name),
+    elements: doc.types.map((type) => ({ type: type.name, names: orderedElementNames(type) })),
+  };
+  const activeSheetId =
+    typeof view.activeSheetId === 'string' && sheets.some((sheet) => sheet.id === view.activeSheetId)
+      ? view.activeSheetId
+      : sheets[0]?.id ?? '';
+  const activeType =
+    typeof snapshot.layout.ui?.activeType === 'string' && doc.types.some((type) => type.name === snapshot.layout.ui.activeType)
+      ? snapshot.layout.ui.activeType
+      : null;
+
+  const editorOut = {
+    format: PROJECT_FORMAT,
+    version: PROJECT_VERSION,
+    schema: schemaOut,
+    order: orderOut,
+    sheets: sheetsOut,
+    activeSheetId,
+    ui: {
+      sidebarOpen: typeof snapshot.layout.ui?.sidebarOpen === 'boolean' ? snapshot.layout.ui.sidebarOpen : true,
+      activeType,
+    },
+  };
+
+  return { name: doc.name, types: typesOut, editor: editorOut };
+}
+
+/** 序列化为字符串；`pretty` 默认 true（2 空格缩进）。 */
+export function serializeProject(snapshot: EditorSnapshot, view: ViewState, pretty = true): string {
+  const payload = exportProject(snapshot, view);
+  return JSON.stringify(payload, null, pretty ? 2 : 0);
+}
+
+/* ── 解析 ─────────────────────────────────────────────────── */
+
+function sanitizeViewport(raw: unknown): Viewport {
+  if (!isPlainObject(raw)) return { x: 0, y: 0, zoom: 1 };
+  const x = finiteNumber(raw.x);
+  const y = finiteNumber(raw.y);
+  const zoom = finiteNumber(raw.zoom);
+  return { x: x ?? 0, y: y ?? 0, zoom: zoom !== undefined && zoom > 0 ? zoom : 1 };
+}
+
+function badProject(detail: string): never {
+  throw new LoomError(`不是配方织机 v2 工程文件：${detail}`);
+}
+
+/**
+ * 解析任意 JSON 值为工程。
+ * - `{}` 等价于新建空白工程；
+ * - 缺少 editor 或版本不为 2 → 抛 LoomError；
+ * - 其余结构尽量容错清洗（未知类型引用、非法值、重复名字、表格残行残列等）。
+ */
+export function parseProject(raw: unknown): ImportedProject {
+  if (!isPlainObject(raw)) badProject('文件内容不是 JSON 对象');
+  const record = raw;
+  const keys = Object.keys(record);
+  if (keys.length === 0) return createBlankProject();
+
+  if (!Object.prototype.hasOwnProperty.call(record, 'editor')) {
+    badProject('缺少 editor 字段，可能来自旧版本或其它工具');
+  }
+  const editorRaw = record.editor;
+  if (!isPlainObject(editorRaw)) badProject('editor 字段格式不正确');
+  if (editorRaw.version !== PROJECT_VERSION) {
+    badProject(`版本为 ${String(editorRaw.version)}，需要 ${PROJECT_VERSION}`);
+  }
+
+  const typesRawOk = record.types === undefined || isPlainObject(record.types);
+  if (!typesRawOk) badProject('types 字段格式不正确');
+  const typesRaw = isPlainObject(record.types) ? record.types : {};
+
+  const schemaOk = editorRaw.schema === undefined || isPlainObject(editorRaw.schema);
+  if (!schemaOk) badProject('editor.schema 字段格式不正确');
+  const schemaRaw = isPlainObject(editorRaw.schema) ? editorRaw.schema : {};
+
+  // editor.order 是编辑器元数据：记录类型顺序与每个类型的元素顺序（不含进业务数据）。
+  // 旧 v2 文件没有该字段时保持兼容，回退到 types / editor.order 的对象键顺序。
+  const orderRaw = isPlainObject(editorRaw.order) ? editorRaw.order : null;
+  const orderedTypeHints: string[] = [];
+  if (orderRaw && Array.isArray(orderRaw.types)) {
+    for (const item of orderRaw.types) {
+      if (typeof item === 'string' && item) orderedTypeHints.push(item);
+    }
+  }
+  const elementOrderByType = new Map<string, string[]>();
+  if (orderRaw && Array.isArray(orderRaw.elements)) {
+    for (const entry of orderRaw.elements) {
+      if (!isPlainObject(entry)) continue;
+      const typeName = entry.type;
+      const names = entry.names;
+      if (typeof typeName !== 'string' || !typeName || !Array.isArray(names)) continue;
+      let list = elementOrderByType.get(typeName);
+      if (!list) {
+        list = [];
+        elementOrderByType.set(typeName, list);
+      }
+      for (const item of names) {
+        if (typeof item === 'string') list.push(item);
+      }
+    }
+  }
+
+  // types 里的键必须在 schema 里有字段定义，否则无法安全解析（与顺序无关）。
+  for (const typeName of Object.keys(typesRaw)) {
+    if (!Object.prototype.hasOwnProperty.call(schemaRaw, typeName)) {
+      badProject(`类型「${typeName}」缺少字段定义，无法安全解析`);
+    }
+  }
+  const orderedTypeNames: string[] = [];
+  const seenTypeNames = new Set<string>();
+  const pushTypeName = (typeName: string): void => {
+    if (seenTypeNames.has(typeName)) return;
+    if (
+      !Object.prototype.hasOwnProperty.call(typesRaw, typeName) &&
+      !Object.prototype.hasOwnProperty.call(schemaRaw, typeName)
+    ) {
+      return;
+    }
+    seenTypeNames.add(typeName);
+    orderedTypeNames.push(typeName);
+  };
+  // 先按 editor.order 恢复类型顺序，再补齐旧文件 / 残缺 order 中遗漏的类型。
+  for (const typeName of orderedTypeHints) pushTypeName(typeName);
+  for (const typeName of Object.keys(typesRaw)) pushTypeName(typeName);
+  for (const typeName of Object.keys(schemaRaw)) {
+    pushTypeName(typeName);
+  }
+
+  const rawTypes: EnumType[] = [];
+  for (const typeName of orderedTypeNames) {
+    const meta = schemaRaw[typeName];
+    if (!isPlainObject(meta)) badProject(`类型「${typeName}」的字段定义格式不正确`);
+    const rawElementsValue = typesRaw[typeName];
+    const rawElements = isPlainObject(rawElementsValue) ? rawElementsValue : {};
+    // 导出格式里元素的字段值是直接的对象（没有外层 values）；reconcileDoc 接受内部结构，
+    // 因此这里先包一层。
+    const wrappedElements: Record<string, { values: Record<string, unknown> }> = {};
+    for (const [elementName, rawValues] of Object.entries(rawElements)) {
+      wrappedElements[elementName] = { values: isPlainObject(rawValues) ? rawValues : {} };
+    }
+    rawTypes.push({
+      name: typeName,
+      builtin: meta.builtin === true,
+      card: meta.card === true,
+      cardFields: Array.isArray(meta.cardFields)
+        ? meta.cardFields.filter((item): item is string => typeof item === 'string')
+        : [],
+      fields: Array.isArray(meta.fields) ? (meta.fields as unknown as FieldDef[]) : [],
+      elements: wrappedElements as unknown as EnumType['elements'],
+      elementOrder: (elementOrderByType.get(typeName) ?? []).slice(),
+    });
+  }
+
+  const rawDoc = {
+    name: typeof record.name === 'string' ? record.name : '未命名工程',
+    types: rawTypes,
+  } as LoomDoc;
+  const doc = reconcileDoc(rawDoc);
+
+  // 标签页：先给每页补一个稳定 id，便于把 viewport 与最终页面对应。
+  const rawSheetsValue = editorRaw.sheets;
+  const rawSheets = Array.isArray(rawSheetsValue) ? rawSheetsValue : [];
+  const usedSheetIds = new Set<string>();
+  const viewportBySheetId = new Map<string, unknown>();
+  const preSheets: SheetMeta[] = rawSheets.map((entry, index) => {
+    const source = isPlainObject(entry) ? entry : {};
+    let id = typeof source.id === 'string' && source.id ? source.id : '';
+    if (!id || usedSheetIds.has(id)) {
+      do {
+        id = uid('s');
+      } while (usedSheetIds.has(id));
+    }
+    usedSheetIds.add(id);
+    viewportBySheetId.set(id, source.viewport);
+    const name = source.name;
+    return {
+      id,
+      name: typeof name === 'string' ? name : `画布页 ${index + 1}`,
+      visible: source.visible as SheetMeta['visible'],
+      positions: source.positions as SheetMeta['positions'],
+      tables: source.tables as TableState[],
+    } as SheetMeta;
+  });
+
+  const rawUi = isPlainObject(editorRaw.ui) ? editorRaw.ui : {};
+  const preliminary: EditorSnapshot = {
+    doc,
+    layout: {
+      sheets: preSheets,
+      ui: rawUi as unknown as UIState,
+    },
+  };
+  const snapshot = reconcileEditor(preliminary);
+  const sheets = snapshot.layout.sheets;
+
+  const requestedActive =
+    typeof editorRaw.activeSheetId === 'string' &&
+    sheets.some((sheet) => sheet.id === editorRaw.activeSheetId)
+      ? editorRaw.activeSheetId
+      : sheets[0]?.id ?? '';
+  const views: Record<string, Viewport> = {};
+  for (const sheet of sheets) {
+    views[sheet.id] = sanitizeViewport(viewportBySheetId.get(sheet.id));
+  }
+  return {
+    snapshot,
+    view: { activeSheetId: requestedActive, views },
+  };
+}
+
+/** 解析工程文件文本；空文本按空白工程处理。 */
+export function parseProjectText(text: string): ImportedProject {
+  const source = String(text ?? '');
+  if (!source.trim()) return createBlankProject();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(source);
+  } catch {
+    throw new LoomError('文件不是有效的 JSON');
+  }
+  return parseProject(raw);
+}
+
+/* ── 新建 / 初始视图 ──────────────────────────────────────── */
+
+/** 给每个标签页一个默认视野（原点 + 100% 缩放）。 */
+export function buildInitialView(layout: LayoutState): ViewState {
+  const sheets = Array.isArray(layout?.sheets) ? layout.sheets : [];
+  const views: Record<string, Viewport> = {};
+  for (const sheet of sheets) views[sheet.id] = { x: 0, y: 0, zoom: 1 };
+  return {
+    activeSheetId: sheets[0]?.id ?? '',
+    views,
+  };
+}
+
+/** 新建空白工程：六个内置枚举类型、一个空白标签页。 */
+export function createBlankProject(): ImportedProject {
+  const snapshot = createBlankEditorSnapshot();
+  return { snapshot, view: buildInitialView(snapshot.layout) };
+}

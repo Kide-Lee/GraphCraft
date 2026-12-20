@@ -1,0 +1,126 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { ElementRef, Point, ReferenceWrite } from '../types';
+import { sameElementRef } from '../types';
+
+export interface ReferenceChooserProps {
+  writes: ReferenceWrite[];
+  source: ElementRef;
+  target: ElementRef;
+  /** 松手时的屏幕（client）坐标；菜单 position: fixed 定位在这里，自动夹在窗口内。 */
+  screen: Point;
+  onPick(write: ReferenceWrite): void;
+  onClose(): void;
+}
+
+const EDGE_MARGIN = 8;
+
+function kindLabel(kind: ReferenceWrite['kind']): string {
+  if (kind === 'enum') return '枚举字段';
+  if (kind === 'dict-key') return '字典键';
+  return '数组项';
+}
+
+/**
+ * 右键拖拽连线存在多个候选写入时的选择菜单。
+ * 只展示传入的候选（通常是 preferred 候选；没有 preferred 时是全部候选），
+ * 点击某项即通过 onApplyReferenceWrite 落笔。
+ */
+export function ReferenceChooser({
+  writes,
+  source,
+  target,
+  screen,
+  onPick,
+  onClose,
+}: ReferenceChooserProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const [pos, setPos] = useState<Point>({ x: screen.x, y: screen.y });
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const maxX = Math.max(EDGE_MARGIN, vw - rect.width - EDGE_MARGIN);
+    const maxY = Math.max(EDGE_MARGIN, vh - rect.height - EDGE_MARGIN);
+    const nx = Math.min(Math.max(EDGE_MARGIN, screen.x), maxX);
+    const ny = Math.min(Math.max(EDGE_MARGIN, screen.y), maxY);
+    setPos((prev) => (prev.x === nx && prev.y === ny ? prev : { x: nx, y: ny }));
+  }, [screen.x, screen.y, writes, source, target]);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const el = rootRef.current;
+      if (!el) return;
+      if (event.target instanceof Node && el.contains(event.target)) return;
+      onCloseRef.current();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      onCloseRef.current();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, []);
+
+  return createPortal(
+    <div
+      ref={rootRef}
+      className="loom-menu loom-ref-menu"
+      style={{ left: pos.x, top: pos.y }}
+      data-testid="reference-chooser"
+      data-loom-floating="reference-chooser"
+      role="menu"
+      aria-label="选择引用写入"
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      <div className="loom-menu-caption">选择要写入的引用</div>
+      {writes.map((write) => {
+        const holderAtSource = sameElementRef(write.holder, source);
+        const from = write.direction === 'out' ? write.holder : write.referenced;
+        const to = write.direction === 'out' ? write.referenced : write.holder;
+        return (
+          <button
+            key={write.id}
+            type="button"
+            className="loom-ref-item"
+            data-testid="reference-option"
+            data-field-name={write.field}
+            data-holder-type={write.holder.type}
+            data-holder-name={write.holder.name}
+            data-kind={write.kind}
+            role="menuitem"
+            title={`在 ${write.holder.type}「${write.holder.name}」的字段「${write.field}」写入 ${write.referenced.type}「${write.referenced.name}」`}
+            onClick={() => onPick(write)}
+          >
+            <span className="loom-ref-top">
+              <span className="loom-ref-field">{write.field}</span>
+              <span className="loom-ref-kind">{kindLabel(write.kind)}</span>
+            </span>
+            <span className="loom-ref-meta">
+              {holderAtSource ? '起点持有' : '终点持有'} · 箭头 {from.type}「{from.name}」→ {to.type}「
+              {to.name}」
+            </span>
+          </button>
+        );
+      })}
+    </div>,
+    document.body,
+  );
+}

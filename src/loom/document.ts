@@ -1,0 +1,2643 @@
+/**
+ * 文档与编辑器操作（core-data）。
+ *
+ * 所有导出函数都是不可变的：输入 EditorSnapshot / LoomDoc，返回新的快照；
+ * 非法操作抛 LoomError（中文原因，供 UI 直接 toast）。
+ */
+
+import {
+  LoomError,
+  elementRefKey,
+  sameElementRef,
+  type AmbiguousPair,
+  type ArraySpec,
+  type DecimalSpec,
+  type DictKeySpec,
+  type DictSpec,
+  type EditorSnapshot,
+  type ElementPositionUpdate,
+  type ElementRef,
+  type EnumSpec,
+  type EnumType,
+  type EnumTypeMeta,
+  type FieldDef,
+  type FieldType,
+  type FileSpec,
+  type IntegerSpec,
+  type LayoutState,
+  type LoomDoc,
+  type LoomElement,
+  type MutationResult,
+  type Point,
+  type ReferenceArrow,
+  type ReferenceDirection,
+  type ReferenceGraph,
+  type ReferenceKind,
+  type ReferenceWrite,
+  type ScalarSpec,
+  type ScalarType,
+  type ScalarValue,
+  type SheetMeta,
+  type StringSpec,
+  type TablePatch,
+  type TableState,
+  type UIState,
+} from './types';
+import {
+  BUILTIN_TYPE_NAMES,
+  FIELD_TYPES,
+  SCALAR_TYPES,
+  builtinCardFields,
+  copyFieldDef,
+  copyScalarSpec,
+  createBlankDoc,
+  createBuiltinType,
+  dictValueSpec,
+  fieldDefaultValue,
+  formatScalarValue,
+  getElement,
+  getField,
+  getType,
+  inferCardFieldsAfterChange,
+  isBuiltinTypeName,
+  isScalarField,
+  normalizeFieldValue,
+  normalizeScalarValue,
+  orderedElementNames,
+  scalarDefaultValue,
+  validateElementName,
+  validateEnumTypeMeta,
+} from './schema';
+import { isAbsolutePath, joinPath, normalizePath, relativePath, toForwardSlashes } from './paths';
+
+/* ── 通用小工具 ───────────────────────────────────────────── */
+
+function clonePlain<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((item) => clonePlain(item)) as unknown as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      setOwnKey(out, key, clonePlain(item));
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function hasOwnKey(target: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(target, key);
+}
+
+/** 用户可控名字可能等于 `__proto__`：用 defineProperty 建自有属性，避免改到原型。 */
+function setOwnKey(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    return;
+  }
+  target[key] = value;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function finitePoint(point: unknown): Point | null {
+  if (!isPlainObject(point)) return null;
+  const x = finiteNumber(point.x);
+  const y = finiteNumber(point.y);
+  if (x === undefined || y === undefined) return null;
+  return { x, y };
+}
+
+/** 生成短 id（标签页 / 表格 / 箭头等）。浏览器与 Node 都可用。 */
+export function uid(prefix = 'id'): string {
+  const cryptoObj = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return `${prefix}_${cryptoObj.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+  }
+  return `${prefix}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export const createId = uid;
+
+/* ── 初始状态 / 标签页 ────────────────────────────────────── */
+
+function makeSheet(name: string): SheetMeta {
+  return { id: uid('s'), name, visible: {}, positions: {}, tables: [] };
+}
+
+export function createSheet(name = '画布页'): SheetMeta {
+  return makeSheet(name);
+}
+
+export function createBlankEditorSnapshot(): EditorSnapshot {
+  return {
+    doc: createBlankDoc(),
+    layout: {
+      sheets: [makeSheet('画布页 1')],
+      // 空白工程默认收起左栏：Rail 收起时显示 物品 / 配方 / 建筑 / 枚举 四个入口，
+      // 空状态按钮不会被侧栏遮罩挡住。
+      ui: { sidebarOpen: false, activeType: null },
+    },
+  };
+}
+
+export function getActiveSheet(state: EditorSnapshot): SheetMeta {
+  const sheet = state.layout.sheets[0];
+  if (!sheet) throw new LoomError('至少保留一个标签页');
+  return sheet;
+}
+
+export function isVisibleOnSheet(sheet: SheetMeta, ref: ElementRef): boolean {
+  const names = sheet.visible[ref.type];
+  return Array.isArray(names) && names.includes(ref.name);
+}
+
+function requireSheet(state: EditorSnapshot, sheetId: string): SheetMeta {
+  const sheet = state.layout.sheets.find((item) => item.id === sheetId);
+  if (!sheet) throw new LoomError('标签页不存在');
+  return sheet;
+}
+
+function updateSheet(state: EditorSnapshot, sheetId: string, updater: (sheet: SheetMeta) => SheetMeta): EditorSnapshot {
+  const index = state.layout.sheets.findIndex((item) => item.id === sheetId);
+  if (index < 0) throw new LoomError('标签页不存在');
+  const current = state.layout.sheets[index];
+  const next = updater(current);
+  if (next === current) return state;
+  const sheets = state.layout.sheets.slice();
+  sheets[index] = next;
+  return { doc: state.doc, layout: { ...state.layout, sheets } };
+}
+
+function requireElement(doc: LoomDoc, ref: ElementRef): { type: EnumType; element: LoomElement } {
+  const type = getType(doc, ref.type);
+  if (!type) throw new LoomError(`枚举类型「${ref.type}」不存在`);
+  const element = hasOwnKey(type.elements, ref.name) ? type.elements[ref.name] : undefined;
+  if (!element) throw new LoomError(`元素「${ref.name}」不存在`);
+  return { type, element };
+}
+
+/* ── 可见性 / 位置 / 表格移动 ─────────────────────────────── */
+
+export function setElementVisible(
+  state: EditorSnapshot,
+  sheetId: string,
+  ref: ElementRef,
+  visible: boolean,
+  position?: Point,
+): MutationResult {
+  requireSheet(state, sheetId);
+  requireElement(state.doc, ref);
+  const nextState = updateSheet(state, sheetId, (sheet) => {
+    const currentList = Array.isArray(sheet.visible[ref.type]) ? sheet.visible[ref.type] : [];
+    const isVisible = currentList.includes(ref.name);
+    let nextList = currentList;
+    if (visible && !isVisible) nextList = [...currentList, ref.name];
+    else if (!visible && isVisible) nextList = currentList.filter((name) => name !== ref.name);
+
+    let nextPositions = sheet.positions;
+    const fixed = finitePoint(position);
+    const existing = sheet.positions[ref.type]?.[ref.name];
+    if (visible && fixed) {
+      nextPositions = {
+        ...sheet.positions,
+        [ref.type]: { ...(sheet.positions[ref.type] ?? {}), [ref.name]: fixed },
+      };
+    } else if (visible && !existing) {
+      nextPositions = {
+        ...sheet.positions,
+        [ref.type]: { ...(sheet.positions[ref.type] ?? {}), [ref.name]: { x: 64, y: 64 } },
+      };
+    }
+
+    if (nextList === currentList && nextPositions === sheet.positions) return sheet;
+    const visibleMap = nextList === currentList ? sheet.visible : { ...sheet.visible, [ref.type]: nextList };
+    return { ...sheet, visible: visibleMap, positions: nextPositions };
+  });
+  return { state: nextState };
+}
+
+export function moveElements(state: EditorSnapshot, sheetId: string, updates: ElementPositionUpdate[]): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (sheet) => {
+    let nextPositions = sheet.positions;
+    let changed = false;
+    for (const update of updates) {
+      if (!update || typeof update.type !== 'string' || typeof update.name !== 'string') continue;
+      const x = finiteNumber(update.x);
+      const y = finiteNumber(update.y);
+      const type = getType(state.doc, update.type);
+      if (!type) throw new LoomError(`枚举类型「${update.type}」不存在`);
+      if (!type.elements[update.name]) throw new LoomError(`元素「${update.name}」不存在`);
+      if (x === undefined || y === undefined) throw new LoomError('元素位置必须是数字');
+      const existing = nextPositions[update.type]?.[update.name];
+      if (existing && existing.x === x && existing.y === y) continue;
+      if (!changed) {
+        nextPositions = { ...nextPositions };
+        changed = true;
+      }
+      nextPositions[update.type] = {
+        ...(nextPositions[update.type] ?? {}),
+        [update.name]: { x, y },
+      };
+    }
+    if (!changed) return sheet;
+    return { ...sheet, positions: nextPositions };
+  });
+}
+
+export function moveTable(state: EditorSnapshot, sheetId: string, tableId: string, x: number, y: number): EditorSnapshot {
+  requireSheet(state, sheetId);
+  const nx = finiteNumber(x);
+  const ny = finiteNumber(y);
+  if (nx === undefined || ny === undefined) throw new LoomError('表格位置必须是数字');
+  if (!requireSheet(state, sheetId).tables.some((table) => table.id === tableId)) {
+    throw new LoomError('表格不存在');
+  }
+  return updateSheet(state, sheetId, (sheet) => {
+    const index = sheet.tables.findIndex((table) => table.id === tableId);
+    if (index < 0) throw new LoomError('表格不存在');
+    const table = sheet.tables[index];
+    if (table.x === nx && table.y === ny) return sheet;
+    const tables = sheet.tables.slice();
+    tables[index] = { ...table, x: nx, y: ny };
+    return { ...sheet, tables };
+  });
+}
+
+/* ── 元素增删改 ───────────────────────────────────────────── */
+
+function fitName(base: string, suffix: string): string {
+  const fullSuffix = suffix;
+  if (base.length + fullSuffix.length <= 60) return `${base}${fullSuffix}`;
+  return `${base.slice(0, Math.max(1, 60 - fullSuffix.length))}${fullSuffix}`;
+}
+
+function uniqueNameWithUsed(base: string, used: Set<string>): string {
+  const trimmed = base.trim() || '新元素';
+  if (!used.has(trimmed)) return trimmed;
+  for (let index = 2; index < 100000; index += 1) {
+    const candidate = fitName(trimmed, ` ${index}`);
+    if (!used.has(candidate)) return candidate;
+  }
+  return fitName(trimmed, ` ${Date.now()}`);
+}
+
+export function suggestElementName(doc: LoomDoc, typeName: string, base?: string): string {
+  const type = getType(doc, typeName);
+  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  const stem = (base ?? '新元素').trim() || '新元素';
+  if (!type.elements[stem]) return stem;
+  for (let index = 2; index < 100000; index += 1) {
+    const candidate = fitName(stem, ` ${index}`);
+    if (!type.elements[candidate]) return candidate;
+  }
+  return fitName(stem, ` ${Date.now()}`);
+}
+
+function defaultValueForElement(doc: LoomDoc, type: EnumType): Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> {
+  const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+  for (const field of type.fields) values[field.name] = clonePlain(fieldDefaultValue(field, doc));
+  return values;
+}
+
+export function addElement(state: EditorSnapshot, typeName: string, name?: string): MutationResult {
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  let finalName: string;
+  if (name === undefined) {
+    finalName = suggestElementName(state.doc, typeName);
+  } else {
+    finalName = String(name).trim();
+    const error = validateElementName(state.doc, typeName, finalName);
+    if (error) throw new LoomError(error);
+  }
+  const values = defaultValueForElement(state.doc, type);
+  const nextTypes = state.doc.types.map((item) => {
+    if (item.name !== typeName) return item;
+    return {
+      ...item,
+      elements: { ...item.elements, [finalName]: { values } },
+      elementOrder: [...orderedElementNames(item), finalName],
+    };
+  });
+  const nextState = reconcileEditor({ doc: { ...state.doc, types: nextTypes }, layout: state.layout });
+  return { state: nextState, created: [{ type: typeName, name: finalName }] };
+}
+
+function migrateScalarSpecForElementRename(spec: ScalarSpec, typeName: string, from: string, to: string): ScalarSpec {
+  if (spec.type === 'enum' && spec.enumType === typeName && spec.default === from) {
+    return { ...spec, default: to };
+  }
+  return spec;
+}
+
+function migrateFieldSchemaForElementRename(field: FieldDef, typeName: string, from: string, to: string): FieldDef {
+  if (field.type === 'array') {
+    const nextElement = migrateScalarSpecForElementRename(field.element, typeName, from, to);
+    let nextDefault = field.default;
+    if (field.element.type === 'enum' && field.element.enumType === typeName && field.default.includes(from)) {
+      nextDefault = field.default.map((value) => (value === from ? to : value));
+    }
+    if (nextElement === field.element && nextDefault === field.default) return field;
+    return { ...field, element: nextElement, default: nextDefault };
+  }
+  if (field.type === 'dict') {
+    const keyRenames = field.key.kind === 'enum' && field.key.enumType === typeName;
+    const nextValue = migrateScalarSpecForElementRename(field.value, typeName, from, to);
+    let changed = nextValue !== field.value;
+    let nextValueByKey = field.valueByKey;
+    if (keyRenames || Object.keys(field.valueByKey).length > 0) {
+      const rebuilt: Record<string, ScalarSpec> = {};
+      let localChanged = false;
+      for (const [key, spec] of Object.entries(field.valueByKey)) {
+        const nextKey = keyRenames && key === from ? to : key;
+        const nextSpec = migrateScalarSpecForElementRename(spec, typeName, from, to);
+        if (nextKey !== key || nextSpec !== spec) localChanged = true;
+        rebuilt[nextKey] = nextSpec;
+      }
+      if (localChanged) {
+        nextValueByKey = rebuilt;
+        changed = true;
+      }
+    }
+    let nextDefault = field.default;
+    const defaultEntries = Object.entries(field.default);
+    if (defaultEntries.length > 0) {
+      let localChanged = false;
+      const rebuilt: Record<string, ScalarValue> = {};
+      for (const [key, value] of defaultEntries) {
+        const nextKey = keyRenames && key === from ? to : key;
+        const effectiveSpec = dictValueSpec({ ...field, valueByKey: nextValueByKey }, nextKey);
+        const nextVal =
+          effectiveSpec.type === 'enum' && effectiveSpec.enumType === typeName && value === from ? to : value;
+        if (nextKey !== key || nextVal !== value) localChanged = true;
+        rebuilt[nextKey] = nextVal;
+      }
+      if (localChanged) {
+        nextDefault = rebuilt;
+        changed = true;
+      }
+    }
+    if (!changed && !keyRenames) return field;
+    if (keyRenames || changed) {
+      return {
+        ...field,
+        value: nextValue,
+        valueByKey: nextValueByKey,
+        default: nextDefault,
+      };
+    }
+    return field;
+  }
+  const nextSpec = migrateScalarSpecForElementRename(field, typeName, from, to);
+  return nextSpec === field ? field : (nextSpec as FieldDef);
+}
+
+function migrateFieldValueForElementRename(
+  field: FieldDef,
+  value: unknown,
+  typeName: string,
+  from: string,
+  to: string,
+): unknown {
+  if (field.type === 'enum') {
+    if (field.enumType === typeName && value === from) return to;
+    return value;
+  }
+  if (field.type === 'array') {
+    if (field.element.type !== 'enum' || field.element.enumType !== typeName || !Array.isArray(value)) return value;
+    let changed = false;
+    const next = value.map((item) => {
+      if (item === from) {
+        changed = true;
+        return to;
+      }
+      return item;
+    });
+    return changed ? next : value;
+  }
+  if (field.type === 'dict') {
+    if (!isPlainObject(value)) return value;
+    const keyRenames = field.key.kind === 'enum' && field.key.enumType === typeName;
+    let changed = false;
+    const next: Record<string, ScalarValue> = {};
+    for (const [key, rawValue] of Object.entries(value)) {
+      const nextKey = keyRenames && key === from ? to : key;
+      const spec = dictValueSpec(field, nextKey);
+      const nextValue =
+        spec.type === 'enum' && spec.enumType === typeName && rawValue === from ? to : rawValue;
+      if (nextKey !== key || nextValue !== rawValue) changed = true;
+      next[nextKey] = nextValue as ScalarValue;
+    }
+    return changed ? next : value;
+  }
+  return value;
+}
+
+export function renameElement(state: EditorSnapshot, typeName: string, from: string, to: string): MutationResult {
+  const oldType = getType(state.doc, typeName);
+  if (!oldType) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!oldType.elements[from]) throw new LoomError(`元素「${from}」不存在`);
+  const nextName = String(to ?? '').trim();
+  const validation = validateElementName(state.doc, typeName, nextName, from);
+  if (validation) throw new LoomError(validation);
+  if (nextName === from) return { state };
+
+  const nextTypes = state.doc.types.map((type) => {
+    const nextFields = type.fields.map((field) => migrateFieldSchemaForElementRename(field, typeName, from, nextName));
+    let nextElements = type.elements;
+    if (type.name === typeName) {
+      // 先改名，保持元素在对象中的顺序。
+      const renamed: Record<string, LoomElement> = {};
+      for (const [name, element] of Object.entries(type.elements)) {
+        if (name !== from) {
+          renamed[name] = element;
+          continue;
+        }
+        const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+        for (const [fieldName, rawValue] of Object.entries(element.values)) {
+          const field = nextFields.find((item) => item.name === fieldName);
+          values[fieldName] = field
+            ? (migrateFieldValueForElementRename(field, rawValue, typeName, from, nextName) as ScalarValue)
+            : (rawValue as ScalarValue);
+        }
+        renamed[nextName] = { ...element, values };
+      }
+      nextElements = renamed;
+    } else {
+      let elementsChanged = false;
+      const nextElementsMap: Record<string, LoomElement> = {};
+      for (const [name, element] of Object.entries(type.elements)) {
+        let valuesChanged = false;
+        const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+        for (const field of nextFields) {
+          const rawValue = element.values[field.name];
+          const nextValue = migrateFieldValueForElementRename(field, rawValue, typeName, from, nextName);
+          if (nextValue !== rawValue) valuesChanged = true;
+          values[field.name] = nextValue as ScalarValue;
+        }
+        if (valuesChanged) {
+          elementsChanged = true;
+          nextElementsMap[name] = { ...element, values };
+        } else {
+          nextElementsMap[name] = element;
+        }
+      }
+      if (elementsChanged) nextElements = nextElementsMap;
+    }
+    if (nextFields === type.fields && nextElements === type.elements && type.name !== typeName) return type;
+    // 元素顺序也必须跟着改名迁移；纯数字名字不能依赖对象键顺序。
+    const elementOrder =
+      type.name === typeName
+        ? orderedElementNames(type).map((name) => (name === from ? nextName : name))
+        : type.elementOrder;
+    return { ...type, fields: nextFields, elements: nextElements, elementOrder };
+  });
+
+  const nextSheets = state.layout.sheets.map((sheet) => {
+    const visibleNames = sheet.visible[typeName];
+    let nextVisibleNames = visibleNames;
+    if (Array.isArray(visibleNames) && visibleNames.includes(from)) {
+      nextVisibleNames = visibleNames.map((name) => (name === from ? nextName : name));
+    }
+    let nextPositions = sheet.positions;
+    const typePositions = sheet.positions[typeName];
+    if (typePositions && from in typePositions) {
+      const rebuilt: Record<string, Point> = {};
+      for (const [name, point] of Object.entries(typePositions)) {
+        rebuilt[name === from ? nextName : name] = point;
+      }
+      nextPositions = { ...sheet.positions, [typeName]: rebuilt };
+    }
+    const nextTables = sheet.tables.map((table) => {
+      if (table.enumType !== typeName) return table;
+      let changed = false;
+      const rowOrder = table.rowOrder.map((name) => {
+        if (name === from) {
+          changed = true;
+          return nextName;
+        }
+        return name;
+      });
+      const hiddenRows = table.hiddenRows.map((name) => {
+        if (name === from) {
+          changed = true;
+          return nextName;
+        }
+        return name;
+      });
+      return changed ? { ...table, rowOrder, hiddenRows } : table;
+    });
+    if (nextVisibleNames === visibleNames && nextPositions === sheet.positions && nextTables === sheet.tables) {
+      return sheet;
+    }
+    return {
+      ...sheet,
+      visible: nextVisibleNames === visibleNames ? sheet.visible : { ...sheet.visible, [typeName]: nextVisibleNames },
+      positions: nextPositions,
+      tables: nextTables,
+    };
+  });
+
+  return { state: { doc: { ...state.doc, types: nextTypes }, layout: { ...state.layout, sheets: nextSheets } } };
+}
+
+function cleanFieldSpecForDeletedElement(field: FieldDef, typeName: string, name: string): FieldDef {
+  const cleanScalar = (spec: ScalarSpec): ScalarSpec => {
+    if (spec.type === 'enum' && spec.enumType === typeName && spec.default === name) {
+      return { ...spec, default: '' };
+    }
+    return spec;
+  };
+  if (field.type === 'array') {
+    let changed = false;
+    const element = cleanScalar(field.element);
+    if (element !== field.element) changed = true;
+    let nextDefault = field.default;
+    if (field.element.type === 'enum' && field.element.enumType === typeName && field.default.includes(name)) {
+      nextDefault = field.default.filter((value) => value !== name);
+      changed = true;
+    }
+    return changed ? { ...field, element, default: nextDefault } : field;
+  }
+  if (field.type === 'dict') {
+    const keyMatches = field.key.kind === 'enum' && field.key.enumType === typeName;
+    let changed = false;
+    const value = cleanScalar(field.value);
+    if (value !== field.value) changed = true;
+    let nextValueByKey = field.valueByKey;
+    let rebuiltValueByKey: Record<string, ScalarSpec> = {};
+    for (const [key, spec] of Object.entries(field.valueByKey)) {
+      if (keyMatches && key === name) {
+        changed = true;
+        continue;
+      }
+      const nextSpec = cleanScalar(spec);
+      if (nextSpec !== spec) changed = true;
+      rebuiltValueByKey[key] = nextSpec;
+    }
+    if (changed) nextValueByKey = rebuiltValueByKey;
+    let nextDefault = field.default;
+    const rebuiltDefault: Record<string, ScalarValue> = {};
+    let defaultChanged = false;
+    for (const [key, val] of Object.entries(field.default)) {
+      if (keyMatches && key === name) {
+        defaultChanged = true;
+        continue;
+      }
+      const spec = dictValueSpec({ ...field, valueByKey: nextValueByKey }, key);
+      const nextVal = spec.type === 'enum' && spec.enumType === typeName && val === name ? '' : val;
+      if (nextVal !== val) defaultChanged = true;
+      rebuiltDefault[key] = nextVal;
+    }
+    if (defaultChanged) {
+      nextDefault = rebuiltDefault;
+      changed = true;
+    }
+    return changed ? { ...field, value, valueByKey: nextValueByKey, default: nextDefault } : field;
+  }
+  const next = cleanScalar(field);
+  return next === field ? field : (next as FieldDef);
+}
+
+export function countReferences(doc: LoomDoc, typeName: string, elementName: string): number {
+  let count = 0;
+  for (const type of doc.types) {
+    for (const field of type.fields) {
+      if (field.type === 'enum') {
+        if (field.enumType !== typeName) continue;
+        for (const element of Object.values(type.elements)) {
+          if (element.values[field.name] === elementName) count += 1;
+        }
+        continue;
+      }
+      if (field.type === 'array') {
+        if (field.element.type !== 'enum' || field.element.enumType !== typeName) continue;
+        for (const element of Object.values(type.elements)) {
+          const value = element.values[field.name];
+          if (!Array.isArray(value)) continue;
+          for (const item of value) if (item === elementName) count += 1;
+        }
+        continue;
+      }
+      if (field.type === 'dict') {
+        const keyTargets = field.key.kind === 'enum' && field.key.enumType === typeName;
+        for (const element of Object.values(type.elements)) {
+          const value = element.values[field.name];
+          if (!isPlainObject(value)) continue;
+          for (const [key, item] of Object.entries(value)) {
+            if (keyTargets && key === elementName) count += 1;
+            const spec = dictValueSpec(field, key);
+            if (spec.type === 'enum' && spec.enumType === typeName && item === elementName) count += 1;
+          }
+        }
+      }
+    }
+  }
+  return count;
+}
+
+export function deleteElement(state: EditorSnapshot, typeName: string, name: string): MutationResult {
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!type.elements[name]) throw new LoomError(`元素「${name}」不存在`);
+  const refs = countReferences(state.doc, typeName, name);
+  if (refs > 0) throw new LoomError(`「${name}」仍被 ${refs} 处引用，先移除引用再删除`);
+
+  const nextTypes = state.doc.types.map((item) => {
+    const fields = item.fields.map((field) => cleanFieldSpecForDeletedElement(field, typeName, name));
+    if (item.name !== typeName) {
+      if (fields.every((field, index) => field === item.fields[index])) return item;
+      return { ...item, fields };
+    }
+    const elements: Record<string, LoomElement> = {};
+    for (const [elementName, element] of Object.entries(item.elements)) {
+      if (elementName !== name) elements[elementName] = element;
+    }
+    return {
+      ...item,
+      fields,
+      elements,
+      elementOrder: orderedElementNames(item).filter((elementName) => elementName !== name),
+    };
+  });
+
+  const nextSheets = state.layout.sheets.map((sheet) => {
+    let nextVisible = sheet.visible;
+    if (sheet.visible[typeName]?.includes(name)) {
+      nextVisible = {
+        ...sheet.visible,
+        [typeName]: sheet.visible[typeName].filter((item) => item !== name),
+      };
+    }
+    let nextPositions = sheet.positions;
+    if (sheet.positions[typeName] && name in sheet.positions[typeName]) {
+      const rebuilt = { ...sheet.positions[typeName] };
+      delete rebuilt[name];
+      nextPositions = { ...sheet.positions, [typeName]: rebuilt };
+    }
+    const nextTables = sheet.tables.map((table) => {
+      if (table.enumType !== typeName) return table;
+      const hadRow = table.rowOrder.includes(name) || table.hiddenRows.includes(name);
+      if (!hadRow) return table;
+      return {
+        ...table,
+        rowOrder: table.rowOrder.filter((item) => item !== name),
+        hiddenRows: table.hiddenRows.filter((item) => item !== name),
+      };
+    });
+    if (nextVisible === sheet.visible && nextPositions === sheet.positions && nextTables === sheet.tables) {
+      return sheet;
+    }
+    return { ...sheet, visible: nextVisible, positions: nextPositions, tables: nextTables };
+  });
+
+  return {
+    state: reconcileEditor({
+      doc: { ...state.doc, types: nextTypes },
+      layout: { ...state.layout, sheets: nextSheets },
+    }),
+  };
+}
+
+/* ── 引用边收集（环检测 / 箭头 / 复制共用） ───────────────── */
+
+interface ReferenceEdge {
+  holder: ElementRef;
+  target: ElementRef;
+  field: string;
+  kind: ReferenceKind;
+  direction: ReferenceDirection;
+  allowCycle: boolean;
+  label: string;
+}
+
+function dictKeyLabel(field: DictSpec, key: string, rawValue: unknown, doc: LoomDoc): string {
+  const spec = dictValueSpec(field, key);
+  if ((spec.type === 'integer' || spec.type === 'decimal') && typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+    return `×${formatScalarValue(spec, rawValue, doc)}`;
+  }
+  return '';
+}
+
+function collectReferenceEdges(doc: LoomDoc): ReferenceEdge[] {
+  const edges: ReferenceEdge[] = [];
+  for (const type of doc.types) {
+    for (const [elementName, element] of Object.entries(type.elements)) {
+      const holder: ElementRef = { type: type.name, name: elementName };
+      for (const field of type.fields) {
+        const raw = element.values?.[field.name];
+        if (field.type === 'enum') {
+          if (typeof raw !== 'string' || raw === '') continue;
+          const targetType = getType(doc, field.enumType);
+          if (!targetType || !targetType.elements[raw]) continue;
+          edges.push({
+            holder,
+            target: { type: field.enumType, name: raw },
+            field: field.name,
+            kind: 'enum',
+            direction: field.direction,
+            allowCycle: field.allowCycle,
+            label: '',
+          });
+          continue;
+        }
+        if (field.type === 'array') {
+          if (field.element.type !== 'enum' || !Array.isArray(raw)) continue;
+          const targetType = getType(doc, field.element.enumType);
+          if (!targetType) continue;
+          for (const item of raw) {
+            if (typeof item !== 'string' || item === '' || !targetType.elements[item]) continue;
+            edges.push({
+              holder,
+              target: { type: field.element.enumType, name: item },
+              field: field.name,
+              kind: 'array-element',
+              direction: field.element.direction,
+              allowCycle: field.element.allowCycle,
+              label: '',
+            });
+          }
+          continue;
+        }
+        if (field.type === 'dict') {
+          if (!isPlainObject(raw)) continue;
+          const keySpec = field.key;
+          const keyTargetType = keySpec.kind === 'enum' ? getType(doc, keySpec.enumType) : undefined;
+          for (const [key, item] of Object.entries(raw)) {
+            if (keySpec.kind === 'enum' && keyTargetType && keyTargetType.elements[key]) {
+              edges.push({
+                holder,
+                target: { type: keySpec.enumType, name: key },
+                field: field.name,
+                kind: 'dict-key',
+                direction: keySpec.direction,
+                allowCycle: keySpec.allowCycle,
+                label: dictKeyLabel(field, key, item, doc),
+              });
+            }
+            const spec = dictValueSpec(field, key);
+            if (spec.type !== 'enum') continue;
+            if (typeof item !== 'string' || item === '') continue;
+            const valueTargetType = getType(doc, spec.enumType);
+            if (!valueTargetType || !valueTargetType.elements[item]) continue;
+            edges.push({
+              holder,
+              target: { type: spec.enumType, name: item },
+              field: field.name,
+              kind: 'dict-value',
+              direction: spec.direction,
+              allowCycle: spec.allowCycle,
+              label: '',
+            });
+          }
+        }
+      }
+    }
+  }
+  return edges;
+}
+
+function edgeCountMap(edges: ReferenceEdge[]): Map<string, { count: number; edge: ReferenceEdge }> {
+  const map = new Map<string, { count: number; edge: ReferenceEdge }>();
+  for (const edge of edges) {
+    const key = `${elementRefKey(edge.holder)}\u0001${edge.field}\u0001${edge.kind}\u0001${elementRefKey(edge.target)}`;
+    const existing = map.get(key);
+    if (existing) existing.count += 1;
+    else map.set(key, { count: 1, edge });
+  }
+  return map;
+}
+
+function buildAdjacency(edges: ReferenceEdge[]): Map<string, Set<string>> {
+  const adjacency = new Map<string, Set<string>>();
+  for (const edge of edges) {
+    const from = elementRefKey(edge.holder);
+    const to = elementRefKey(edge.target);
+    let next = adjacency.get(from);
+    if (!next) {
+      next = new Set<string>();
+      adjacency.set(from, next);
+    }
+    next.add(to);
+  }
+  return adjacency;
+}
+
+function reachable(adjacency: Map<string, Set<string>>, startKey: string, goalKey: string): boolean {
+  if (startKey === goalKey) return true;
+  const queue = [startKey];
+  const seen = new Set<string>([startKey]);
+  while (queue.length > 0) {
+    const current = queue.shift() as string;
+    const next = adjacency.get(current);
+    if (!next) continue;
+    for (const target of next) {
+      if (target === goalKey) return true;
+      if (seen.has(target)) continue;
+      seen.add(target);
+      queue.push(target);
+    }
+  }
+  return false;
+}
+
+/* ── setFieldValue：规范化 + 自动扩展 + 环检测 ────────────── */
+
+export function setFieldValue(
+  state: EditorSnapshot,
+  ref: ElementRef,
+  fieldName: string,
+  value: unknown,
+  _options?: { allowCreatedHidden?: boolean },
+): MutationResult {
+  const oldType = getType(state.doc, ref.type);
+  if (!oldType) throw new LoomError(`枚举类型「${ref.type}」不存在`);
+  if (!oldType.elements[ref.name]) throw new LoomError(`元素「${ref.name}」不存在`);
+  const oldField = getField(oldType, fieldName);
+  if (!oldField) throw new LoomError(`字段「${fieldName}」不存在`);
+
+  const beforeEdges = collectReferenceEdges(state.doc);
+  const beforeCounts = edgeCountMap(beforeEdges);
+  const workingDoc = clonePlain(state.doc);
+  const created: ElementRef[] = [];
+  const createdKeys = new Set<string>();
+
+  const workingType = () => {
+    const found = getType(workingDoc, ref.type);
+    if (!found) throw new LoomError(`枚举类型「${ref.type}」不存在`);
+    return found;
+  };
+
+  const ensureCreatedElement = (targetTypeName: string, elementName: string, autoExtend: boolean, fieldLabel: string): void => {
+    const targetType = getType(workingDoc, targetTypeName);
+    if (!targetType) throw new LoomError(`目标枚举类型「${targetTypeName}」不存在`);
+    if (hasOwnKey(targetType.elements, elementName)) return;
+    if (!autoExtend) {
+      throw new LoomError(`目标枚举「${targetTypeName}」没有元素「${elementName}」，且字段「${fieldLabel}」未开启自动扩展`);
+    }
+    const values = defaultValueForElement(workingDoc, targetType);
+    const previousOrder = orderedElementNames(targetType);
+    const nextElements: Record<string, LoomElement> = { ...targetType.elements };
+    setOwnKey(nextElements as unknown as Record<string, unknown>, elementName, { values });
+    targetType.elements = nextElements;
+    // 自动扩展创建的元素追加到目标类型稳定顺序末尾。
+    targetType.elementOrder = [...previousOrder, elementName];
+    const createdRef: ElementRef = { type: targetTypeName, name: elementName };
+    const key = elementRefKey(createdRef);
+    if (!createdKeys.has(key)) {
+      createdKeys.add(key);
+      created.push(createdRef);
+    }
+  };
+
+  const prepareScalar = (spec: ScalarSpec, raw: unknown, fieldLabel: string): ScalarValue => {
+    switch (spec.type) {
+      case 'integer':
+      case 'decimal': {
+        let numeric: number;
+        if (typeof raw === 'number') numeric = raw;
+        else if (typeof raw === 'string' && raw.trim() !== '') numeric = Number(raw);
+        else throw new LoomError(`字段「${fieldLabel}」需要数字`);
+        if (!Number.isFinite(numeric)) throw new LoomError(`字段「${fieldLabel}」需要有效数字`);
+        return normalizeScalarValue(spec, numeric, workingDoc);
+      }
+      case 'string': {
+        if (typeof raw !== 'string') throw new LoomError(`字段「${fieldLabel}」需要文本`);
+        return normalizeScalarValue(spec, raw, workingDoc);
+      }
+      case 'boolean': {
+        if (typeof raw !== 'boolean') throw new LoomError(`字段「${fieldLabel}」需要布尔值`);
+        return normalizeScalarValue(spec, raw, workingDoc);
+      }
+      case 'enum': {
+        if (raw !== null && raw !== undefined && typeof raw !== 'string') {
+          throw new LoomError(`字段「${fieldLabel}」需要枚举值文本`);
+        }
+        const name = typeof raw === 'string' ? raw.trim() : '';
+        if (name === '') return '';
+        ensureCreatedElement(spec.enumType, name, spec.autoExtend, fieldLabel);
+        return name;
+      }
+      case 'file': {
+        if (typeof raw !== 'string') throw new LoomError(`字段「${fieldLabel}」需要文件路径文本`);
+        return normalizeScalarValue(spec, raw, workingDoc);
+      }
+      default:
+        throw new LoomError(`字段「${fieldLabel}」类型不合法`);
+    }
+  };
+
+  const prepareValue = (field: FieldDef, raw: unknown): ScalarValue | ScalarValue[] | Record<string, ScalarValue> => {
+    if (field.type === 'array') {
+      if (!Array.isArray(raw)) throw new LoomError(`字段「${field.name}」需要列表`);
+      return raw.map((item) => prepareScalar(field.element, item, field.name));
+    }
+    if (field.type === 'dict') {
+      if (!isPlainObject(raw)) throw new LoomError(`字段「${field.name}」需要键值表`);
+      const result: Record<string, ScalarValue> = {};
+      for (const [rawKey, rawValue] of Object.entries(raw)) {
+        const key = rawKey.trim();
+        if (!key) throw new LoomError(`字段「${field.name}」的字典键不能为空`);
+        if (field.key.kind === 'enum') {
+          ensureCreatedElement(field.key.enumType, key, field.key.autoExtend, field.name);
+        }
+        const spec = dictValueSpec(field, key);
+        result[key] = prepareScalar(spec, rawValue, field.name);
+      }
+      return result;
+    }
+    return prepareScalar(field, raw, field.name);
+  };
+
+  const prepared = prepareValue(oldField, value);
+  const currentWorkingType = workingType();
+  const currentElement = currentWorkingType.elements[ref.name];
+  if (!currentElement) throw new LoomError(`元素「${ref.name}」不存在`);
+  currentElement.values = { ...currentElement.values, [fieldName]: prepared };
+
+  // 变更后引用图：比较前后引用计数，只检查本次新增的引用。
+  const afterEdges = collectReferenceEdges(workingDoc);
+  const afterCounts = edgeCountMap(afterEdges);
+  const adjacency = buildAdjacency(afterEdges);
+  for (const [key, entry] of afterCounts.entries()) {
+    const before = beforeCounts.get(key)?.count ?? 0;
+    if (entry.count <= before) continue;
+    if (entry.edge.allowCycle) continue;
+    const holderKey = elementRefKey(entry.edge.holder);
+    const targetKey = elementRefKey(entry.edge.target);
+    if (reachable(adjacency, targetKey, holderKey)) {
+      throw new LoomError(`字段「${entry.edge.field}」不允许形成引用环`);
+    }
+  }
+
+  const nextState = reconcileEditor({ doc: workingDoc, layout: state.layout });
+  return { state: nextState, created: created.length > 0 ? created : undefined };
+}
+
+/* ── 枚举类型增删改 ───────────────────────────────────────── */
+
+function sanitizeMeta(input: EnumTypeMeta): EnumTypeMeta {
+  const fields = (Array.isArray(input.fields) ? input.fields : []).map((field) => ({
+    ...clonePlain(field),
+    name: typeof field.name === 'string' ? field.name.trim() : '',
+  }));
+  const fieldNames = new Set(fields.map((field) => field.name));
+  const cardFields: string[] = [];
+  const seen = new Set<string>();
+  for (const item of Array.isArray(input.cardFields) ? input.cardFields : []) {
+    const name = typeof item === 'string' ? item.trim() : '';
+    if (!fieldNames.has(name) || seen.has(name)) continue;
+    seen.add(name);
+    cardFields.push(name);
+  }
+  return {
+    name: typeof input.name === 'string' ? input.name.trim() : '',
+    card: Boolean(input.card),
+    cardFields,
+    fields,
+    ...(Array.isArray(input.fieldRenames)
+      ? {
+          fieldRenames: input.fieldRenames.filter(
+            (hint): hint is { from: string; to: string } =>
+              Boolean(hint) &&
+              typeof hint.from === 'string' &&
+              typeof hint.to === 'string' &&
+              hint.from.trim() !== '' &&
+              hint.to.trim() !== '',
+          ),
+        }
+      : {}),
+  };
+}
+
+export function createEnumType(state: EditorSnapshot, meta: EnumTypeMeta): MutationResult {
+  const sanitized = sanitizeMeta(meta);
+  validateEnumTypeMeta(state.doc, sanitized, null);
+  const newType: EnumType = {
+    name: sanitized.name,
+    builtin: false,
+    card: sanitized.card,
+    cardFields: sanitized.cardFields,
+    fields: sanitized.fields.map((field) => {
+      const copy = copyFieldDef(field);
+      delete (copy as { required?: boolean }).required;
+      return copy;
+    }),
+    elements: {},
+    elementOrder: [],
+  };
+  const nextState = reconcileEditor({
+    doc: { ...state.doc, types: [...state.doc.types, newType] },
+    layout: state.layout,
+  });
+  return { state: nextState };
+}
+
+function inferFieldRenames(
+  oldFields: FieldDef[],
+  nextFields: FieldDef[],
+  hints?: Array<{ from: string; to: string }>,
+): Map<string, string> {
+  const renames = new Map<string, string>();
+  const oldNames = new Set(oldFields.map((field) => field.name));
+  const nextNames = new Set(nextFields.map((field) => field.name));
+  const usedOld = new Set<string>();
+  const usedNext = new Set<string>();
+
+  // 设置弹窗会带着字段草稿的原始名，能明确给出「改名 + 重排」时的旧→新映射。
+  // 先消费这些提示，避免后面按位置推断把同类型字段配错。
+  for (const hint of hints ?? []) {
+    const from = hint.from.trim();
+    const to = hint.to.trim();
+    if (!from || !to || from === to) continue;
+    if (!oldNames.has(from) || !nextNames.has(to)) continue;
+    if (usedOld.has(from) || usedNext.has(to)) continue;
+    renames.set(from, to);
+    usedOld.add(from);
+    usedNext.add(to);
+  }
+
+  for (const oldField of oldFields) {
+    if (nextNames.has(oldField.name)) {
+      renames.set(oldField.name, oldField.name);
+      usedOld.add(oldField.name);
+      usedNext.add(oldField.name);
+    }
+  }
+  // 同位置配对：设置弹窗里改名后字段对象仍在原索引。
+  for (let index = 0; index < Math.min(oldFields.length, nextFields.length); index += 1) {
+    const oldField = oldFields[index];
+    const nextField = nextFields[index];
+    if (usedOld.has(oldField.name) || usedNext.has(nextField.name)) continue;
+    if (definiteFieldTypeEqual(oldField.type, nextField.type)) {
+      renames.set(oldField.name, nextField.name);
+      usedOld.add(oldField.name);
+      usedNext.add(nextField.name);
+    }
+  }
+  // 再按同位置任意类型配对（改名 + 改类型）。
+  // 只有当 UI 没有提供任何明确的改名提示时，才用这种有歧义的兜底；
+  // 否则“删除一个字段 + 新增另一个同位置字段”会被误判成改名/改类型。
+  if (!hints || hints.length === 0) {
+    for (let index = 0; index < Math.min(oldFields.length, nextFields.length); index += 1) {
+      const oldField = oldFields[index];
+      const nextField = nextFields[index];
+      if (usedOld.has(oldField.name) || usedNext.has(nextField.name)) continue;
+      const oldNameStillNext = nextNames.has(oldField.name);
+      const nextNameWasOld = oldNames.has(nextField.name);
+      if (oldNameStillNext || nextNameWasOld) continue;
+      renames.set(oldField.name, nextField.name);
+      usedOld.add(oldField.name);
+      usedNext.add(nextField.name);
+    }
+  }
+
+  // 最后兜底：如果正好只剩一个旧字段和一个新字段，且类型相同，即使位置被打乱也视为改名。
+  // 这只处理无歧义的单一改名场景；多个同类型字段同时改名由 UI 的 fieldRenames 提示负责。
+  for (const oldField of oldFields) {
+    if (usedOld.has(oldField.name)) continue;
+    const candidates = nextFields.filter(
+      (field) =>
+        !usedNext.has(field.name) && definiteFieldTypeEqual(oldField.type, field.type),
+    );
+    if (candidates.length !== 1) continue;
+    const nextField = candidates[0];
+    if (oldNames.has(nextField.name) || nextNames.has(oldField.name)) continue;
+    renames.set(oldField.name, nextField.name);
+    usedOld.add(oldField.name);
+    usedNext.add(nextField.name);
+  }
+  return renames;
+}
+
+function definiteFieldTypeEqual(a: FieldType, b: FieldType): boolean {
+  return a === b;
+}
+
+function migrateSpecTargetType(spec: ScalarSpec, fromType: string, toType: string): ScalarSpec {
+  if (spec.type === 'enum' && spec.enumType === fromType) return { ...spec, enumType: toType };
+  return spec;
+}
+
+function migrateFieldTargetType(field: FieldDef, fromType: string, toType: string): FieldDef {
+  if (field.type === 'array') {
+    const element = migrateSpecTargetType(field.element, fromType, toType);
+    return element === field.element ? field : { ...field, element };
+  }
+  if (field.type === 'dict') {
+    let changed = false;
+    let key = field.key;
+    if (field.key.kind === 'enum' && field.key.enumType === fromType) {
+      key = { ...field.key, enumType: toType };
+      changed = true;
+    }
+    const value = migrateSpecTargetType(field.value, fromType, toType);
+    if (value !== field.value) changed = true;
+    let valueByKey = field.valueByKey;
+    const rebuilt: Record<string, ScalarSpec> = {};
+    let valuesChanged = false;
+    for (const [entryKey, spec] of Object.entries(field.valueByKey)) {
+      const nextSpec = migrateSpecTargetType(spec, fromType, toType);
+      if (nextSpec !== spec) valuesChanged = true;
+      rebuilt[entryKey] = nextSpec;
+    }
+    if (valuesChanged) {
+      valueByKey = rebuilt;
+      changed = true;
+    }
+    if (!changed) return field;
+    return { ...field, key, value, valueByKey };
+  }
+  const next = migrateSpecTargetType(field, fromType, toType);
+  return next === field ? field : (next as FieldDef);
+}
+
+export function updateEnumType(state: EditorSnapshot, typeName: string, meta: EnumTypeMeta): MutationResult {
+  const oldType = getType(state.doc, typeName);
+  if (!oldType) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  const sanitized = sanitizeMeta(meta);
+  validateEnumTypeMeta(state.doc, sanitized, typeName);
+
+  const nextName = sanitized.name;
+  const builtin = oldType.builtin || isBuiltinTypeName(typeName);
+  if (builtin && nextName !== typeName) throw new LoomError('内置枚举类型不能改名');
+
+  const oldRequired = oldType.fields.filter((field) => field.required);
+  const canonicalType = builtin ? createBuiltinType(typeName) : null;
+  for (const requiredField of oldRequired) {
+    const nextField = sanitized.fields.find((field) => field.name === requiredField.name);
+    if (!nextField) throw new LoomError(`内置字段「${requiredField.name}」不能删除或改名`);
+    if (nextField.type !== requiredField.type) throw new LoomError(`内置字段「${requiredField.name}」不能改变类型`);
+    const canonicalField = canonicalType?.fields.find((field) => field.name === requiredField.name);
+    if (
+      canonicalField?.type === 'enum' &&
+      nextField.type === 'enum' &&
+      nextField.enumType !== canonicalField.enumType
+    ) {
+      throw new LoomError(`内置字段「${requiredField.name}」不能改变目标枚举类型`);
+    }
+  }
+
+  const renames = inferFieldRenames(
+    oldType.fields,
+    sanitized.fields,
+    sanitized.fieldRenames,
+  );
+  const reverseRenames = new Map<string, string>();
+  for (const [oldName, newName] of renames.entries()) reverseRenames.set(newName, oldName);
+
+  // 1. 先把所有字段里指向旧类型名的目标改成新类型名。
+  let workingTypes = state.doc.types.map((type) => {
+    let fields = type.fields;
+    if (nextName !== typeName) {
+      fields = type.fields.map((field) => migrateFieldTargetType(field, typeName, nextName));
+    }
+    if (type.name !== typeName) {
+      return fields === type.fields ? type : { ...type, fields };
+    }
+    return { ...type, name: nextName, fields };
+  });
+
+  // 2. 新字段定义（保留内置必需标记）。
+  const canonicalRequiredNames = new Set(
+    builtin ? (createBuiltinType(typeName)?.fields ?? []).filter((field) => field.required).map((field) => field.name) : [],
+  );
+  // 设置弹窗里的自引用字段仍指向「旧类型名」。在重建元素值之前先把目标迁移到新名字，
+  // 否则 newDocBase 中旧类型名已不存在，normalizeFieldValue 会把自引用值清空。
+  const migratedFields: FieldDef[] =
+    nextName !== typeName
+      ? sanitized.fields.map((field) => migrateFieldTargetType(field, typeName, nextName))
+      : sanitized.fields;
+  const nextFields: FieldDef[] = migratedFields.map((field) => {
+    const copy = clonePlain(field);
+    const required = builtin && canonicalRequiredNames.has(copy.name);
+    copy.required = required ? true : undefined;
+    if (!required) delete (copy as { required?: boolean }).required;
+    return copy;
+  });
+
+  const newDocBase: LoomDoc = { name: state.doc.name, types: workingTypes };
+  workingTypes = workingTypes.map((type) => {
+    if (type.name !== nextName) return type;
+    const elements: Record<string, LoomElement> = {};
+    for (const [elementName, element] of Object.entries(type.elements)) {
+      const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+      for (const field of nextFields) {
+        const reverseName = reverseRenames.get(field.name);
+        const sourceName: string = renames.get(field.name) ? field.name : reverseName ?? field.name;
+        const oldField = oldType.fields.find((item) => item.name === sourceName);
+        const hadOldValue = oldField !== undefined && element.values[sourceName] !== undefined;
+        if (hadOldValue) {
+          values[field.name] = normalizeFieldValue(field, element.values[sourceName], newDocBase);
+        } else {
+          values[field.name] = clonePlain(fieldDefaultValue(field, newDocBase));
+        }
+      }
+      elements[elementName] = { values };
+    }
+    // 字段变更不影响元素顺序；用原顺序显式保留（元素名不变）。
+    return { ...type, fields: nextFields, elements, elementOrder: orderedElementNames(type) };
+  });
+
+  // 3. cardFields：先把旧字段名映射到新名字，再过滤。
+  // 设置弹窗可能还带着旧字段名；统一映射到新名字后再过滤。
+  const mappedCardFields = sanitized.cardFields.map((name) => renames.get(name) ?? name);
+  const oldTypeForInfer: EnumType = {
+    ...oldType,
+    name: nextName,
+    fields: oldType.fields.map((field) => {
+      const renamed = renames.get(field.name);
+      return renamed && renamed !== field.name ? { ...field, name: renamed } : field;
+    }),
+    cardFields: oldType.cardFields.map((name) => {
+      const renamed = renames.get(name);
+      return renamed ?? name;
+    }),
+  };
+  const cardFields = inferCardFieldsAfterChange(oldTypeForInfer, { ...sanitized, cardFields: mappedCardFields });
+  workingTypes = workingTypes.map((type) =>
+    type.name === nextName ? { ...type, cardFields: cardFields.length ? cardFields : [] } : type,
+  );
+
+  // 4. 更新所有页 / 表格：类型改名 + 字段改名。
+  const nextSheets = state.layout.sheets.map((sheet) => {
+    let visible = sheet.visible;
+    let positions = sheet.positions;
+    if (nextName !== typeName) {
+      if (typeName in sheet.visible) {
+        const rebuilt: Record<string, string[]> = {};
+        for (const [key, value] of Object.entries(sheet.visible)) {
+          rebuilt[key === typeName ? nextName : key] = value;
+        }
+        visible = rebuilt;
+      }
+      if (typeName in sheet.positions) {
+        const rebuilt: Record<string, Record<string, Point>> = {};
+        for (const [key, value] of Object.entries(sheet.positions)) {
+          rebuilt[key === typeName ? nextName : key] = value;
+        }
+        positions = rebuilt;
+      }
+    }
+    const tables = sheet.tables.map((table) => {
+      const targetTableType = table.enumType;
+      const matchesType = targetTableType === typeName || (nextName !== typeName && targetTableType === nextName);
+      if (!matchesType) return table;
+      const mapName = (name: string) => renames.get(name) ?? name;
+      const columnOrder = table.columnOrder.map(mapName);
+      const hiddenColumns = table.hiddenColumns.map(mapName);
+      const enumType = targetTableType === typeName ? nextName : targetTableType;
+      return { ...table, enumType, columnOrder, hiddenColumns };
+    });
+    if (visible === sheet.visible && positions === sheet.positions && tables === sheet.tables) return sheet;
+    return { ...sheet, visible, positions, tables };
+  });
+
+  let nextUi = state.layout.ui;
+  if (nextName !== typeName && nextUi.activeType === typeName) {
+    nextUi = { ...nextUi, activeType: nextName };
+  }
+
+  const nextStateRaw: EditorSnapshot = {
+    doc: { ...state.doc, types: workingTypes },
+    layout: { ...state.layout, sheets: nextSheets, ui: nextUi },
+  };
+  const cleanedDoc = reconcileDoc(nextStateRaw.doc);
+  return { state: reconcileEditor({ ...nextStateRaw, doc: cleanedDoc }) };
+}
+
+export function deleteEnumType(state: EditorSnapshot, typeName: string): MutationResult {
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (type.builtin || isBuiltinTypeName(typeName)) throw new LoomError(`内置枚举类型「${typeName}」不能删除`);
+
+  let refCount = 0;
+  for (const other of state.doc.types) {
+    if (other.name === typeName) continue;
+    for (const field of other.fields) {
+      if (field.type === 'enum' && field.enumType === typeName) refCount += 1;
+      else if (field.type === 'array' && field.element.type === 'enum' && field.element.enumType === typeName) refCount += 1;
+      else if (field.type === 'dict') {
+        if (field.key.kind === 'enum' && field.key.enumType === typeName) refCount += 1;
+        if (field.value.type === 'enum' && field.value.enumType === typeName) refCount += 1;
+        for (const spec of Object.values(field.valueByKey)) {
+          if (spec.type === 'enum' && spec.enumType === typeName) refCount += 1;
+        }
+      }
+    }
+  }
+  if (refCount > 0) throw new LoomError(`枚举类型「${typeName}」仍被 ${refCount} 个字段引用，先移除引用再删除`);
+
+  const nextTypes = state.doc.types.filter((item) => item.name !== typeName);
+  const nextSheets = state.layout.sheets.map((sheet) => {
+    let changed = false;
+    let visible = sheet.visible;
+    if (typeName in sheet.visible) {
+      const rebuilt = { ...sheet.visible };
+      delete rebuilt[typeName];
+      visible = rebuilt;
+      changed = true;
+    }
+    let positions = sheet.positions;
+    if (typeName in sheet.positions) {
+      const rebuilt = { ...sheet.positions };
+      delete rebuilt[typeName];
+      positions = rebuilt;
+      changed = true;
+    }
+    const tables = sheet.tables.filter((table) => table.enumType !== typeName);
+    if (tables.length !== sheet.tables.length) changed = true;
+    return changed ? { ...sheet, visible, positions, tables } : sheet;
+  });
+  let activeType = state.layout.ui.activeType;
+  if (activeType === typeName) {
+    activeType = nextTypes[0]?.name ?? null;
+  }
+  const nextState: EditorSnapshot = {
+    doc: { ...state.doc, types: nextTypes },
+    layout: { ...state.layout, sheets: nextSheets, ui: { ...state.layout.ui, activeType } },
+  };
+  return { state: reconcileEditor(nextState) };
+}
+
+/* ── 标签页与表格 ─────────────────────────────────────────── */
+
+export function addSheet(state: EditorSnapshot): { state: EditorSnapshot; sheetId: string } {
+  const usedNames = new Set(state.layout.sheets.map((sheet) => sheet.name));
+  let index = state.layout.sheets.length + 1;
+  let name = `画布页 ${index}`;
+  while (usedNames.has(name)) {
+    index += 1;
+    name = `画布页 ${index}`;
+  }
+  const sheet = makeSheet(name);
+  const nextState: EditorSnapshot = {
+    doc: state.doc,
+    layout: { ...state.layout, sheets: [...state.layout.sheets, sheet] },
+  };
+  return { state: nextState, sheetId: sheet.id };
+}
+
+export function removeSheet(state: EditorSnapshot, sheetId: string): MutationResult {
+  requireSheet(state, sheetId);
+  if (state.layout.sheets.length <= 1) throw new LoomError('至少保留一个标签页');
+  const sheets = state.layout.sheets.filter((sheet) => sheet.id !== sheetId);
+  return { state: { doc: state.doc, layout: { ...state.layout, sheets } } };
+}
+
+export function renameSheet(state: EditorSnapshot, sheetId: string, name: string): EditorSnapshot {
+  requireSheet(state, sheetId);
+  const trimmed = String(name ?? '').trim();
+  if (!trimmed) throw new LoomError('标签页名称不能为空');
+  const finalName = trimmed.slice(0, 40);
+  return updateSheet(state, sheetId, (sheet) => (sheet.name === finalName ? sheet : { ...sheet, name: finalName }));
+}
+
+export function reorderSheets(state: EditorSnapshot, orderedIds: string[]): EditorSnapshot {
+  const byId = new Map(state.layout.sheets.map((sheet) => [sheet.id, sheet]));
+  const ordered: SheetMeta[] = [];
+  const used = new Set<string>();
+  for (const id of Array.isArray(orderedIds) ? orderedIds : []) {
+    const sheet = byId.get(id);
+    if (!sheet || used.has(id)) continue;
+    used.add(id);
+    ordered.push(sheet);
+  }
+  for (const sheet of state.layout.sheets) {
+    if (!used.has(sheet.id)) ordered.push(sheet);
+  }
+  return { doc: state.doc, layout: { ...state.layout, sheets: ordered } };
+}
+
+export function createTable(
+  state: EditorSnapshot,
+  sheetId: string,
+  typeName: string,
+  x: number,
+  y: number,
+): { state: EditorSnapshot; tableId: string } {
+  requireSheet(state, sheetId);
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  const table: TableState = {
+    id: uid('t'),
+    enumType: typeName,
+    columnOrder: type.fields.map((field) => field.name),
+    hiddenColumns: [],
+    rowOrder: orderedElementNames(type),
+    hiddenRows: [],
+    x: finiteNumber(x) ?? 0,
+    y: finiteNumber(y) ?? 0,
+  };
+  const nextState = updateSheet(state, sheetId, (sheet) => ({ ...sheet, tables: [...sheet.tables, table] }));
+  return { state: nextState, tableId: table.id };
+}
+
+function sanitizeOrder(input: unknown, valid: string[]): string[] {
+  const validSet = new Set(valid);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (typeof item !== 'string' || !validSet.has(item) || seen.has(item)) continue;
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  for (const item of valid) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+function sanitizeHidden(input: unknown, order: string[]): string[] {
+  if (!Array.isArray(input)) return [];
+  const allowed = new Set(order);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of input) {
+    if (typeof item !== 'string' || !allowed.has(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+function reconcileTable(table: TableState, type: EnumType | undefined): TableState | null {
+  if (!type) return null;
+  const fields = type.fields.map((field) => field.name);
+  const elements = orderedElementNames(type);
+  const columnOrder = sanitizeOrder(table.columnOrder, fields);
+  const hiddenColumns = sanitizeHidden(table.hiddenColumns, columnOrder);
+  const rowOrder = sanitizeOrder(table.rowOrder, elements);
+  const hiddenRows = sanitizeHidden(table.hiddenRows, rowOrder);
+  const x = finiteNumber(table.x) ?? 0;
+  const y = finiteNumber(table.y) ?? 0;
+  const unchanged =
+    x === table.x &&
+    y === table.y &&
+    finalHiddenOrderEqual(hiddenColumns, table.hiddenColumns) &&
+    arrayEqual(columnOrder, table.columnOrder) &&
+    arrayEqual(rowOrder, table.rowOrder) &&
+    arrayEqual(hiddenRows, table.hiddenRows);
+  if (unchanged) return table;
+  return { ...table, columnOrder, hiddenColumns, rowOrder, hiddenRows, x, y };
+}
+
+function hiddenEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const set = new Set(b);
+  return a.every((item) => set.has(item));
+}
+
+function finalHiddenOrderEqual(a: string[], b: string[]): boolean {
+  return hiddenEqual(a, b);
+}
+
+function arrayEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) if (a[index] !== b[index]) return false;
+  return true;
+}
+
+export function updateTable(state: EditorSnapshot, sheetId: string, tableId: string, patch: TablePatch): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (sheet) => {
+    const index = sheet.tables.findIndex((table) => table.id === tableId);
+    if (index < 0) throw new LoomError('表格不存在');
+    const table = sheet.tables[index];
+    const type = getType(state.doc, table.enumType);
+    const fields = type ? type.fields.map((field) => field.name) : [];
+    const elements = type ? orderedElementNames(type) : [];
+
+    const next: TableState = { ...table };
+    if (patch.x !== undefined) next.x = finiteNumber(patch.x) ?? next.x;
+    if (patch.y !== undefined) next.y = finiteNumber(patch.y) ?? next.y;
+    if (patch.columnOrder !== undefined) {
+      next.columnOrder = sanitizeOrder(patch.columnOrder, fields);
+    }
+    if (patch.rowOrder !== undefined) {
+      next.rowOrder = sanitizeOrder(patch.rowOrder, elements);
+    }
+    if (patch.hiddenColumns !== undefined) {
+      next.hiddenColumns = sanitizeHidden(patch.hiddenColumns, next.columnOrder);
+    } else if (patch.columnOrder !== undefined) {
+      next.hiddenColumns = sanitizeHidden(table.hiddenColumns, next.columnOrder);
+    }
+    if (patch.hiddenRows !== undefined) {
+      next.hiddenRows = sanitizeHidden(patch.hiddenRows, next.rowOrder);
+    } else if (patch.rowOrder !== undefined) {
+      next.hiddenRows = sanitizeHidden(table.hiddenRows, next.rowOrder);
+    }
+    const reconciled = reconcileTable(next, type) ?? next;
+    if (reconciled === table) return sheet;
+    const tables = sheet.tables.slice();
+    tables[index] = reconciled;
+    return { ...sheet, tables };
+  });
+}
+
+export function deleteTable(state: EditorSnapshot, sheetId: string, tableId: string): EditorSnapshot {
+  requireSheet(state, sheetId);
+  if (!requireSheet(state, sheetId).tables.some((table) => table.id === tableId)) {
+    throw new LoomError('表格不存在');
+  }
+  return updateSheet(state, sheetId, (sheet) => {
+    return { ...sheet, tables: sheet.tables.filter((table) => table.id !== tableId) };
+  });
+}
+
+/* ── 引用图与右键引用写入 ─────────────────────────────────── */
+
+export function referenceGraph(doc: LoomDoc): ReferenceGraph {
+  const edges = collectReferenceEdges(doc);
+  const seenArray = new Set<string>();
+  const deduped: ReferenceEdge[] = [];
+  for (const edge of edges) {
+    if (edge.kind === 'array-element') {
+      const key = `${elementRefKey(edge.holder)}\u0001${edge.field}\u0001${elementRefKey(edge.target)}`;
+      if (seenArray.has(key)) continue;
+      seenArray.add(key);
+    }
+    deduped.push(edge);
+  }
+
+  interface Group {
+    from: ElementRef;
+    to: ElementRef;
+    edges: ReferenceEdge[];
+  }
+  const groups = new Map<string, Group>();
+  const groupOrder: string[] = [];
+  for (const edge of deduped) {
+    const from = edge.direction === 'out' ? edge.holder : edge.target;
+    const to = edge.direction === 'out' ? edge.target : edge.holder;
+    if (sameElementRef(from, to)) continue;
+    const fromType = getType(doc, from.type);
+    const toType = getType(doc, to.type);
+    if (!fromType?.card || !toType?.card) continue;
+    const key = `${elementRefKey(from)}\u0001${elementRefKey(to)}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { from, to, edges: [] };
+      groups.set(key, group);
+      groupOrder.push(key);
+    }
+    group.edges.push(edge);
+  }
+
+  const arrows: ReferenceArrow[] = [];
+  const ambiguous: AmbiguousPair[] = [];
+  let arrowIndex = 0;
+  for (const key of groupOrder) {
+    const group = groups.get(key);
+    if (!group) continue;
+    if (group.edges.length === 1) {
+      const edge = group.edges[0];
+      arrows.push({
+        id: `a_${arrowIndex}`,
+        from: group.from,
+        to: group.to,
+        field: edge.field,
+        kind: edge.kind,
+        direction: edge.direction,
+        label: edge.label,
+      });
+      arrowIndex += 1;
+    } else {
+      ambiguous.push({ from: group.from, to: group.to, count: group.edges.length });
+    }
+  }
+  return { arrows, ambiguous };
+}
+
+function collectWritesForHolder(
+  holder: ElementRef,
+  holderType: EnumType,
+  referenced: ElementRef,
+  preferredDirection: ReferenceDirection,
+): Omit<ReferenceWrite, 'id'>[] {
+  const writes: Omit<ReferenceWrite, 'id'>[] = [];
+  for (const field of holderType.fields) {
+    if (field.type === 'enum' && field.enumType === referenced.type) {
+      writes.push({
+        holder,
+        referenced,
+        field: field.name,
+        kind: 'enum',
+        direction: field.direction,
+        preferred: field.direction === preferredDirection,
+      });
+      continue;
+    }
+    if (field.type === 'array' && field.element.type === 'enum' && field.element.enumType === referenced.type) {
+      writes.push({
+        holder,
+        referenced,
+        field: field.name,
+        kind: 'array-element',
+        direction: field.element.direction,
+        preferred: field.element.direction === preferredDirection,
+      });
+      continue;
+    }
+    if (field.type === 'dict' && field.key.kind === 'enum' && field.key.enumType === referenced.type) {
+      writes.push({
+        holder,
+        referenced,
+        field: field.name,
+        kind: 'dict-key',
+        key: referenced.name,
+        direction: field.key.direction,
+        preferred: field.key.direction === preferredDirection,
+      });
+    }
+  }
+  return writes;
+}
+
+export function listReferenceWrites(doc: LoomDoc, source: ElementRef, target: ElementRef): ReferenceWrite[] {
+  if (sameElementRef(source, target)) return [];
+  const sourceType = getType(doc, source.type);
+  const targetType = getType(doc, target.type);
+  if (!sourceType || !targetType) return [];
+  if (!sourceType.elements[source.name] || !targetType.elements[target.name]) return [];
+
+  const payloads: Omit<ReferenceWrite, 'id'>[] = [
+    ...collectWritesForHolder(source, sourceType, target, 'out'),
+    ...collectWritesForHolder(target, targetType, source, 'in'),
+  ];
+  return payloads.map((write, index) => ({ ...write, id: `w_${index}` }));
+}
+
+export function applyReferenceWrite(state: EditorSnapshot, write: ReferenceWrite): MutationResult {
+  const holderType = getType(state.doc, write.holder.type);
+  if (!holderType) throw new LoomError(`枚举类型「${write.holder.type}」不存在`);
+  const element = holderType.elements[write.holder.name];
+  if (!element) throw new LoomError(`元素「${write.holder.name}」不存在`);
+  const field = getField(holderType, write.field);
+  if (!field) throw new LoomError(`字段「${write.field}」不存在`);
+  const referencedType = getType(state.doc, write.referenced.type);
+  if (!referencedType || !referencedType.elements[write.referenced.name]) {
+    throw new LoomError(`元素「${write.referenced.name}」不存在`);
+  }
+
+  if (write.kind === 'enum') {
+    if (field.type !== 'enum' || field.enumType !== write.referenced.type) {
+      throw new LoomError('引用写入与字段类型不匹配');
+    }
+    return setFieldValue(state, write.holder, write.field, write.referenced.name);
+  }
+
+  if (write.kind === 'array-element') {
+    if (field.type !== 'array' || field.element.type !== 'enum' || field.element.enumType !== write.referenced.type) {
+      throw new LoomError('引用写入与字段类型不匹配');
+    }
+    const currentRaw = element.values[field.name];
+    const current = Array.isArray(currentRaw) ? currentRaw.slice() : [];
+    if (!current.includes(write.referenced.name)) current.push(write.referenced.name);
+    return setFieldValue(state, write.holder, write.field, current);
+  }
+
+  if (field.type !== 'dict' || field.key.kind !== 'enum' || field.key.enumType !== write.referenced.type) {
+    throw new LoomError('引用写入与字段类型不匹配');
+  }
+  const key = write.referenced.name;
+  const currentRaw = element.values[field.name];
+  const current: Record<string, ScalarValue> = isPlainObject(currentRaw) ? { ...(currentRaw as Record<string, ScalarValue>) } : {};
+  if (!(key in current)) {
+    current[key] = scalarDefaultValue(dictValueSpec(field, key), state.doc);
+  }
+  return setFieldValue(state, write.holder, write.field, current);
+}
+
+/* ── 复制元素（Ctrl+C/V、Ctrl+D） ─────────────────────────── */
+
+function copyNameFor(originalName: string, used: Set<string>): string {
+  const base = fitName(originalName, ' 副本');
+  return uniqueNameWithUsed(base, used);
+}
+
+function redirectEnumReference(
+  value: string,
+  targetType: string,
+  copyMap: Map<string, string>,
+): string {
+  if (!value) return value;
+  const mapped = copyMap.get(elementRefKey({ type: targetType, name: value }));
+  return mapped ?? value;
+}
+
+function buildCopiedValues(
+  type: EnumType,
+  values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>>,
+  copyMap: Map<string, string>,
+  doc: LoomDoc,
+): Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> {
+  const out: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+  for (const field of type.fields) {
+    const raw = values[field.name];
+    if (field.type === 'enum') {
+      out[field.name] = typeof raw === 'string' ? redirectEnumReference(raw, field.enumType, copyMap) : '';
+      continue;
+    }
+    if (field.type === 'array') {
+      const list = Array.isArray(raw) ? raw : [];
+      const elementSpec = field.element;
+      out[field.name] =
+        elementSpec.type === 'enum'
+          ? list.map((item) => (typeof item === 'string' ? redirectEnumReference(item, elementSpec.enumType, copyMap) : item))
+          : list.slice();
+      continue;
+    }
+    if (field.type === 'dict') {
+      const source = isPlainObject(raw) ? raw : {};
+      const rebuilt: Record<string, ScalarValue> = {};
+      const keyTarget = field.key.kind === 'enum' ? field.key.enumType : null;
+      for (const [key, item] of Object.entries(source)) {
+        const nextKey = keyTarget ? redirectEnumReference(key, keyTarget, copyMap) : key;
+        const spec = dictValueSpec(field, key);
+        const nextValue =
+          spec.type === 'enum' && typeof item === 'string' ? redirectEnumReference(item, spec.enumType, copyMap) : item;
+        rebuilt[nextKey] = nextValue as ScalarValue;
+      }
+      out[field.name] = rebuilt;
+      continue;
+    }
+    out[field.name] = raw === undefined ? clonePlain(fieldDefaultValue(field, doc)) : clonePlain(raw);
+  }
+  return out;
+}
+
+export function duplicateElements(
+  state: EditorSnapshot,
+  sheetId: string,
+  refs: ElementRef[],
+  place?: (ref: ElementRef, index: number) => Point | undefined,
+): MutationResult {
+  const sheet = requireSheet(state, sheetId);
+  const selected: ElementRef[] = [];
+  const selectedKeys = new Set<string>();
+  for (const ref of refs) {
+    if (!ref || typeof ref.type !== 'string' || typeof ref.name !== 'string') continue;
+    requireElement(state.doc, ref);
+    const key = elementRefKey(ref);
+    if (selectedKeys.has(key)) continue;
+    selectedKeys.add(key);
+    selected.push({ type: ref.type, name: ref.name });
+  }
+  if (selected.length === 0) return { state };
+
+  // 内部元素：被选中元素同时以 out / in 引用指向，且自身类型可作卡片。
+  const edges = collectReferenceEdges(state.doc);
+  const inOut = new Map<string, { out: boolean; in: boolean; ref: ElementRef }>();
+  for (const edge of edges) {
+    if (!selectedKeys.has(elementRefKey(edge.holder))) continue;
+    const targetKey = elementRefKey(edge.target);
+    if (selectedKeys.has(targetKey)) continue;
+    let entry = inOut.get(targetKey);
+    if (!entry) {
+      entry = { out: false, in: false, ref: edge.target };
+      inOut.set(targetKey, entry);
+    }
+    if (edge.direction === 'out') entry.out = true;
+    else entry.in = true;
+  }
+  const internalKeys = new Set<string>();
+  for (const [key, entry] of inOut.entries()) {
+    if (!(entry.out && entry.in)) continue;
+    const type = getType(state.doc, entry.ref.type);
+    if (!type?.card) continue;
+    internalKeys.add(key);
+  }
+  const internal: ElementRef[] = [];
+  if (internalKeys.size > 0) {
+    for (const type of state.doc.types) {
+      for (const name of orderedElementNames(type)) {
+        const key = elementRefKey({ type: type.name, name });
+        if (internalKeys.has(key)) internal.push({ type: type.name, name });
+      }
+    }
+  }
+
+  interface CopyPlan {
+    source: ElementRef;
+    target: ElementRef;
+  }
+  const copies: CopyPlan[] = [];
+  const copyMap = new Map<string, string>();
+  const usedByType = new Map<string, Set<string>>();
+  for (const type of state.doc.types) usedByType.set(type.name, new Set(Object.keys(type.elements)));
+  for (const source of [...selected, ...internal]) {
+    const used = usedByType.get(source.type) ?? new Set<string>();
+    usedByType.set(source.type, used);
+    const newName = copyNameFor(source.name, used);
+    used.add(newName);
+    const target: ElementRef = { type: source.type, name: newName };
+    copies.push({ source, target });
+    copyMap.set(elementRefKey(source), newName);
+  }
+
+  const nextDoc = clonePlain(state.doc);
+  // 复制枚举元素 T→T' 时，如果某个字典字段以 T 为键且给 T 单独配置了值类型
+  // （valueByKey[T]），必须把这份覆盖同步给新键 T'。否则新键会回落到默认值类型，
+  // 复制出来的字典值在下次规范化 / 导出时会被静默改写成默认值。
+  if (copyMap.size > 0) {
+    for (const { source, target } of copies) {
+      for (const type of nextDoc.types) {
+        for (const field of type.fields) {
+          if (field.type !== 'dict' || field.key.kind !== 'enum') continue;
+          if (field.key.enumType !== source.type) continue;
+          if (!hasOwnKey(field.valueByKey, source.name)) continue;
+          const override = clonePlain(field.valueByKey[source.name]);
+          const nextValueByKey: Record<string, ScalarSpec> = { ...field.valueByKey };
+          nextValueByKey[target.name] = override;
+          field.valueByKey = nextValueByKey;
+        }
+      }
+    }
+  }
+  for (const { source, target } of copies) {
+    const sourceType = getType(state.doc, source.type);
+    const sourceElement = sourceType?.elements[source.name];
+    if (!sourceType || !sourceElement) continue;
+    const targetType = getType(nextDoc, target.type);
+    if (!targetType) continue;
+    const previousOrder = orderedElementNames(targetType);
+    targetType.elements[target.name] = {
+      values: buildCopiedValues(sourceType, sourceElement.values, copyMap, state.doc),
+    };
+    // 副本按复制顺序追加到目标类型的稳定元素顺序末尾。
+    targetType.elementOrder = [...previousOrder, target.name];
+  }
+
+  // 边界元素：把副本挂到未被复制的元素上（仅 dict 枚举键 / 数组枚举元素）。
+  for (const type of state.doc.types) {
+    for (const elementName of orderedElementNames(type)) {
+      const holderRef: ElementRef = { type: type.name, name: elementName };
+      if (selectedKeys.has(elementRefKey(holderRef)) || internalKeys.has(elementRefKey(holderRef))) continue;
+      const targetElement = getType(nextDoc, type.name)?.elements[elementName];
+      if (!targetElement) continue;
+      let changed = false;
+      const values = { ...targetElement.values };
+      for (const field of type.fields) {
+        if (field.type === 'array' && field.element.type === 'enum') {
+          const raw = values[field.name];
+          if (!Array.isArray(raw)) continue;
+          const nextArray = raw.slice();
+          const added = new Set<string>();
+          for (const item of raw) {
+            if (typeof item !== 'string') continue;
+            const newName = copyMap.get(elementRefKey({ type: field.element.enumType, name: item }));
+            if (!newName || added.has(newName) || nextArray.includes(newName)) continue;
+            const position = nextArray.indexOf(item);
+            if (position >= 0) nextArray.splice(position + 1, 0, newName);
+            else nextArray.push(newName);
+            added.add(newName);
+            changed = true;
+          }
+          if (added.size > 0) values[field.name] = nextArray;
+          continue;
+        }
+        if (field.type === 'dict' && field.key.kind === 'enum') {
+          const raw = values[field.name];
+          if (!isPlainObject(raw)) continue;
+          const rebuilt: Record<string, ScalarValue> = {};
+          let localChanged = false;
+          for (const [key, item] of Object.entries(raw)) {
+            rebuilt[key] = item as ScalarValue;
+            const newName = copyMap.get(elementRefKey({ type: field.key.enumType, name: key }));
+            if (newName && !(newName in rebuilt) && !(newName in raw)) {
+              rebuilt[newName] = clonePlain(item as ScalarValue);
+              localChanged = true;
+            }
+          }
+          if (localChanged) {
+            values[field.name] = rebuilt;
+            changed = true;
+          }
+        }
+      }
+      if (changed) targetElement.values = values;
+    }
+  }
+
+  // 放到当前页可见区域，位置默认「原位置 + (36,36)」。
+  const stagedPositions: Record<string, Record<string, Point>> = clonePlain(sheet.positions);
+  for (const [index, { source, target }] of copies.entries()) {
+    const original = sheet.positions[source.type]?.[source.name];
+    const fallback = original
+      ? { x: original.x + 36, y: original.y + 36 }
+      : { x: 64, y: 64 };
+    stagedPositions[target.type] = { ...(stagedPositions[target.type] ?? {}), [target.name]: fallback };
+  }
+  if (place) {
+    for (const [index, { source, target }] of copies.entries()) {
+      const position = finitePoint(place(source, index));
+      if (position) {
+        stagedPositions[target.type] = { ...(stagedPositions[target.type] ?? {}), [target.name]: position };
+      }
+    }
+  }
+
+  const visible = clonePlain(sheet.visible);
+  for (const { target } of copies) {
+    const list = Array.isArray(visible[target.type]) ? visible[target.type] : [];
+    if (!list.includes(target.name)) visible[target.type] = [...list, target.name];
+  }
+
+  const nextSheet: SheetMeta = { ...sheet, visible, positions: stagedPositions };
+  const sheets = state.layout.sheets.map((item) => (item.id === sheetId ? nextSheet : item));
+  const nextState = reconcileEditor({
+    doc: nextDoc,
+    layout: { ...state.layout, sheets },
+  });
+  return { state: nextState, created: copies.map((copy) => copy.target) };
+}
+
+/* ── 文件路径重定位 ───────────────────────────────────────── */
+
+function rebaseFileValue(value: string, oldBase: string | null, newBase: string | null): string {
+  const normalized = normalizePath(toForwardSlashes(value));
+  if (!normalized) return '';
+  if (isAbsolutePath(normalized)) return normalized;
+  if (!oldBase || !newBase) return normalized;
+  const oldRoot = normalizePath(toForwardSlashes(oldBase));
+  const newRoot = normalizePath(toForwardSlashes(newBase));
+  if (!oldRoot || !newRoot || oldRoot === newRoot) return normalized;
+  return relativePath(joinPath(oldRoot, normalized), newRoot);
+}
+
+function rebaseScalarSpecInPlace(spec: ScalarSpec, oldBase: string | null, newBase: string | null): void {
+  if (spec.type !== 'file') return;
+  spec.default = rebaseFileValue(spec.default, oldBase, newBase);
+}
+
+function rebaseFieldSpec(spec: ScalarSpec, oldBase: string | null, newBase: string | null): void {
+  surfaceRebaseScalar(spec, oldBase, newBase);
+}
+
+function surfaceRebaseScalar(spec: ScalarSpec, oldBase: string | null, newBase: string | null): void {
+  if (spec.type === 'file') {
+    if (spec.rootMode === 'project') {
+      spec.default = rebaseFileValue(spec.default, oldBase, newBase);
+    } else {
+      spec.default = normalizePath(toForwardSlashes(spec.default));
+    }
+    return;
+  }
+  if (spec.type === 'enum') rebaseScalarSpecInPlace(spec, oldBase, newBase);
+}
+
+function rebaseValueForSpec(spec: ScalarSpec, value: unknown, oldBase: string | null, newBase: string | null): unknown {
+  if (spec.type !== 'file' || typeof value !== 'string') return value;
+  if (spec.rootMode === 'project') return rebaseFileValue(value, oldBase, newBase);
+  return normalizePath(toForwardSlashes(value));
+}
+
+export function rebaseProjectFilePaths(doc: LoomDoc, oldBase: string | null, newBase: string | null): LoomDoc {
+  const next = cloneAndRebase(doc, oldBase, newBase);
+  // 路径没有实际变化时返回原对象，避免 App 导出后产生一次无意义的撤销步骤。
+  try {
+    return JSON.stringify(next) === JSON.stringify(doc) ? doc : next;
+  } catch {
+    return next;
+  }
+}
+
+function cloneAndRebase(doc: LoomDoc, oldBase: string | null, newBase: string | null): LoomDoc {
+  const next = clonePlain(doc);
+  for (const type of next.types) {
+    // 1. 字段配置里的默认值（含嵌套数组/字典 spec）。
+    for (const field of type.fields) {
+      if (field.type === 'array') {
+        rebaseFieldSpec(field.element, oldBase, newBase);
+        field.default = field.default.map((value) => rebaseValueForSpec(field.element, value, oldBase, newBase) as ScalarValue);
+      } else if (field.type === 'dict') {
+        rebaseFieldSpec(field.value, oldBase, newBase);
+        for (const [key, spec] of Object.entries(field.valueByKey)) {
+          rebaseFieldSpec(spec, oldBase, newBase);
+          field.valueByKey[key] = spec;
+        }
+        const rebuilt: Record<string, ScalarValue> = {};
+        for (const [key, value] of Object.entries(field.default)) {
+          const spec = dictValueSpec(field, key);
+          rebuilt[key] = rebaseValueForSpec(spec, value, oldBase, newBase) as ScalarValue;
+        }
+        field.default = rebuilt;
+      } else {
+        rebaseFieldSpec(field, oldBase, newBase);
+      }
+    }
+    // 2. 元素值。
+    for (const element of Object.values(type.elements)) {
+      for (const field of type.fields) {
+        const raw = element.values[field.name];
+        if (field.type === 'array') {
+          if (Array.isArray(raw) && field.element.type === 'file') {
+            element.values[field.name] = raw.map(
+              (item) => rebaseValueForSpec(field.element, item, oldBase, newBase) as ScalarValue,
+            );
+          }
+          continue;
+        }
+        if (field.type === 'dict') {
+          if (!isPlainObject(raw)) continue;
+          const rebuilt: Record<string, ScalarValue> = {};
+          for (const [key, value] of Object.entries(raw)) {
+            const spec = dictValueSpec(field, key);
+            rebuilt[key] = rebaseValueForSpec(spec, value, oldBase, newBase) as ScalarValue;
+          }
+          element.values[field.name] = rebuilt;
+          continue;
+        }
+        if (field.type === 'file' && field.rootMode === 'project' && typeof raw === 'string') {
+          element.values[field.name] = rebaseFileValue(raw, oldBase, newBase);
+        } else if (field.type === 'file' && typeof raw === 'string') {
+          element.values[field.name] = normalizePath(toForwardSlashes(raw));
+        }
+      }
+    }
+  }
+  return next;
+}
+
+/* ── 文档修复（reconcileDoc） ─────────────────────────────── */
+
+function repairScalarSpec(
+  raw: unknown,
+  fallbackType: ScalarType,
+  knownTypeNames: Set<string>,
+  ownerTypeName: string,
+  firstTypeName: string,
+): ScalarSpec {
+  const input = isPlainObject(raw) ? raw : {};
+  const rawType = typeof input.type === 'string' && (SCALAR_TYPES as string[]).includes(input.type)
+    ? (input.type as ScalarType)
+    : fallbackType;
+
+  if (rawType === 'integer') {
+    let min = finiteNumber(input.min);
+    let max = finiteNumber(input.max);
+    if (min !== undefined && max !== undefined && min > max) {
+      const swap = min;
+      min = max;
+      max = swap;
+    }
+    const stepRaw = finiteNumber(input.step);
+    const step = stepRaw !== undefined && stepRaw > 0 && Number.isInteger(stepRaw) ? stepRaw : 1;
+    let value = finiteNumber(input.default);
+    value = value === undefined ? 0 : Math.round(value);
+    if (min !== undefined) value = Math.max(min, value);
+    if (max !== undefined) value = Math.min(max, value);
+    const spec: IntegerSpec = { type: 'integer', step, default: value };
+    if (min !== undefined) spec.min = min;
+    if (max !== undefined) spec.max = max;
+    return spec;
+  }
+
+  if (rawType === 'decimal') {
+    let min = finiteNumber(input.min);
+    let max = finiteNumber(input.max);
+    if (min !== undefined && max !== undefined && min > max) {
+      const swap = min;
+      min = max;
+      max = swap;
+    }
+    let sliderLeft = finiteNumber(input.sliderLeft);
+    let sliderRight = finiteNumber(input.sliderRight);
+    if (sliderLeft === undefined) sliderLeft = 0;
+    if (sliderRight === undefined) sliderRight = 1;
+    if (!(sliderLeft < sliderRight)) {
+      sliderLeft = 0;
+      sliderRight = 1;
+    }
+    let value = finiteNumber(input.default);
+    value = value === undefined ? 0 : value;
+    if (min !== undefined) value = Math.max(min, value);
+    if (max !== undefined) value = Math.min(max, value);
+    const ticks = Array.isArray(input.ticks)
+      ? input.ticks.filter(
+          (item): item is number =>
+            typeof item === 'number' && Number.isFinite(item) && item > sliderLeft && item < sliderRight,
+        )
+      : [];
+    const spec: DecimalSpec = {
+      type: 'decimal',
+      default: value,
+      sliderLeft,
+      sliderRight,
+      ticks,
+      snapToTicks: input.snapToTicks === true,
+    };
+    if (min !== undefined) spec.min = min;
+    if (max !== undefined) spec.max = max;
+    return spec;
+  }
+
+  if (rawType === 'string') {
+    const multiline = input.multiline === true;
+    const maxRaw = finiteNumber(input.maxLength);
+    const maxLength = maxRaw !== undefined && Number.isInteger(maxRaw) && maxRaw >= 0 ? maxRaw : undefined;
+    let value = typeof input.default === 'string' ? input.default : '';
+    if (maxLength !== undefined && value.length > maxLength) value = value.slice(0, maxLength);
+    const spec: StringSpec = { type: 'string', multiline, default: value };
+    if (maxLength !== undefined) spec.maxLength = maxLength;
+    return spec;
+  }
+
+  if (rawType === 'boolean') {
+    return { type: 'boolean', default: input.default === true };
+  }
+
+  if (rawType === 'enum') {
+    let enumType = typeof input.enumType === 'string' ? input.enumType : '';
+    if (!knownTypeNames.has(enumType)) enumType = knownTypeNames.has(ownerTypeName) ? ownerTypeName : firstTypeName;
+    const spec: EnumSpec = {
+      type: 'enum',
+      enumType,
+      autoExtend: typeof input.autoExtend === 'boolean' ? input.autoExtend : true,
+      allowCycle: typeof input.allowCycle === 'boolean' ? input.allowCycle : true,
+      direction: input.direction === 'in' ? 'in' : 'out',
+      default: typeof input.default === 'string' ? input.default : '',
+    };
+    return spec;
+  }
+
+  // file
+  let rootMode: 'project' | 'custom' = input.rootMode === 'custom' ? 'custom' : 'project';
+  let rootPath = typeof input.rootPath === 'string' ? normalizePath(toForwardSlashes(input.rootPath)) : '';
+  if (rootMode === 'custom' && (!rootPath || !isAbsolutePath(rootPath))) {
+    rootMode = 'project';
+    rootPath = '';
+  }
+  const allowedExtensions = Array.isArray(input.allowedExtensions)
+    ? input.allowedExtensions
+        .filter((item): item is string => typeof item === 'string' && item.trim() !== '' && !/[\\/]/.test(item))
+        .map((item) => {
+          const trimmed = item.trim();
+          return trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+        })
+    : [];
+  const spec: FileSpec = {
+    type: 'file',
+    rootMode,
+    rootPath,
+    allowedExtensions,
+    default: typeof input.default === 'string' ? normalizePath(toForwardSlashes(input.default)) : '',
+  };
+  return spec;
+}
+
+function repairFieldDef(
+  raw: unknown,
+  name: string,
+  knownTypeNames: Set<string>,
+  ownerTypeName: string,
+  firstTypeName: string,
+): FieldDef | null {
+  if (!isPlainObject(raw)) return null;
+  const rawType = raw.type;
+  if (typeof rawType !== 'string' || !(FIELD_TYPES as string[]).includes(rawType)) return null;
+  const type = rawType as FieldType;
+
+  if (type === 'array') {
+    const element = repairScalarSpec(raw.element, 'integer', knownTypeNames, ownerTypeName, firstTypeName);
+    const defaultList = Array.isArray(raw.default)
+      ? raw.default.filter((item): item is ScalarValue => typeof item === 'number' || typeof item === 'string' || typeof item === 'boolean')
+      : [];
+    return { name, type: 'array', element, default: defaultList } as FieldDef;
+  }
+  if (type === 'dict') {
+    const rawKey = isPlainObject(raw.key) ? raw.key : {};
+    let key: DictKeySpec;
+    if (rawKey.kind === 'enum') {
+      let enumType = typeof rawKey.enumType === 'string' ? rawKey.enumType : '';
+      if (!knownTypeNames.has(enumType)) {
+        enumType = knownTypeNames.has(ownerTypeName) ? ownerTypeName : firstTypeName;
+      }
+      key = {
+        kind: 'enum',
+        enumType,
+        autoExtend: typeof rawKey.autoExtend === 'boolean' ? rawKey.autoExtend : true,
+        allowCycle: typeof rawKey.allowCycle === 'boolean' ? rawKey.allowCycle : true,
+        direction: rawKey.direction === 'in' ? 'in' : 'out',
+      };
+    } else {
+      key = { kind: 'string' };
+    }
+    const value = repairScalarSpec(raw.value, 'integer', knownTypeNames, ownerTypeName, firstTypeName);
+    const valueByKey: Record<string, ScalarSpec> = {};
+    if (key.kind === 'enum' && isPlainObject(raw.valueByKey)) {
+      for (const [entryKey, rawSpec] of Object.entries(raw.valueByKey)) {
+        if (!entryKey || !isPlainObject(rawSpec)) continue;
+        const specType =
+          typeof rawSpec.type === 'string' && (SCALAR_TYPES as string[]).includes(rawSpec.type)
+            ? (rawSpec.type as ScalarType)
+            : 'integer';
+        valueByKey[entryKey] = repairScalarSpec(rawSpec, specType, knownTypeNames, ownerTypeName, firstTypeName);
+      }
+    }
+    const defaultRaw = isPlainObject(raw.default) ? raw.default : {};
+    const defaults: Record<string, ScalarValue> = {};
+    for (const [entryKey, entryValue] of Object.entries(defaultRaw)) {
+      if (typeof entryValue === 'number' || typeof entryValue === 'string' || typeof entryValue === 'boolean') {
+        defaults[entryKey] = entryValue;
+      }
+    }
+    return { name, type: 'dict', key, value, valueByKey, default: defaults } as FieldDef;
+  }
+
+  return { ...repairScalarSpec(raw, type as ScalarType, knownTypeNames, ownerTypeName, firstTypeName), name } as FieldDef;
+}
+
+function cleanScalarSpecDefault(spec: ScalarSpec, doc: LoomDoc): void {
+  if (spec.type === 'enum') {
+    spec.default = String(normalizeScalarValue(spec, spec.default, doc));
+  } else if (spec.type === 'file') {
+    spec.default = normalizePath(toForwardSlashes(spec.default));
+  }
+}
+
+export function reconcileDoc(doc: LoomDoc): LoomDoc {
+  const input = (isPlainObject(doc) ? doc : {}) as Record<string, unknown>;
+  const rawTypeList = Array.isArray(input.types) ? input.types : [];
+
+  const entries: { name: string; raw: unknown; missingBuiltin?: boolean }[] = [];
+  const seenTypeNames = new Set<string>();
+  for (const rawType of rawTypeList) {
+    if (!isPlainObject(rawType)) continue;
+    const name = typeof rawType.name === 'string' ? rawType.name.trim() : '';
+    if (!name || seenTypeNames.has(name)) continue;
+    seenTypeNames.add(name);
+    entries.push({ name, raw: rawType });
+  }
+  for (const builtinName of BUILTIN_TYPE_NAMES) {
+    if (seenTypeNames.has(builtinName)) continue;
+    seenTypeNames.add(builtinName);
+    entries.push({ name: builtinName, raw: null, missingBuiltin: true });
+  }
+  const knownTypeNames = new Set(entries.map((entry) => entry.name));
+  const firstTypeName = entries[0]?.name ?? BUILTIN_TYPE_NAMES[0];
+
+  // 第一步：修字段与元素名（元素值先保留原始对象）。
+  interface PreparedElement {
+    name: string;
+    rawValues: Record<string, unknown>;
+  }
+  interface PreparedType {
+    name: string;
+    builtin: boolean;
+    card: boolean;
+    cardFields: string[];
+    fields: FieldDef[];
+    elements: PreparedElement[];
+    elementOrder: string[];
+  }
+
+  const preparedTypes: PreparedType[] = entries.map((entry) => {
+    const canonical = isBuiltinTypeName(entry.name);
+    const canonicalType = canonical ? createBuiltinType(entry.name) : null;
+    const raw = isPlainObject(entry.raw) ? entry.raw : {};
+    const rawFields = Array.isArray(raw.fields) ? raw.fields : [];
+    const canonicalByName = new Map((canonicalType?.fields ?? []).map((field) => [field.name, field]));
+
+    const fields: FieldDef[] = [];
+    const usedFieldNames = new Set<string>();
+    for (const rawField of rawFields) {
+      if (!isPlainObject(rawField)) continue;
+      const fieldName = typeof rawField.name === 'string' ? rawField.name.trim() : '';
+      if (!fieldName || usedFieldNames.has(fieldName)) continue;
+      const repaired = repairFieldDef(rawField, fieldName, knownTypeNames, entry.name, firstTypeName);
+      if (!repaired) continue;
+      usedFieldNames.add(fieldName);
+      const canonicalField = canonicalByName.get(fieldName);
+      if (canonicalField) {
+        if (repaired.type !== canonicalField.type) {
+          fields.push({ ...copyFieldDef(canonicalField), required: true });
+        } else if (
+          canonicalField.type === 'enum' &&
+          repaired.type === 'enum' &&
+          repaired.enumType !== canonicalField.enumType
+        ) {
+          // 内置必需枚举字段的目标类型锁定：修复为规范目标。
+          fields.push({ ...copyFieldDef(canonicalField), required: true });
+        } else {
+          repaired.required = true;
+          fields.push(repaired);
+        }
+      } else {
+        delete (repaired as { required?: boolean }).required;
+        fields.push(repaired);
+      }
+    }
+    if (canonicalType) {
+      for (const canonicalField of canonicalType.fields) {
+        if (usedFieldNames.has(canonicalField.name)) continue;
+        usedFieldNames.add(canonicalField.name);
+        fields.push({ ...copyFieldDef(canonicalField), required: true });
+      }
+    }
+
+    const fieldNames = fields.map((field) => field.name);
+    let cardFields: string[];
+    if (Array.isArray(raw.cardFields)) {
+      const seen = new Set<string>();
+      cardFields = [];
+      for (const item of raw.cardFields) {
+        if (typeof item !== 'string' || !fieldNames.includes(item) || seen.has(item)) continue;
+        seen.add(item);
+        cardFields.push(item);
+      }
+    } else if (canonicalType) {
+      cardFields = canonicalType.cardFields.filter((name) => fieldNames.includes(name));
+    } else {
+      cardFields = [];
+    }
+
+    const card =
+      typeof raw.card === 'boolean' ? raw.card : canonicalType ? canonicalType.card : false;
+
+    const elements: PreparedElement[] = [];
+    const elementOrder: string[] = [];
+    const seenElementNames = new Set<string>();
+    const rawElements = isPlainObject(raw.elements) ? raw.elements : {};
+    const rawElementByName = new Map<string, unknown>();
+    const rawElementInsertion: string[] = [];
+    for (const [rawName, rawElement] of Object.entries(rawElements)) {
+      const name = rawName.trim();
+      if (!name || rawElementByName.has(name)) continue;
+      rawElementByName.set(name, rawElement);
+      rawElementInsertion.push(name);
+    }
+    // 显式 elementOrder（解析时来自 editor.order）优先；纯数字名称在对象键上会被提前排序，
+    // 不能靠 Object.entries 的顺序恢复。旧文件 / 脏数据缺少顺序时按对象键顺序补齐。
+    const rawOrderValue = (raw as { elementOrder?: unknown }).elementOrder;
+    if (Array.isArray(rawOrderValue)) {
+      for (const item of rawOrderValue) {
+        if (typeof item !== 'string') continue;
+        const name = item.trim();
+        if (!name || seenElementNames.has(name) || !rawElementByName.has(name)) continue;
+        seenElementNames.add(name);
+        elementOrder.push(name);
+      }
+    }
+    for (const name of rawElementInsertion) {
+      if (seenElementNames.has(name)) continue;
+      seenElementNames.add(name);
+      elementOrder.push(name);
+    }
+    for (const name of elementOrder) {
+      const rawElement = rawElementByName.get(name);
+      const rawValues = isPlainObject(rawElement) && isPlainObject(rawElement.values) ? rawElement.values : {};
+      elements.push({ name, rawValues });
+    }
+
+    return {
+      name: entry.name,
+      builtin: canonical,
+      card,
+      cardFields,
+      fields,
+      elements,
+      elementOrder,
+    };
+  });
+
+  const preliminaryTypes: EnumType[] = preparedTypes.map((type) => {
+    const elements: Record<string, LoomElement> = {};
+    for (const element of type.elements) {
+      elements[element.name] = { values: element.rawValues as unknown as LoomElement['values'] };
+    }
+    return {
+      name: type.name,
+      builtin: type.builtin,
+      card: type.card,
+      cardFields: type.cardFields,
+      fields: type.fields,
+      elements,
+      elementOrder: type.elementOrder.slice(),
+    };
+  });
+  const preliminaryDoc: LoomDoc = {
+    name: typeof input.name === 'string' && input.name.trim() ? input.name : '未命名工程',
+    types: preliminaryTypes,
+  };
+
+  // 第二步：清洗字段默认值 / valueByKey（此时已知全部元素名）。
+  for (const type of preparedTypes) {
+    for (const field of type.fields) {
+      if (field.type === 'array') {
+        cleanScalarSpecDefault(field.element, preliminaryDoc);
+        field.default = normalizeFieldValue(field, field.default, preliminaryDoc) as ScalarValue[];
+      } else if (field.type === 'dict') {
+        cleanScalarSpecDefault(field.value, preliminaryDoc);
+        if (field.key.kind === 'enum') {
+          const targetType = getType(preliminaryDoc, field.key.enumType);
+          const cleaned: Record<string, ScalarSpec> = {};
+          for (const [key, spec] of Object.entries(field.valueByKey)) {
+            if (!targetType || !targetType.elements[key]) continue;
+            cleanScalarSpecDefault(spec, preliminaryDoc);
+            cleaned[key] = spec;
+          }
+          field.valueByKey = cleaned;
+        } else {
+          field.valueByKey = {};
+        }
+        field.default = normalizeFieldValue(field, field.default, preliminaryDoc) as Record<string, ScalarValue>;
+      } else {
+        cleanScalarSpecDefault(field, preliminaryDoc);
+      }
+    }
+  }
+
+  // 第三步：规范化元素值。
+  const finalTypes: EnumType[] = preparedTypes.map((type) => {
+    const elements: Record<string, LoomElement> = {};
+    for (const element of type.elements) {
+      const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+      for (const field of type.fields) {
+        values[field.name] = normalizeFieldValue(field, element.rawValues[field.name], preliminaryDoc);
+      }
+      elements[element.name] = { values };
+    }
+    return {
+      name: type.name,
+      builtin: type.builtin,
+      card: type.card,
+      cardFields: type.cardFields.filter((name) => type.fields.some((field) => field.name === name)),
+      fields: type.fields,
+      elements,
+      elementOrder: type.elementOrder.slice(),
+    };
+  });
+
+  return {
+    name: typeof input.name === 'string' && input.name.trim() ? input.name : '未命名工程',
+    types: finalTypes,
+  };
+}
+
+/* ── 编辑器状态修复（reconcileEditor） ───────────────────── */
+
+function normalizeVisibleMap(raw: unknown, doc: LoomDoc): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  if (!isPlainObject(raw)) return result;
+  for (const [typeName, rawList] of Object.entries(raw)) {
+    const type = getType(doc, typeName);
+    if (!type || !Array.isArray(rawList)) continue;
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of rawList) {
+      if (typeof item !== 'string' || !type.elements[item] || seen.has(item)) continue;
+      seen.add(item);
+      list.push(item);
+    }
+    result[typeName] = list;
+  }
+  return result;
+}
+
+function normalizePositionsMap(raw: unknown, doc: LoomDoc): Record<string, Record<string, Point>> {
+  const result: Record<string, Record<string, Point>> = {};
+  if (!isPlainObject(raw)) return result;
+  for (const [typeName, rawPositions] of Object.entries(raw)) {
+    const type = getType(doc, typeName);
+    if (!type || !isPlainObject(rawPositions)) continue;
+    const positions: Record<string, Point> = {};
+    for (const [name, rawPoint] of Object.entries(rawPositions)) {
+      if (!type.elements[name]) continue;
+      const point = finitePoint(rawPoint);
+      if (!point) continue;
+      positions[name] = point;
+    }
+    result[typeName] = positions;
+  }
+  return result;
+}
+
+export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
+  let doc = state.doc;
+  let changed = false;
+  // 归一化每个类型的元素顺序：过滤不存在 / 重复项并补齐漏列元素。
+  // 旧数据或绕过 reconcileDoc 直接改过 elements 的状态也会在这里得到稳定 elementOrder。
+  let orderChanged = false;
+  const orderedTypes = doc.types.map((type) => {
+    const order = orderedElementNames(type);
+    if (Array.isArray(type.elementOrder) && arrayEqual(order, type.elementOrder)) return type;
+    orderChanged = true;
+    return { ...type, elementOrder: order };
+  });
+  if (orderChanged) {
+    doc = { ...doc, types: orderedTypes };
+    changed = true;
+  }
+  const typeMap = new Map(doc.types.map((type) => [type.name, type]));
+
+  const usedSheetIds = new Set<string>();
+  let sheets = (Array.isArray(state.layout.sheets) ? state.layout.sheets : []).map((rawSheet) => {
+    if (!isPlainObject(rawSheet)) {
+      changed = true;
+      const fallback = makeSheet('画布页 1');
+      while (usedSheetIds.has(fallback.id)) fallback.id = uid('s');
+      usedSheetIds.add(fallback.id);
+      return fallback;
+    }
+    const raw = rawSheet as unknown as Record<string, unknown>;
+    let id = typeof raw.id === 'string' && raw.id ? raw.id : uid('s');
+    if (usedSheetIds.has(id)) id = uid('s');
+    while (usedSheetIds.has(id)) id = uid('s');
+    usedSheetIds.add(id);
+    const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.slice(0, 60) : '画布页';
+    const visible = normalizeVisibleMap(raw.visible, doc);
+    let positions = normalizePositionsMap(raw.positions, doc);
+    // visible 与 positions 保持一致：可见但缺位置的元素补默认位置。
+    for (const [typeName, names] of Object.entries(visible)) {
+      for (const elementName of names) {
+        if (positions[typeName]?.[elementName]) continue;
+        positions = {
+          ...positions,
+          [typeName]: { ...(positions[typeName] ?? {}), [elementName]: { x: 64, y: 64 } },
+        };
+      }
+    }
+    const rawTables = Array.isArray(raw.tables) ? raw.tables : [];
+    const tables: TableState[] = [];
+    const seenTableIds = new Set<string>();
+    for (const rawTable of rawTables) {
+      if (!isPlainObject(rawTable)) continue;
+      const enumType = typeof rawTable.enumType === 'string' ? rawTable.enumType : '';
+      const type = typeMap.get(enumType);
+      if (!type) continue;
+      let idValue = typeof rawTable.id === 'string' && rawTable.id ? rawTable.id : uid('t');
+      if (seenTableIds.has(idValue)) idValue = uid('t');
+      seenTableIds.add(idValue);
+      const candidate: TableState = {
+        id: idValue,
+        enumType,
+        columnOrder: Array.isArray(rawTable.columnOrder) ? (rawTable.columnOrder as string[]) : [],
+        hiddenColumns: Array.isArray(rawTable.hiddenColumns) ? (rawTable.hiddenColumns as string[]) : [],
+        rowOrder: Array.isArray(rawTable.rowOrder) ? (rawTable.rowOrder as string[]) : [],
+        hiddenRows: Array.isArray(rawTable.hiddenRows) ? (rawTable.hiddenRows as string[]) : [],
+        x: finiteNumber(rawTable.x) ?? 0,
+        y: finiteNumber(rawTable.y) ?? 0,
+      };
+      const reconciled = reconcileTable(candidate, type);
+      if (reconciled) tables.push(reconciled);
+    }
+    const sheet: SheetMeta = { id, name, visible, positions, tables };
+    if (
+      id !== raw.id ||
+      name !== raw.name ||
+      visible !== raw.visible ||
+      positions !== raw.positions ||
+      tables.length !== rawTables.length ||
+      tables.some((table, index) => table !== rawTables[index])
+    ) {
+      changed = true;
+    }
+    return sheet;
+  });
+
+  if (sheets.length === 0) {
+    sheets = [makeSheet('画布页 1')];
+    changed = true;
+  }
+
+  const firstTypeName = doc.types[0]?.name ?? null;
+  const rawUi = isPlainObject(state.layout.ui) ? state.layout.ui : null;
+  const sidebarOpen = rawUi && typeof rawUi.sidebarOpen === 'boolean' ? rawUi.sidebarOpen : false;
+  let activeType: string | null;
+  if (!rawUi) {
+    activeType = null;
+  } else if (typeof rawUi.activeType === 'string') {
+    activeType = typeMap.has(rawUi.activeType) ? rawUi.activeType : sidebarOpen ? firstTypeName : null;
+  } else if (rawUi.activeType === null) {
+    // 文件里明确写了 null（左栏收起）——保持。
+    activeType = null;
+  } else {
+    activeType = sidebarOpen ? firstTypeName : null;
+  }
+  const ui: UIState =
+    rawUi && rawUi.sidebarOpen === sidebarOpen && rawUi.activeType === activeType
+      ? rawUi
+      : { sidebarOpen, activeType };
+  if (ui !== rawUi) changed = true;
+
+  if (!changed) return state;
+  return { doc, layout: { ...state.layout, sheets, ui } };
+}

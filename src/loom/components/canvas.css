@@ -1,0 +1,701 @@
+/* ─────────────────────────────────────────────────────────────
+   配方织机 v2 · 无限画布 / 元素卡片 / 引用箭头 / 创建菜单
+
+   只放 ui-canvas 自己的样式；旧 styles.css / workspace.css 不动。
+   类名前缀：loom-canvas- / loom-el- / loom-menu / loom-arrow / loom-ref / loom-connect。
+   几何约定：screen = world * zoom + viewport，世界层用
+   translate(vx, vy) scale(zoom) + transform-origin: 0 0。
+   ───────────────────────────────────────────────────────────── */
+
+/* ── 画布根 ───────────────────────────────────────────────── */
+.loom-canvas-root,
+.loom-canvas-root *,
+.loom-menu,
+.loom-menu *,
+.loom-canvas-tip {
+  box-sizing: border-box;
+}
+
+.canvas-root.loom-canvas-root {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background: #0a0c11;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.loom-canvas-root.is-panning {
+  cursor: grabbing;
+}
+
+.loom-canvas-root.is-space {
+  cursor: grab;
+}
+
+.loom-canvas-root.is-card-dragging {
+  cursor: grabbing;
+}
+
+.loom-canvas-root.is-connecting {
+  cursor: crosshair;
+}
+
+.loom-canvas-root .canvas-ambient {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(800px 600px at 82% 8%, rgba(200, 243, 107, 0.055), transparent 65%),
+    radial-gradient(900px 700px at 8% 100%, rgba(86, 142, 255, 0.065), transparent 65%),
+    linear-gradient(180deg, #0c0f15 0%, #090b10 100%);
+}
+
+.loom-canvas-root .canvas-dots {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle at 1px 1px, var(--canvas-dot, rgba(255, 255, 255, 0.155)) 1px, transparent 1.35px);
+  pointer-events: none;
+}
+
+.loom-canvas-root .world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+  z-index: 2;
+  will-change: transform;
+}
+
+.loom-canvas-root .marquee-box {
+  position: absolute;
+  z-index: 9;
+  border: 1px solid var(--accent-line, rgba(200, 243, 107, 0.75));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-line, #c8f36b) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-line, #c8f36b) 18%, transparent);
+  pointer-events: none;
+}
+
+/* ── 元素卡片 ─────────────────────────────────────────────── */
+.loom-el-card {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* 不用 border：高度必须严格等于 38 + 22n，描边用 inset box-shadow。 */
+  border: 0;
+  border-radius: 16px;
+  background:
+    radial-gradient(240px 110px at 28px 0, color-mix(in srgb, var(--type-color, #7dd3fc) 14%, transparent), transparent 70%),
+    linear-gradient(180deg, #1b202b 0%, #131821 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.105),
+    0 18px 40px -12px rgba(0, 0, 0, 0.55),
+    0 2px 6px rgba(0, 0, 0, 0.25);
+  color: var(--text, #eef2f8);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  outline: none;
+}
+
+.loom-el-card:hover {
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 20px 44px -12px rgba(0, 0, 0, 0.6),
+    0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.loom-el-card.is-selected {
+  z-index: 4;
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--type-color, #7dd3fc) 62%, var(--accent, #c8f36b)),
+    0 0 0 1px color-mix(in srgb, var(--accent, #c8f36b) 40%, transparent),
+    0 22px 48px -12px rgba(0, 0, 0, 0.65),
+    0 0 40px -12px color-mix(in srgb, var(--accent, #c8f36b) 55%, transparent);
+}
+
+.loom-el-card.is-dragging {
+  z-index: 5;
+  cursor: grabbing;
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--type-color, #7dd3fc) 68%, #ffffff 6%),
+    0 30px 60px -12px rgba(0, 0, 0, 0.75),
+    0 0 0 1px color-mix(in srgb, var(--accent, #c8f36b) 45%, transparent);
+}
+
+.loom-el-card.is-selected.is-multi {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--type-color, #7dd3fc) 58%, var(--accent, #c8f36b)),
+    0 0 0 2px color-mix(in srgb, var(--accent, #c8f36b) 42%, transparent),
+    0 22px 48px -12px rgba(0, 0, 0, 0.65),
+    0 0 38px -12px color-mix(in srgb, var(--accent, #c8f36b) 48%, transparent);
+}
+
+.loom-el-card.is-connect-source {
+  z-index: 5;
+}
+
+.loom-el-card.is-connect-target {
+  z-index: 6;
+  box-shadow:
+    inset 0 0 0 2px color-mix(in srgb, var(--accent, #c8f36b) 82%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--accent, #c8f36b) 20%, transparent),
+    0 24px 52px -12px rgba(0, 0, 0, 0.7),
+    0 0 46px -10px color-mix(in srgb, var(--accent, #c8f36b) 65%, transparent);
+}
+
+.loom-el-accent {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 3px;
+  border-radius: 16px 16px 0 0;
+  background: var(--type-color, #7dd3fc);
+  opacity: 0.95;
+  pointer-events: none;
+}
+
+/* 头部固定 38px。 */
+.loom-el-head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  height: 38px;
+  padding: 4px 12px 0;
+  overflow: hidden;
+}
+
+.loom-el-eyebrow {
+  display: block;
+  flex: none;
+  height: 11px;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--type-color, #7dd3fc) 74%, #ffffff 26%);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 11px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.loom-el-name {
+  display: block;
+  flex: none;
+  height: 16px;
+  overflow: hidden;
+  color: #f3f6fb;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.loom-el-fields {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+
+/* 每行严格 22px，与 geometry.CARD_ROW_H 一致。 */
+.loom-el-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  padding: 0 12px;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 22px;
+}
+
+.loom-el-field-name {
+  flex: 0 0 auto;
+  max-width: 44%;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.loom-el-field-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: rgba(233, 238, 246, 0.9);
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ── 引用箭头 ─────────────────────────────────────────────── */
+.loom-arrows-svg {
+  position: absolute;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.loom-arrow-line {
+  opacity: 0.62;
+}
+
+.loom-arrow-head {
+  opacity: 0.82;
+}
+
+.loom-arrow-labels {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.loom-arrow-label {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--arrow-color, #c8f36b) 44%, transparent);
+  border-radius: 999px;
+  background: rgba(13, 17, 24, 0.92);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  color: #e8edf5;
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+}
+
+/* ── 表格事件边界 ─────────────────────────────────────────
+   TableCard 自己用 left/top 在 .world 里绝对定位；slot 不设任何定位或
+   transform，避免双重偏移，只用于 data-loom-table 命中与事件隔离。 */
+.loom-table-slot {
+  position: static;
+}
+
+/* ── 右键连线预览 ─────────────────────────────────────────── */
+.loom-connect-svg {
+  position: absolute;
+  z-index: 6;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.loom-connect-line {
+  fill: none;
+  stroke: var(--accent, #c8f36b);
+  stroke-width: 2;
+  opacity: 0.72;
+}
+
+.loom-connect-svg.has-target .loom-connect-line {
+  opacity: 1;
+}
+
+.loom-connect-dot {
+  fill: var(--accent, #c8f36b);
+  opacity: 0.82;
+}
+
+.loom-connect-svg.has-target .loom-connect-dot {
+  opacity: 1;
+}
+
+/* ── 浮层菜单（创建菜单 / 引用写入选择） ──────────────────── */
+.loom-menu {
+  position: fixed;
+  z-index: 118;
+  width: 236px;
+  max-width: calc(100vw - 16px);
+  max-height: 320px;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 14px;
+  background: #141922;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(0, 0, 0, 0.28);
+  color: var(--text, #eef2f8);
+  animation: loomMenuIn 0.14s ease-out;
+}
+
+.loom-ref-menu {
+  width: 268px;
+  padding: 6px;
+}
+
+.loom-menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.loom-menu-caption {
+  padding: 5px 8px 4px;
+  color: var(--text-3, #748094);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.loom-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text, #eef2f8);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.loom-menu-item:hover,
+.loom-menu-item:focus-visible {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.loom-menu-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.06);
+}
+
+.loom-menu-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.loom-menu-hint {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3, #748094);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.loom-menu-empty {
+  padding: 6px 8px 8px;
+  color: var(--text-3, #748094);
+  font-size: 11px;
+}
+
+.loom-menu-sep {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--border, rgba(255, 255, 255, 0.075));
+}
+
+/* 引用候选：两行紧凑布局。 */
+.loom-ref-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text, #eef2f8);
+  text-align: left;
+  cursor: pointer;
+}
+
+.loom-ref-item:hover,
+.loom-ref-item:focus-visible {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.loom-ref-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.loom-ref-field {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.loom-ref-kind {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3, #748094);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.loom-ref-meta {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-2, #aab3c3);
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 没有可对应字段时的短暂提示（组件内部状态，不占 App 回调）。 */
+.loom-canvas-tip {
+  position: fixed;
+  z-index: 122;
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: #1a202b;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+  color: var(--text, #eef2f8);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+  transform: translate(-50%, 0);
+  pointer-events: none;
+  animation: loomMenuIn 0.14s ease-out;
+}
+
+@keyframes loomMenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 菜单被夹在视口内；窄窗口下只缩宽度。 */
+@media (max-width: 560px) {
+  .loom-menu {
+    width: min(236px, calc(100vw - 16px));
+  }
+
+  .loom-ref-menu {
+    width: min(268px, calc(100vw - 16px));
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   浅色主题
+   ───────────────────────────────────────────────────────────── */
+html[data-theme='light'] .loom-canvas-root {
+  background: #f4f2ed;
+}
+
+html[data-theme='light'] .loom-canvas-root .canvas-ambient {
+  background:
+    radial-gradient(800px 600px at 82% 8%, rgba(171, 208, 86, 0.2), transparent 65%),
+    radial-gradient(900px 700px at 8% 100%, rgba(94, 148, 255, 0.15), transparent 65%),
+    linear-gradient(180deg, #f8f6f1 0%, #ecebe4 100%);
+}
+
+html[data-theme='light'] .loom-el-card {
+  background:
+    radial-gradient(240px 110px at 28px 0, color-mix(in srgb, var(--type-color, #3e9ccc) 18%, transparent), transparent 70%),
+    linear-gradient(180deg, #fffefb 0%, #f6f3ec 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(24, 35, 52, 0.12),
+    0 18px 40px -16px rgba(40, 48, 64, 0.2),
+    0 2px 6px rgba(40, 48, 64, 0.06);
+  color: var(--text, #1b2634);
+}
+
+html[data-theme='light'] .loom-el-card:hover {
+  box-shadow:
+    inset 0 0 0 1px rgba(24, 35, 52, 0.22),
+    0 20px 44px -16px rgba(40, 48, 64, 0.24),
+    0 2px 6px rgba(40, 48, 64, 0.08);
+}
+
+html[data-theme='light'] .loom-el-card.is-selected {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--type-color, #3e9ccc) 58%, #34481f),
+    0 0 0 1px color-mix(in srgb, var(--accent, #8fbd3c) 46%, #465b31),
+    0 22px 48px -14px rgba(40, 48, 64, 0.3),
+    0 0 36px -14px color-mix(in srgb, var(--accent, #8fbd3c) 62%, transparent);
+}
+
+html[data-theme='light'] .loom-el-card.is-dragging {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--type-color, #3e9ccc) 62%, #34481f),
+    0 30px 60px -14px rgba(40, 48, 64, 0.36),
+    0 0 0 1px color-mix(in srgb, var(--accent, #8fbd3c) 48%, #465b31);
+}
+
+html[data-theme='light'] .loom-el-card.is-connect-target {
+  box-shadow:
+    inset 0 0 0 2px color-mix(in srgb, var(--accent, #8fbd3c) 72%, #34481f),
+    0 0 0 4px color-mix(in srgb, var(--accent, #8fbd3c) 20%, transparent),
+    0 24px 52px -14px rgba(40, 48, 64, 0.32),
+    0 0 44px -12px color-mix(in srgb, var(--accent, #8fbd3c) 55%, transparent);
+}
+
+html[data-theme='light'] .loom-el-eyebrow {
+  color: color-mix(in srgb, var(--type-color, #3e9ccc) 62%, #23351b);
+}
+
+html[data-theme='light'] .loom-el-name {
+  color: #1b2634;
+}
+
+html[data-theme='light'] .loom-el-field-name {
+  color: rgba(24, 35, 52, 0.52);
+}
+
+html[data-theme='light'] .loom-el-field-value {
+  color: #263140;
+}
+
+html[data-theme='light'] .loom-arrow-line {
+  opacity: 0.72;
+}
+
+html[data-theme='light'] .loom-arrow-labels {
+  filter: saturate(1.15) brightness(0.9);
+}
+
+html[data-theme='light'] .loom-arrow-label {
+  border-color: color-mix(in srgb, var(--arrow-color, #8fbd3c) 50%, #68798c);
+  background: rgba(255, 253, 249, 0.96);
+  box-shadow: 0 3px 9px rgba(40, 48, 64, 0.16);
+  color: #263140;
+}
+
+html[data-theme='light'] .loom-menu {
+  border-color: rgba(24, 35, 52, 0.12);
+  background: #fffdf9;
+  box-shadow: 0 24px 60px rgba(40, 48, 64, 0.18), 0 0 0 1px rgba(24, 35, 52, 0.04);
+  color: var(--text, #1b2634);
+}
+
+html[data-theme='light'] .loom-menu-item {
+  color: var(--text, #1b2634);
+}
+
+html[data-theme='light'] .loom-menu-item:hover,
+html[data-theme='light'] .loom-menu-item:focus-visible,
+html[data-theme='light'] .loom-ref-item:hover,
+html[data-theme='light'] .loom-ref-item:focus-visible {
+  background: rgba(24, 35, 52, 0.055);
+}
+
+html[data-theme='light'] .loom-menu-sep {
+  background: rgba(24, 35, 52, 0.1);
+}
+
+html[data-theme='light'] .loom-menu-dot {
+  box-shadow: 0 0 0 2px rgba(24, 35, 52, 0.07);
+}
+
+html[data-theme='light'] .loom-ref-item {
+  color: var(--text, #1b2634);
+}
+
+html[data-theme='light'] .loom-ref-meta {
+  color: var(--text-2, #4e5b6d);
+}
+
+html[data-theme='light'] .loom-canvas-tip {
+  border-color: rgba(24, 35, 52, 0.12);
+  background: #fffdf9;
+  box-shadow: 0 8px 22px rgba(40, 48, 64, 0.16);
+  color: #263140;
+}
+
+html[data-theme='light'] .loom-canvas-root .marquee-box {
+  border-color: color-mix(in srgb, #465b31 55%, transparent);
+  background: color-mix(in srgb, #465b31 8%, transparent);
+}
+
+html[data-theme='light'] .loom-connect-line {
+  stroke: color-mix(in srgb, var(--accent, #8fbd3c) 70%, #34481f);
+}
+
+html[data-theme='light'] .loom-connect-dot {
+  fill: color-mix(in srgb, var(--accent, #8fbd3c) 70%, #34481f);
+}
+
+/* ── 审查修复：卡片字号 / 箭头标签可读性 ─────────────────────── */
+.loom-el-eyebrow {
+  font-size: 10px;
+}
+
+.loom-el-name {
+  height: 17px;
+  font-size: 14px;
+  line-height: 17px;
+}
+
+.loom-el-field-name {
+  font-size: 11.5px;
+}
+
+.loom-el-field-value {
+  font-size: 12px;
+}
+
+.loom-arrow-line {
+  opacity: 0.74;
+}
+
+.loom-arrow-head {
+  opacity: 0.94;
+}
+
+.loom-arrow-label {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+html[data-theme='light'] .loom-arrow-line {
+  opacity: 0.82;
+}

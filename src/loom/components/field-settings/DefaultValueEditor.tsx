@@ -1,0 +1,221 @@
+/**
+ * 标量值控件与「标量默认值列表」编辑器。
+ *
+ * 数组字段的默认值列表、字典字段的默认值行都用这里的 ScalarValueControl；
+ * 控件按元素 / 值的有效 ScalarSpec 渲染成数字、文本、开关、枚举下拉或路径输入。
+ */
+
+import type { ScalarSpec, ScalarValue } from '../../types';
+import { scalarDefaultValue } from '../../schema';
+import { toForwardSlashes } from '../../paths';
+import { Icon } from '../../Icon';
+import { useSettingsContext } from './SettingsContext';
+import { NumberField, Switch } from './inputs';
+
+export interface ScalarValueControlProps {
+  spec: ScalarSpec;
+  value: ScalarValue;
+  onChange(next: ScalarValue): void;
+  testId?: string;
+  ariaLabel: string;
+  disabled?: boolean;
+}
+
+/** 按标量 spec 渲染单个标量值控件。 */
+export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, disabled }: ScalarValueControlProps) {
+  const ctx = useSettingsContext();
+
+  switch (spec.type) {
+    case 'integer':
+    case 'decimal': {
+      const numeric = typeof value === 'number' ? value : Number.NaN;
+      return (
+        <NumberField
+          value={numeric}
+          onChange={(next) => onChange(next ?? Number.NaN)}
+          integer={spec.type === 'integer'}
+          testId={testId}
+          ariaLabel={ariaLabel}
+          disabled={disabled}
+        />
+      );
+    }
+    case 'string': {
+      const text = typeof value === 'string' ? value : String(value ?? '');
+      const maxLength = spec.maxLength !== undefined && Number.isFinite(spec.maxLength) && spec.maxLength >= 0 ? spec.maxLength : undefined;
+      if (spec.multiline) {
+        return (
+          <textarea
+            className="input loom-settings-textarea loom-settings-value-textarea"
+            data-testid={testId}
+            value={text}
+            onChange={(event) => onChange(event.target.value)}
+            aria-label={ariaLabel}
+            maxLength={maxLength}
+            rows={2}
+            spellCheck={false}
+            disabled={disabled}
+          />
+        );
+      }
+      return (
+        <input
+          className="input"
+          data-testid={testId}
+          value={text}
+          onChange={(event) => onChange(event.target.value)}
+          aria-label={ariaLabel}
+          maxLength={maxLength}
+          spellCheck={false}
+          disabled={disabled}
+        />
+      );
+    }
+    case 'boolean':
+      return (
+        <Switch
+          checked={value === true}
+          onChange={(next) => onChange(next)}
+          testId={testId}
+          label={ariaLabel}
+          disabled={disabled}
+        />
+      );
+    case 'enum': {
+      const elements = ctx.resolveElements(spec.enumType);
+      const selected = typeof value === 'string' && (value === '' || elements[value]) ? value : '';
+      return (
+        <select
+          className="input"
+          data-testid={testId}
+          value={selected}
+          onChange={(event) => onChange(event.target.value)}
+          aria-label={ariaLabel}
+          disabled={disabled}
+        >
+          <option value="">（空）</option>
+          {Object.keys(elements).map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      );
+    }
+    case 'file': {
+      const text = typeof value === 'string' ? value : '';
+      return (
+        <input
+          className="input"
+          data-testid={testId}
+          value={text}
+          onChange={(event) => onChange(toForwardSlashes(event.target.value))}
+          aria-label={ariaLabel}
+          placeholder="相对路径"
+          spellCheck={false}
+          disabled={disabled}
+        />
+      );
+    }
+    default:
+      return null;
+  }
+}
+
+export interface ScalarListEditorProps {
+  spec: ScalarSpec;
+  values: ScalarValue[];
+  onChange(next: ScalarValue[]): void;
+  /** data-testid 前缀，例如 array-default。 */
+  testIdBase: string;
+  addLabel?: string;
+  emptyHint?: string;
+}
+
+/** 标量值列表编辑器：每行一个值控件，可上下移动、删除、在底部追加。 */
+export function ScalarListEditor({
+  spec,
+  values,
+  onChange,
+  testIdBase,
+  addLabel = '添加一项',
+  emptyHint = '还没有默认值。',
+}: ScalarListEditorProps) {
+  const ctx = useSettingsContext();
+  const move = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= values.length) return;
+    const next = [...values];
+    const [item] = next.splice(index, 1);
+    next.splice(target, 0, item);
+    onChange(next);
+  };
+  const remove = (index: number) => {
+    onChange(values.filter((_, itemIndex) => itemIndex !== index));
+  };
+
+  return (
+    <div className="loom-settings-value-editor">
+      <div className="loom-settings-value-list">
+        {values.length === 0 ? <div className="loom-settings-empty">{emptyHint}</div> : null}
+        {values.map((value, index) => (
+          <div className="loom-settings-value-row" key={index} data-testid={`${testIdBase}-row`}>
+            <div className="loom-settings-value-control">
+              <ScalarValueControl
+                spec={spec}
+                value={value}
+                onChange={(nextValue) => onChange(values.map((item, itemIndex) => (itemIndex === index ? nextValue : item)))}
+                testId={`${testIdBase}-value`}
+                ariaLabel={`第 ${index + 1} 项默认值`}
+              />
+            </div>
+            <button
+              type="button"
+              className="loom-settings-icon-btn"
+              data-testid={`${testIdBase}-move-up`}
+              data-index={index}
+              disabled={index === 0}
+              onClick={() => move(index, -1)}
+              title="上移"
+              aria-label={`上移第 ${index + 1} 项`}
+            >
+              <Icon name="arrowUp" size={14} />
+            </button>
+            <button
+              type="button"
+              className="loom-settings-icon-btn"
+              data-testid={`${testIdBase}-move-down`}
+              data-index={index}
+              disabled={index === values.length - 1}
+              onClick={() => move(index, 1)}
+              title="下移"
+              aria-label={`下移第 ${index + 1} 项`}
+            >
+              <Icon name="arrowDown" size={14} />
+            </button>
+            <button
+              type="button"
+              className="loom-settings-icon-btn"
+              data-testid={`${testIdBase}-remove`}
+              data-index={index}
+              onClick={() => remove(index)}
+              title="删除这一项"
+              aria-label={`删除第 ${index + 1} 项`}
+            >
+              <Icon name="trash" size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        className="btn btn-subtle loom-settings-mini-btn"
+        data-testid={`${testIdBase}-add`}
+        onClick={() => onChange([...values, scalarDefaultValue(spec, ctx.doc)])}
+      >
+        <Icon name="plus" size={13} />
+        {addLabel}
+      </button>
+    </div>
+  );
+}

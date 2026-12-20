@@ -1,0 +1,15 @@
+{
+  "app": "recipe-loom",
+  "version": 1,
+  "name": "旧版示例",
+  "recipes": [
+    { "id": "r1", "name": "旧配方", "category": "旧配方类型", "duration": 4, "inputs": {}, "outputs": {} }
+  ],
+  "items": [
+    { "id": "i1", "name": "旧物品", "category": "旧物品类型" }
+  ],
+  "buildings": [
+    { "id": "b1", "name": "旧建筑", "category": "旧建筑类型" }
+  ],
+  "edges": []
+}

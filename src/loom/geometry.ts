@@ -1,0 +1,1018 @@
+/**
+ * 画布几何：卡片 / 表格尺寸、可见元素、空闲位置、视野换算、引用箭头与自动布局。
+ *
+ * 这个文件只依赖 types.ts（数据模型），是 CSS 尺寸与画布坐标的唯一几何来源。
+ * 所有函数都对坏数据保持防御：不会返回 NaN / Infinity，也不会无限循环。
+ */
+
+import type {
+  ElementRef,
+  EnumType,
+  FieldDef,
+  FieldType,
+  LoomDoc,
+  Point,
+  Rect,
+  ReferenceArrow,
+  ReferenceDirection,
+  ReferenceKind,
+  ScalarValue,
+  SheetMeta,
+  TableState,
+  Viewport,
+} from './types';
+import { elementRefKey } from './types';
+
+/* ── 尺寸常量（与 CSS 严格一致） ───────────────────────────── */
+
+export const CARD_W = 216;
+export const CARD_HEAD_H = 38;
+export const CARD_ROW_H = 22;
+
+export const TABLE_HEAD_H = 34;
+export const TABLE_ROW_H = 32;
+export const TABLE_FIRST_COL_W = 168;
+/** 统一列宽 fallback：字段缺失 / 未知类型时使用，也保留给旧代码引用。 */
+export const TABLE_COL_W = 136;
+export const TABLE_MAX_BODY_H = 448;
+
+/** 列头文字按 12.5px 字号估算：左右 padding + 眼睛按钮 + 间隙约 44px。 */
+const TABLE_COL_HEADER_PAD_W = 44;
+const TABLE_COL_HEADER_CHAR_W = 13;
+/** 字段名再长也不让单列无限变宽。 */
+const TABLE_COL_MAX_W = 220;
+
+/**
+ * 按字段类型给出的基础列宽（px）。整数 / 小数 / 布尔窄，文本 / 文件 / 字典宽，
+ * 让数字列不浪费空间、长文本列不拥挤。宽度只影响表格视图，不影响数据。
+ */
+const TABLE_COL_WIDTH_BY_TYPE: Record<FieldType, number> = {
+  boolean: 84,
+  integer: 96,
+  decimal: 100,
+  string: 144,
+  file: 176,
+  enum: 124,
+  array: 148,
+  dict: 176,
+};
+
+export const ZOOM_MIN = 0.2;
+export const ZOOM_MAX = 2.4;
+
+/* ── 小工具 ───────────────────────────────────────────────── */
+
+function hasOwn(target: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(target, key);
+}
+
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function cleanZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function formatLabelNumber(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  if (Number.isInteger(value)) return String(value);
+  return String(Math.round(value * 100) / 100);
+}
+
+/* ── 卡片与表格尺寸 ───────────────────────────────────────── */
+
+/**
+ * 卡片上真正会画出来的字段（按 cardFields 顺序，去重并忽略不存在的字段）。
+ * 卡片高度 = 头部 38 + 这里的数量 × 22。
+ */
+export function effectiveCardFields(type: EnumType): FieldDef[] {
+  const fieldByName = new Map<string, FieldDef>();
+  for (const field of type.fields) {
+    if (!fieldByName.has(field.name)) fieldByName.set(field.name, field);
+  }
+  const seen = new Set<string>();
+  const fields: FieldDef[] = [];
+  for (const name of type.cardFields) {
+    if (seen.has(name)) continue;
+    const field = fieldByName.get(name);
+    if (!field) continue;
+    seen.add(name);
+    fields.push(field);
+  }
+  return fields;
+}
+
+export function cardSize(type: EnumType): { w: number; h: number } {
+  return {
+    w: CARD_W,
+    h: CARD_HEAD_H + effectiveCardFields(type).length * CARD_ROW_H,
+  };
+}
+
+/** 表格当前可见的数据列（字段名）；第一列元素名列固定宽 168，不在这里计算。 */
+export function visibleTableColumns(table: TableState, type: EnumType | undefined): string[] {
+  const allowed = type ? new Set(type.fields.map((field) => field.name)) : null;
+  const hidden = new Set(table.hiddenColumns);
+  const seen = new Set<string>();
+  const columns: string[] = [];
+  for (const name of table.columnOrder) {
+    if (hidden.has(name) || seen.has(name)) continue;
+    if (allowed && !allowed.has(name)) continue;
+    seen.add(name);
+    columns.push(name);
+  }
+  return columns;
+}
+
+/** 表格当前可见的元素行名。 */
+export function visibleTableRows(table: TableState, type: EnumType | undefined): string[] {
+  const hidden = new Set(table.hiddenRows);
+  const seen = new Set<string>();
+  const rows: string[] = [];
+  for (const name of table.rowOrder) {
+    if (hidden.has(name) || seen.has(name)) continue;
+    if (type && !hasOwn(type.elements, name)) continue;
+    seen.add(name);
+    rows.push(name);
+  }
+  return rows;
+}
+
+/**
+ * 单个数据列的目标宽度（px）：按字段类型取基础宽，并保证字段名表头可读。
+ * 未知 / 缺失字段用 `TABLE_COL_W` fallback；结果总是有限正整数，不会 NaN。
+ */
+export function tableColumnWidthForField(field: FieldDef | undefined): number {
+  if (!field) return TABLE_COL_W;
+  const base = TABLE_COL_WIDTH_BY_TYPE[field.type] ?? TABLE_COL_W;
+  const name = typeof field.name === 'string' ? field.name : '';
+  const nameChars = Array.from(name).length;
+  const headerNeed = Math.min(
+    TABLE_COL_MAX_W,
+    nameChars * TABLE_COL_HEADER_CHAR_W + TABLE_COL_HEADER_PAD_W,
+  );
+  const width = Math.max(base, headerNeed);
+  return Number.isFinite(width) ? Math.round(width) : TABLE_COL_W;
+}
+
+/** 表格当前可见数据列的真实宽度（按可见列顺序）。 */
+export function visibleTableColumnWidths(
+  table: TableState,
+  type: EnumType | undefined,
+): number[] {
+  const fieldByName = new Map<string, FieldDef>();
+  if (type) {
+    for (const field of type.fields) {
+      if (!fieldByName.has(field.name)) fieldByName.set(field.name, field);
+    }
+  }
+  return visibleTableColumns(table, type).map((name) =>
+    tableColumnWidthForField(fieldByName.get(name)),
+  );
+}
+
+/**
+ * 可见数据列的左边界（世界坐标，相对表格左上角）。
+ * 返回长度与可见列数一致；第一列数据列的 left 为 `TABLE_FIRST_COL_W`。
+ */
+export function tableColumnLefts(table: TableState, type: EnumType | undefined): number[] {
+  const widths = visibleTableColumnWidths(table, type);
+  const lefts: number[] = [];
+  let left = TABLE_FIRST_COL_W;
+  for (const width of widths) {
+    lefts.push(left);
+    left += width;
+  }
+  return lefts;
+}
+
+export function tableSize(
+  table: TableState,
+  type: EnumType | undefined,
+): { w: number; h: number } {
+  const widths = visibleTableColumnWidths(table, type);
+  let width = TABLE_FIRST_COL_W;
+  for (const columnWidth of widths) width += columnWidth;
+  const rows = visibleTableRows(table, type).length;
+  return {
+    w: width,
+    h: TABLE_HEAD_H + Math.min(TABLE_MAX_BODY_H, rows * TABLE_ROW_H),
+  };
+}
+
+/* ── 画布元素矩形 ─────────────────────────────────────────── */
+
+export function elementRect(
+  sheet: SheetMeta,
+  type: EnumType,
+  name: string,
+): Rect | null {
+  const byName = sheet.positions[type.name];
+  if (!byName || !hasOwn(byName, name)) return null;
+  const point = byName[name];
+  if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+  const size = cardSize(type);
+  return { x: point.x, y: point.y, w: size.w, h: size.h };
+}
+
+export function tableRect(table: TableState, type: EnumType | undefined): Rect {
+  const size = tableSize(table, type);
+  return {
+    x: finiteOr(table.x, 0),
+    y: finiteOr(table.y, 0),
+    w: size.w,
+    h: size.h,
+  };
+}
+
+/**
+ * 当前页可见、且所在枚举类型允许作为卡片显示的（类型, 元素）列表。
+ * 顺序为 doc.types 顺序，其次为 sheet.visible 中的顺序；去重。
+ */
+export function visibleElementRefs(doc: LoomDoc, sheet: SheetMeta): ElementRef[] {
+  const refs: ElementRef[] = [];
+  const seen = new Set<string>();
+  for (const type of doc.types) {
+    if (!type.card) continue;
+    const names = sheet.visible[type.name];
+    if (!Array.isArray(names)) continue;
+    for (const name of names) {
+      if (!hasOwn(type.elements, name)) continue;
+      const key = elementRefKey({ type: type.name, name });
+      if (seen.has(key)) continue;
+      seen.add(key);
+      refs.push({ type: type.name, name });
+    }
+  }
+  return refs;
+}
+
+/** 当前页所有可见卡片与表格的包围盒；没有内容时返回 null。 */
+export function sheetBounds(doc: LoomDoc, sheet: SheetMeta): Rect | null {
+  const typeByName = new Map<string, EnumType>();
+  for (const type of doc.types) typeByName.set(type.name, type);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const include = (rect: Rect): void => {
+    if (
+      !Number.isFinite(rect.x) ||
+      !Number.isFinite(rect.y) ||
+      !Number.isFinite(rect.w) ||
+      !Number.isFinite(rect.h)
+    ) {
+      return;
+    }
+    minX = Math.min(minX, rect.x);
+    minY = Math.min(minY, rect.y);
+    maxX = Math.max(maxX, rect.x + rect.w);
+    maxY = Math.max(maxY, rect.y + rect.h);
+  };
+
+  for (const ref of visibleElementRefs(doc, sheet)) {
+    const type = typeByName.get(ref.type);
+    if (!type) continue;
+    const rect = elementRect(sheet, type, ref.name);
+    if (rect) include(rect);
+  }
+  for (const table of sheet.tables) {
+    include(tableRect(table, typeByName.get(table.enumType)));
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+    return null;
+  }
+  return { x: minX, y: minY, w: Math.max(0, maxX - minX), h: Math.max(0, maxY - minY) };
+}
+
+/* ── 空闲位置 / 视野 ──────────────────────────────────────── */
+
+/**
+ * 在 occupied 矩形之间找一个能放下 w×h 的确定性位置，和已有矩形至少留 12px 间距。
+ * 先试 desired，再一层层向外找；若一圈都没找到，放在所有已有矩形最右侧。
+ */
+export function findFreePosition(
+  occupied: Rect[],
+  desired: Point,
+  w: number,
+  h: number,
+): Point {
+  const MARGIN = 12;
+  const width = Math.max(1, finiteOr(w, 1));
+  const height = Math.max(1, finiteOr(h, 1));
+  const dx = finiteOr(desired.x, 0);
+  const dy = finiteOr(desired.y, 0);
+
+  const obstacles: Rect[] = [];
+  for (const rect of occupied) {
+    if (
+      !rect ||
+      !Number.isFinite(rect.x) ||
+      !Number.isFinite(rect.y) ||
+      !Number.isFinite(rect.w) ||
+      !Number.isFinite(rect.h)
+    ) {
+      continue;
+    }
+    obstacles.push(rect);
+  }
+
+  const collides = (x: number, y: number): boolean => {
+    for (const rect of obstacles) {
+      if (
+        x < rect.x + rect.w + MARGIN &&
+        x + width + MARGIN > rect.x &&
+        y < rect.y + rect.h + MARGIN &&
+        y + height + MARGIN > rect.y
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (!collides(dx, dy)) return { x: dx, y: dy };
+
+  const stepX = width + MARGIN * 2;
+  const stepY = height + MARGIN * 2;
+  const MAX_RING = 32;
+  for (let ring = 1; ring <= MAX_RING; ring += 1) {
+    for (let oy = -ring; oy <= ring; oy += 1) {
+      for (let ox = -ring; ox <= ring; ox += 1) {
+        if (Math.max(Math.abs(ox), Math.abs(oy)) !== ring) continue;
+        const x = dx + ox * stepX;
+        const y = dy + oy * stepY;
+        if (!collides(x, y)) return { x, y };
+      }
+    }
+  }
+
+  // 兜底：放在所有已有矩形右侧，必然与它们保持至少 MARGIN 的水平距离。
+  let maxRight = -Infinity;
+  for (const rect of obstacles) maxRight = Math.max(maxRight, rect.x + rect.w);
+  if (Number.isFinite(maxRight)) return { x: maxRight + MARGIN, y: dy };
+  return { x: dx + stepX * (MAX_RING + 1), y: dy };
+}
+
+export function clampZoom(zoom: number): number {
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, finiteOr(zoom, 1)));
+}
+
+/**
+ * 把世界坐标包围盒居中放进屏幕可用区域。
+ * viewport 变换：screen = world * zoom + (x, y)。
+ */
+export function fitViewport(
+  bounds: Rect,
+  area: { x: number; y: number; w: number; h: number },
+): Viewport {
+  const bx = finiteOr(bounds.x, 0);
+  const by = finiteOr(bounds.y, 0);
+  const bw = Math.max(1, finiteOr(bounds.w, 1));
+  const bh = Math.max(1, finiteOr(bounds.h, 1));
+  const ax = finiteOr(area.x, 0);
+  const ay = finiteOr(area.y, 0);
+  const aw = Math.max(1, finiteOr(area.w, 1));
+  const ah = Math.max(1, finiteOr(area.h, 1));
+
+  // 适应全部时最多回到 100%，避免只有一张卡片时被放得过大。
+  const zoom = clampZoom(Math.min(1, aw / bw, ah / bh));
+  return {
+    x: ax + (aw - bw * zoom) / 2 - bx * zoom,
+    y: ay + (ah - bh * zoom) / 2 - by * zoom,
+    zoom,
+  };
+}
+
+/** 屏幕中心对应的世界坐标。 */
+export function viewportCenterWorld(
+  vp: Viewport,
+  width: number,
+  height: number,
+): Point {
+  const zoom = finiteOr(vp.zoom, 1);
+  const safeZoom = Math.abs(zoom) < 1e-9 ? 1 : zoom;
+  const cx = Math.max(0, finiteOr(width, 0)) / 2;
+  const cy = Math.max(0, finiteOr(height, 0)) / 2;
+  return {
+    x: (cx - finiteOr(vp.x, 0)) / safeZoom,
+    y: (cy - finiteOr(vp.y, 0)) / safeZoom,
+  };
+}
+
+/* ── 引用箭头几何 ─────────────────────────────────────────── */
+
+export interface ArrowGeometry {
+  /** 世界坐标 SVG path：从 from 边界到 to 边界的三次贝塞尔。 */
+  path: string;
+  start: Point;
+  end: Point;
+  mid: Point;
+  /** 箭头在 end 处的切线角（弧度，atan2(dy, dx)）；画箭头头部时用。 */
+  endAngle: number;
+  /** 标签位置（曲线中点）。 */
+  label: Point;
+}
+
+function roundCoord(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return cleanZero(Math.round(value * 100) / 100);
+}
+
+/**
+ * 计算两卡片之间的三次贝塞尔箭头。
+ *
+ * - 端点落在两张卡片的边界上；曲线不会穿进卡片内部。
+ * - `routingOffset` 沿连接方向的垂直方向错开整条曲线（单位=世界坐标 px）。
+ *   由于相反方向的法线相反，同一对卡片双向都传相同的正 offset 时，两条曲线会自动分居两侧。
+ */
+export function computeArrowGeometry(
+  from: Rect,
+  to: Rect,
+  routingOffset = 0,
+): ArrowGeometry {
+  const f: Rect = {
+    x: finiteOr(from.x, 0),
+    y: finiteOr(from.y, 0),
+    w: Math.max(1, finiteOr(from.w, 1)),
+    h: Math.max(1, finiteOr(from.h, 1)),
+  };
+  const t: Rect = {
+    x: finiteOr(to.x, 0),
+    y: finiteOr(to.y, 0),
+    w: Math.max(1, finiteOr(to.w, 1)),
+    h: Math.max(1, finiteOr(to.h, 1)),
+  };
+  const offset = finiteOr(routingOffset, 0);
+
+  const fcx = f.x + f.w / 2;
+  const fcy = f.y + f.h / 2;
+  const tcx = t.x + t.w / 2;
+  const tcy = t.y + t.h / 2;
+  let dx = tcx - fcx;
+  let dy = tcy - fcy;
+  const centerDistance = Math.hypot(dx, dy);
+  if (centerDistance < 1e-6) {
+    dx = 1;
+    dy = 0;
+  } else {
+    dx /= centerDistance;
+    dy /= centerDistance;
+  }
+  const ux = dx;
+  const uy = dy;
+  const absX = Math.abs(ux);
+  const absY = Math.abs(uy);
+  // 从每个矩形的中心沿连线方向射线，求它与该矩形边界的交点。
+  const rayToBoundary = (rect: Rect, dirX: number, dirY: number): {
+    x: number;
+    y: number;
+    verticalSide: boolean;
+  } => {
+    const tx = Math.abs(dirX) > 1e-9 ? rect.w / 2 / Math.abs(dirX) : Infinity;
+    const ty = Math.abs(dirY) > 1e-9 ? rect.h / 2 / Math.abs(dirY) : Infinity;
+    const verticalSide = tx <= ty;
+    const distance = Number.isFinite(Math.min(tx, ty)) ? Math.max(0, Math.min(tx, ty)) : 0;
+    return {
+      x: rect.x + rect.w / 2 + dirX * distance,
+      y: rect.y + rect.h / 2 + dirY * distance,
+      verticalSide,
+    };
+  };
+  const fromHit = rayToBoundary(f, ux, uy);
+  const toHit = rayToBoundary(t, -ux, -uy);
+  let sx = fromHit.x;
+  let sy = fromHit.y;
+  let ex = toHit.x;
+  let ey = toHit.y;
+
+  // 把垂直方向偏移投影到各自所在的边上（沿边滑动，端点始终留在矩形边界上）。
+  const padFor = (rect: Rect): number => Math.min(8, Math.max(0, Math.min(rect.w, rect.h) / 2 - 0.01));
+  if (fromHit.verticalSide) {
+    const shift = (ux >= 0 ? 1 : -1) * offset;
+    const pad = padFor(f);
+    sy = Math.min(f.y + f.h - pad, Math.max(f.y + pad, sy + shift));
+  } else {
+    const shift = (uy >= 0 ? -1 : 1) * offset;
+    const pad = padFor(f);
+    sx = Math.min(f.x + f.w - pad, Math.max(f.x + pad, sx + shift));
+  }
+  if (toHit.verticalSide) {
+    const shift = (ux >= 0 ? 1 : -1) * offset;
+    const pad = padFor(t);
+    ey = Math.min(t.y + t.h - pad, Math.max(t.y + pad, ey + shift));
+  } else {
+    const shift = (uy >= 0 ? -1 : 1) * offset;
+    const pad = padFor(t);
+    ex = Math.min(t.x + t.w - pad, Math.max(t.x + pad, ex + shift));
+  }
+
+  // 曲线从边界向外出发，在终点从外侧切入（控制点位于卡片外侧）。
+  const nfx = fromHit.verticalSide ? (ux >= 0 ? 1 : -1) : 0;
+  const nfy = fromHit.verticalSide ? 0 : (uy >= 0 ? 1 : -1);
+  const ntx = toHit.verticalSide ? (ux >= 0 ? -1 : 1) : 0;
+  const nty = toHit.verticalSide ? 0 : (uy >= 0 ? -1 : 1);
+
+  const gap = Math.hypot(ex - sx, ey - sy);
+  const bend = Math.min(150, gap * 0.42);
+  const c1x = sx + nfx * bend;
+  const c1y = sy + nfy * bend;
+  const c2x = ex + ntx * bend;
+  const c2y = ey + nty * bend;
+
+  const path =
+    `M ${roundCoord(sx)} ${roundCoord(sy)} ` +
+    `C ${roundCoord(c1x)} ${roundCoord(c1y)}, ${roundCoord(c2x)} ${roundCoord(c2y)}, ` +
+    `${roundCoord(ex)} ${roundCoord(ey)}`;
+
+  const midX = (sx + 3 * c1x + 3 * c2x + ex) / 8;
+  const midY = (sy + 3 * c1y + 3 * c2y + ey) / 8;
+  let endAngle = Math.atan2(ey - c2y, ex - c2x);
+  if (!Number.isFinite(endAngle)) endAngle = 0;
+  if (Math.hypot(ey - c2y, ex - c2x) < 1e-9) {
+    endAngle = Math.atan2(ey - sy, ex - sx);
+    if (!Number.isFinite(endAngle)) endAngle = 0;
+  }
+
+  const start: Point = { x: cleanZero(finiteOr(sx, fcx)), y: cleanZero(finiteOr(sy, fcy)) };
+  const end: Point = { x: cleanZero(finiteOr(ex, tcx)), y: cleanZero(finiteOr(ey, tcy)) };
+  const mid: Point = { x: cleanZero(finiteOr(midX, 0)), y: cleanZero(finiteOr(midY, 0)) };
+  return { path, start, end, mid, endAngle, label: { x: mid.x, y: mid.y } };
+}
+
+/* ── 当前页的视觉引用（自动布局与 PNG 共用） ───────────────── */
+
+interface SheetReferenceGroup {
+  from: ElementRef;
+  to: ElementRef;
+  field: string;
+  kind: ReferenceKind;
+  direction: ReferenceDirection;
+  label: string;
+  count: number;
+}
+
+/**
+ * 收集当前页可见卡片之间的视觉引用，并按「视觉有序对」聚合。
+ * count > 1 表示同一对卡片有多条引用（画布上不画箭头，记为歧义）。
+ */
+function sheetReferenceGroups(doc: LoomDoc, sheet: SheetMeta): SheetReferenceGroup[] {
+  const typeByName = new Map<string, EnumType>();
+  for (const type of doc.types) typeByName.set(type.name, type);
+
+  const visibleNames = new Map<string, Set<string>>();
+  for (const type of doc.types) {
+    if (!type.card) continue;
+    const set = new Set<string>();
+    const names = sheet.visible[type.name];
+    if (Array.isArray(names)) {
+      for (const name of names) {
+        if (hasOwn(type.elements, name)) set.add(name);
+      }
+    }
+    visibleNames.set(type.name, set);
+  }
+
+  const groups = new Map<string, SheetReferenceGroup>();
+  const addRef = (
+    holder: ElementRef,
+    targetType: string,
+    targetName: string,
+    field: string,
+    kind: ReferenceKind,
+    direction: ReferenceDirection,
+    label: string,
+  ): void => {
+    if (!targetName) return;
+    const targetEnum = typeByName.get(targetType);
+    if (!targetEnum || !targetEnum.card || !hasOwn(targetEnum.elements, targetName)) return;
+    if (!visibleNames.get(holder.type)?.has(holder.name)) return;
+    if (!visibleNames.get(targetType)?.has(targetName)) return;
+    if (holder.type === targetType && holder.name === targetName) return;
+    const target: ElementRef = { type: targetType, name: targetName };
+    const from = direction === 'out' ? holder : target;
+    const to = direction === 'out' ? target : holder;
+    const key = `${elementRefKey(from)}>${elementRefKey(to)}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.count += 1;
+      return;
+    }
+    groups.set(key, { from, to, field, kind, direction, label, count: 1 });
+  };
+
+  for (const type of doc.types) {
+    if (!type.card) continue;
+    const visible = visibleNames.get(type.name);
+    if (!visible) continue;
+    for (const holderName of Object.keys(type.elements)) {
+      if (!visible.has(holderName)) continue;
+      const holder: ElementRef = { type: type.name, name: holderName };
+      const element = type.elements[holderName];
+      for (const field of type.fields) {
+        if (!hasOwn(element.values, field.name)) continue;
+        const raw = element.values[field.name];
+        if (field.type === 'enum') {
+          if (typeof raw === 'string') {
+            addRef(holder, field.enumType, raw, field.name, 'enum', field.direction, '');
+          }
+          continue;
+        }
+        if (field.type === 'array') {
+          if (field.element.type !== 'enum' || !Array.isArray(raw)) continue;
+          const seenTargets = new Set<string>();
+          for (const item of raw) {
+            if (typeof item !== 'string' || !item || seenTargets.has(item)) continue;
+            seenTargets.add(item);
+            addRef(
+              holder,
+              field.element.enumType,
+              item,
+              field.name,
+              'array-element',
+              field.element.direction,
+              '',
+            );
+          }
+          continue;
+        }
+        if (field.type === 'dict') {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+          const record = raw as Record<string, ScalarValue>;
+          const entries = Object.entries(record);
+          if (field.key.kind === 'enum') {
+            for (const [key, value] of entries) {
+              if (!key) continue;
+              const label =
+                typeof value === 'number' && Number.isFinite(value)
+                  ? `×${formatLabelNumber(value)}`
+                  : '';
+              addRef(holder, field.key.enumType, key, field.name, 'dict-key', field.key.direction, label);
+            }
+          }
+          for (const [key, value] of entries) {
+            if (typeof value !== 'string' || !value) continue;
+            const spec = hasOwn(field.valueByKey, key) ? field.valueByKey[key] : field.value;
+            if (spec.type !== 'enum') continue;
+            addRef(holder, spec.enumType, value, field.name, 'dict-value', spec.direction, '');
+          }
+        }
+      }
+    }
+  }
+  return [...groups.values()];
+}
+
+/**
+ * 当前页可见卡片之间、不歧义的视觉引用箭头（视觉方向已按 direction 换算）。
+ * 注意：箭头只保证两端在页面上可见；调用方可再用 elementRect 判断位置是否存在。
+ */
+export function sheetArrows(doc: LoomDoc, sheet: SheetMeta): ReferenceArrow[] {
+  const arrows: ReferenceArrow[] = [];
+  for (const group of sheetReferenceGroups(doc, sheet)) {
+    if (group.count !== 1) continue;
+    arrows.push({
+      id: `${elementRefKey(group.from)}>${elementRefKey(group.to)}`,
+      from: group.from,
+      to: group.to,
+      field: group.field,
+      kind: group.kind,
+      direction: group.direction,
+      label: group.label,
+    });
+  }
+  return arrows;
+}
+
+/* ── 自动布局 ─────────────────────────────────────────────── */
+
+const LAYOUT_COL_GAP = 120;
+const LAYOUT_ROW_GAP = 36;
+
+function stronglyConnectedComponents(
+  adj: number[][],
+  reverseAdj: number[][],
+): { compOf: number[]; components: number[][] } {
+  const n = adj.length;
+  const visited = new Uint8Array(n);
+  const order: number[] = [];
+
+  for (let start = 0; start < n; start += 1) {
+    if (visited[start]) continue;
+    visited[start] = 1;
+    const stack: Array<[number, number]> = [[start, 0]];
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const node = top[0];
+      const edgeIndex = top[1];
+      if (edgeIndex < adj[node].length) {
+        top[1] += 1;
+        const next = adj[node][edgeIndex];
+        if (!visited[next]) {
+          visited[next] = 1;
+          stack.push([next, 0]);
+        }
+      } else {
+        order.push(node);
+        stack.pop();
+      }
+    }
+  }
+
+  const compOf = new Array<number>(n).fill(-1);
+  const components: number[][] = [];
+  for (let index = order.length - 1; index >= 0; index -= 1) {
+    const start = order[index];
+    if (compOf[start] !== -1) continue;
+    const cid = components.length;
+    const members: number[] = [];
+    const stack = [start];
+    compOf[start] = cid;
+    while (stack.length > 0) {
+      const node = stack.pop() as number;
+      members.push(node);
+      for (const next of reverseAdj[node]) {
+        if (compOf[next] !== -1) continue;
+        compOf[next] = cid;
+        stack.push(next);
+      }
+    }
+    components.push(members);
+  }
+  return { compOf, components };
+}
+
+/**
+ * 只排当前页可见卡片（card=true），按视觉引用箭头方向分层；有环用 SCC 缩点。
+ *
+ * - 返回 positions（不修改 sheet）。
+ * - 所有可见卡片都会得到位置，互不重叠、无 NaN。
+ * - 表格不参与自动布局。
+ */
+export function autoLayoutSheet(
+  doc: LoomDoc,
+  sheet: SheetMeta,
+): Record<string, Record<string, Point>> {
+  const result: Record<string, Record<string, Point>> = {};
+  const refs = visibleElementRefs(doc, sheet);
+  const n = refs.length;
+  if (n === 0) return result;
+
+  const typeByName = new Map<string, EnumType>();
+  for (const type of doc.types) typeByName.set(type.name, type);
+
+  const sizes = refs.map((ref) => {
+    const type = typeByName.get(ref.type);
+    return type ? cardSize(type) : { w: CARD_W, h: CARD_HEAD_H };
+  });
+  const initial = refs.map((ref): Point | null => {
+    const byName = sheet.positions[ref.type];
+    if (!byName || !hasOwn(byName, ref.name)) return null;
+    const point = byName[ref.name];
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+    return { x: point.x, y: point.y };
+  });
+  const indexByKey = new Map<string, number>();
+  refs.forEach((ref, index) => indexByKey.set(elementRefKey(ref), index));
+
+  const place = (index: number, x: number, y: number): void => {
+    const ref = refs[index];
+    let bucket = result[ref.type];
+    if (!bucket) {
+      bucket = {};
+      result[ref.type] = bucket;
+    }
+    bucket[ref.name] = {
+      x: cleanZero(Math.round(finiteOr(x, 0))),
+      y: cleanZero(Math.round(finiteOr(y, 0))),
+    };
+  };
+
+  // 收集视觉引用有向边（同一对只保留一条；歧义只影响画不画箭头，不影响布局约束）。
+  const adjacencySets = Array.from({ length: n }, () => new Set<number>());
+  for (const group of sheetReferenceGroups(doc, sheet)) {
+    const a = indexByKey.get(elementRefKey(group.from));
+    const b = indexByKey.get(elementRefKey(group.to));
+    if (a === undefined || b === undefined || a === b) continue;
+    adjacencySets[a].add(b);
+  }
+  let edgeCount = 0;
+  for (const set of adjacencySets) edgeCount += set.size;
+
+  // 完全没有引用时排成紧凑网格。
+  if (edgeCount === 0) {
+    const columns = Math.max(1, Math.ceil(Math.sqrt(n)));
+    const rows = Math.ceil(n / columns);
+    let cursorY = 0;
+    for (let row = 0; row < rows; row += 1) {
+      const rowIndices: number[] = [];
+      for (let col = 0; col < columns; col += 1) {
+        const index = row * columns + col;
+        if (index < n) rowIndices.push(index);
+      }
+      let rowHeight = 0;
+      for (const index of rowIndices) rowHeight = Math.max(rowHeight, sizes[index].h);
+      rowIndices.forEach((index, col) => {
+        place(index, col * (CARD_W + LAYOUT_COL_GAP), cursorY);
+      });
+      cursorY += rowHeight + LAYOUT_ROW_GAP;
+    }
+    return result;
+  }
+
+  const adj: number[][] = Array.from({ length: n }, () => []);
+  const reverseAdj: number[][] = Array.from({ length: n }, () => []);
+  const edges: Array<[number, number]> = [];
+  for (let a = 0; a < n; a += 1) {
+    const targets = [...adjacencySets[a]].sort((left, right) => left - right);
+    for (const b of targets) {
+      edges.push([a, b]);
+      adj[a].push(b);
+      reverseAdj[b].push(a);
+    }
+  }
+  for (let i = 0; i < n; i += 1) reverseAdj[i].sort((left, right) => left - right);
+
+  const { compOf, components } = stronglyConnectedComponents(adj, reverseAdj);
+  const compCount = components.length;
+  const compAdj: Array<Set<number>> = Array.from({ length: compCount }, () => new Set<number>());
+  const compPred: Array<Set<number>> = Array.from({ length: compCount }, () => new Set<number>());
+  for (const [a, b] of edges) {
+    const ca = compOf[a];
+    const cb = compOf[b];
+    if (ca === cb) continue;
+    compAdj[ca].add(cb);
+    compPred[cb].add(ca);
+  }
+
+  // 缩点后的 DAG 拓扑序。
+  const indegree = components.map((_, cid) => compPred[cid].size);
+  const queue: number[] = [];
+  for (let cid = 0; cid < compCount; cid += 1) {
+    if (indegree[cid] === 0) queue.push(cid);
+  }
+  const topo: number[] = [];
+  for (let qi = 0; qi < queue.length; qi += 1) {
+    const cid = queue[qi];
+    topo.push(cid);
+    for (const next of [...compAdj[cid]].sort((left, right) => left - right)) {
+      indegree[next] -= 1;
+      if (indegree[next] === 0) queue.push(next);
+    }
+  }
+  if (topo.length < compCount) {
+    for (let cid = 0; cid < compCount; cid += 1) {
+      if (!topo.includes(cid)) topo.push(cid);
+    }
+  }
+
+  const compareByInitial = (a: number, b: number): number => {
+    const pa = initial[a];
+    const pb = initial[b];
+    const ya = pa ? pa.y : 0;
+    const yb = pb ? pb.y : 0;
+    if (ya !== yb) return ya - yb;
+    const xa = pa ? pa.x : 0;
+    const xb = pb ? pb.x : 0;
+    if (xa !== xb) return xa - xb;
+    return a - b;
+  };
+
+  // 分层：普通 DAG 取最长路径层；一个 SCC 内成员依次占相邻列（避免整环挤成一列）。
+  const level = new Array<number>(n).fill(0);
+  const compMaxLevel = new Array<number>(compCount).fill(-1);
+  for (const cid of topo) {
+    let startLevel = 0;
+    for (const pred of compPred[cid]) {
+      startLevel = Math.max(startLevel, compMaxLevel[pred] + 1);
+    }
+    const members = [...components[cid]].sort(compareByInitial);
+    members.forEach((node, offset) => {
+      level[node] = startLevel + offset;
+    });
+    compMaxLevel[cid] = startLevel + Math.max(0, members.length - 1);
+  }
+  const maxLevel = Math.max(0, ...level);
+  const layers: number[][] = Array.from({ length: maxLevel + 1 }, () => []);
+  for (let node = 0; node < n; node += 1) layers[level[node]].push(node);
+  for (const layer of layers) layer.sort(compareByInitial);
+
+  const orderIndex = new Array<number>(n).fill(0);
+  const refreshIndices = (layer: number[]): void => {
+    layer.forEach((node, index) => {
+      orderIndex[node] = index;
+    });
+  };
+  layers.forEach(refreshIndices);
+
+  const nearNeighbors: number[][] = Array.from({ length: n }, () => []);
+  const allNeighbors: number[][] = Array.from({ length: n }, () => []);
+  for (const [a, b] of edges) {
+    allNeighbors[a].push(b);
+    allNeighbors[b].push(a);
+    if (Math.abs(level[a] - level[b]) === 1) {
+      nearNeighbors[a].push(b);
+      nearNeighbors[b].push(a);
+    }
+  }
+
+  // 重心法：相邻两列做多轮排序，减少连线交叉。
+  const reorderLayer = (layerIndex: number, referenceLayer: number): void => {
+    const layer = layers[layerIndex];
+    const scored = layer.map((node, current) => {
+      const neighbors = nearNeighbors[node].filter((other) => level[other] === referenceLayer);
+      const score = neighbors.length
+        ? neighbors.reduce((sum, other) => sum + orderIndex[other], 0) / neighbors.length
+        : current;
+      return { node, score, current };
+    });
+    scored.sort((a, b) => a.score - b.score || a.current - b.current || a.node - b.node);
+    layers[layerIndex] = scored.map((entry) => entry.node);
+    refreshIndices(layers[layerIndex]);
+  };
+  for (let pass = 0; pass < 6; pass += 1) {
+    if (pass % 2 === 0) {
+      for (let l = 1; l <= maxLevel; l += 1) reorderLayer(l, l - 1);
+    } else {
+      for (let l = maxLevel - 1; l >= 0; l -= 1) reorderLayer(l, l + 1);
+    }
+  }
+
+  // 纵向：让每张卡片靠近相邻列的中线，再在列内按 36px 间距排开。
+  const centerY = new Array<number>(n).fill(0);
+  for (let node = 0; node < n; node += 1) {
+    const point = initial[node];
+    centerY[node] = point ? point.y + sizes[node].h / 2 : sizes[node].h / 2;
+  }
+
+  const packLayer = (layerIndex: number, desiredCenters: number[]): void => {
+    const layer = layers[layerIndex];
+    const order = layer.map((node, current) => ({
+      node,
+      desired: finiteOr(desiredCenters[current], centerY[node]),
+      current,
+    }));
+    order.sort((a, b) => a.desired - b.desired || a.current - b.current || a.node - b.node);
+    const ys: number[] = [];
+    let bottom = -Infinity;
+    for (const entry of order) {
+      const height = sizes[entry.node].h;
+      let y = entry.desired - height / 2;
+      if (Number.isFinite(bottom)) y = Math.max(y, bottom + LAYOUT_ROW_GAP);
+      ys.push(y);
+      bottom = y + height;
+    }
+    const meanDesired =
+      order.reduce((sum, entry) => sum + entry.desired, 0) / Math.max(1, order.length);
+    const meanCenter =
+      order.reduce((sum, entry, index) => sum + ys[index] + sizes[entry.node].h / 2, 0) /
+      Math.max(1, order.length);
+    const shift = finiteOr(meanDesired - meanCenter, 0);
+    order.forEach((entry, index) => {
+      centerY[entry.node] = ys[index] + sizes[entry.node].h / 2 + shift;
+    });
+    layers[layerIndex] = order.map((entry) => entry.node);
+    refreshIndices(layers[layerIndex]);
+  };
+
+  for (let pass = 0; pass < 6; pass += 1) {
+    const layerOrder: number[] = [];
+    if (pass % 2 === 0) {
+      for (let l = 0; l <= maxLevel; l += 1) layerOrder.push(l);
+    } else {
+      for (let l = maxLevel; l >= 0; l -= 1) layerOrder.push(l);
+    }
+    for (const layerIndex of layerOrder) {
+      const desired = layers[layerIndex].map((node) => {
+        const neighbors = allNeighbors[node].filter((other) => level[other] !== level[node]);
+        if (neighbors.length === 0) return centerY[node];
+        return neighbors.reduce((sum, other) => sum + centerY[other], 0) / neighbors.length;
+      });
+      packLayer(layerIndex, desired);
+    }
+  }
+
+  // 最终落位：整数坐标 + 严格行间距 + 整体平移到 y >= 0。
+  const ys = new Array<number>(n).fill(0);
+  for (let l = 0; l <= maxLevel; l += 1) {
+    const ordered = layers[l]
+      .map((node) => ({ node, y: centerY[node] - sizes[node].h / 2 }))
+      .sort((a, b) => finiteOr(a.y, 0) - finiteOr(b.y, 0) || a.node - b.node);
+    let bottom = -Infinity;
+    for (const entry of ordered) {
+      let y = Math.round(finiteOr(entry.y, 0));
+      if (Number.isFinite(bottom)) y = Math.max(y, bottom + LAYOUT_ROW_GAP);
+      ys[entry.node] = y;
+      bottom = y + sizes[entry.node].h;
+    }
+  }
+  let minY = Infinity;
+  for (let node = 0; node < n; node += 1) minY = Math.min(minY, ys[node]);
+  if (!Number.isFinite(minY)) minY = 0;
+  for (let node = 0; node < n; node += 1) {
+    place(node, level[node] * (CARD_W + LAYOUT_COL_GAP), ys[node] - minY);
+  }
+  return result;
+}

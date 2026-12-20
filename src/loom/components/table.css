@@ -1,0 +1,957 @@
+/* ─────────────────────────────────────────────────────────────
+   表格视图（TableCard） · 紧凑专业表格式编辑器
+   类名统一 loom-table- 前缀；只在 TableCard / TableScalarCell /
+   TableDictCell / TableSettingsPopover 内使用。
+   行高 34 / 32 / 448 与 geometry.ts 中的 TABLE_* 常量严格一致；
+   首列固定 168，其它列宽由 geometry.tableColumnWidthForField 按字段类型
+   计算后通过 grid-template-columns 内联给出（本文件不写死列宽）。
+   根节点用 box-shadow 画边框，不占内部尺寸。
+   ───────────────────────────────────────────────────────────── */
+
+.loom-table,
+.loom-table-popover {
+  --lt-bg: #10151d;
+  --lt-head-top: #1b2432;
+  --lt-head-bottom: #151d28;
+  --lt-line: rgba(255, 255, 255, 0.07);
+  --lt-line-strong: rgba(255, 255, 255, 0.12);
+  --lt-text: var(--text, #eef2f8);
+  --lt-text-2: var(--text-2, #aab3c3);
+  --lt-text-3: var(--text-3, #748094);
+  --lt-accent: var(--accent, #c8f36b);
+  --lt-danger: #ff9a9a;
+  --lt-type-color: var(--accent, #c8f36b);
+  --lt-row-hover: rgba(255, 255, 255, 0.038);
+  --lt-cell-hover: rgba(255, 255, 255, 0.06);
+  --lt-hover-soft: rgba(255, 255, 255, 0.035);
+  --lt-hover-strong: rgba(255, 255, 255, 0.09);
+  --lt-input-hover: rgba(255, 255, 255, 0.055);
+  --lt-input-focus-bg: rgba(255, 255, 255, 0.075);
+  --lt-input-border: rgba(255, 255, 255, 0.13);
+  --lt-edit-border: rgba(255, 255, 255, 0.2);
+  --lt-pop-bg: #141b26;
+  --lt-pop-border: rgba(255, 255, 255, 0.13);
+  --lt-option-hover: rgba(255, 255, 255, 0.075);
+  --lt-switch-off: rgba(255, 255, 255, 0.1);
+  --lt-switch-knob: #8d99ab;
+  --lt-scroll-thumb: rgba(255, 255, 255, 0.24);
+  --lt-scroll-thumb-hover: rgba(255, 255, 255, 0.38);
+}
+
+html[data-theme='light'] .loom-table,
+html[data-theme='light'] .loom-table-popover {
+  --lt-bg: #fffefb;
+  --lt-head-top: #faf7f0;
+  --lt-head-bottom: #f3efe5;
+  --lt-line: rgba(24, 35, 52, 0.075);
+  --lt-line-strong: rgba(24, 35, 52, 0.14);
+  --lt-text: var(--text, #1b2634);
+  --lt-text-2: var(--text-2, #4e5b6d);
+  --lt-text-3: var(--text-3, #7e8a9b);
+  --lt-accent: var(--accent, #8fbd3c);
+  --lt-danger: #b84040;
+  --lt-row-hover: rgba(24, 35, 52, 0.035);
+  --lt-cell-hover: rgba(24, 35, 52, 0.05);
+  --lt-hover-soft: rgba(24, 35, 52, 0.03);
+  --lt-hover-strong: rgba(24, 35, 52, 0.075);
+  --lt-input-hover: rgba(24, 35, 52, 0.045);
+  --lt-input-focus-bg: #ffffff;
+  --lt-input-border: rgba(24, 35, 52, 0.16);
+  --lt-edit-border: rgba(24, 35, 52, 0.22);
+  --lt-pop-bg: #fffefb;
+  --lt-pop-border: rgba(24, 35, 52, 0.16);
+  --lt-option-hover: rgba(24, 35, 52, 0.07);
+  --lt-switch-off: rgba(24, 35, 52, 0.14);
+  --lt-switch-knob: #7e8a9b;
+  --lt-scroll-thumb: rgba(24, 35, 52, 0.26);
+  --lt-scroll-thumb-hover: rgba(24, 35, 52, 0.4);
+}
+
+/* ── 表格根节点：尺寸完全由内联 style 提供（与 geometry.tableSize 一致） ── */
+
+.loom-table {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: var(--lt-bg);
+  color: var(--lt-text);
+  box-shadow: 0 0 0 1px var(--lt-line-strong), 0 14px 34px -16px rgba(0, 0, 0, 0.72);
+  font-family: var(--font, inherit);
+  font-size: 12px;
+  line-height: 1.2;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+  z-index: 1;
+}
+
+.loom-table.is-selected {
+  z-index: 3;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--lt-accent) 78%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--lt-accent) 20%, transparent),
+    0 18px 42px -16px rgba(0, 0, 0, 0.76);
+}
+
+/* ── 表头 ─────────────────────────────────────────────────── */
+
+.loom-table-head {
+  display: grid;
+  flex: none;
+  height: 34px;
+  border-bottom: 1px solid var(--lt-line-strong);
+  background: linear-gradient(180deg, var(--lt-head-top), var(--lt-head-bottom));
+  position: relative;
+  z-index: 2;
+}
+
+.loom-table-head-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 5px 0 8px;
+  border-right: 1px solid var(--lt-line);
+  color: var(--lt-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: grab;
+  touch-action: none;
+}
+
+.loom-table-head-cell:last-child {
+  border-right: none;
+}
+
+.loom-table-head-cell:hover {
+  background: var(--lt-hover-soft);
+}
+
+.loom-table-head-cell:active,
+.loom-table-row-head:active {
+  cursor: grabbing;
+}
+
+.loom-table-head-corner {
+  gap: 5px;
+  padding-left: 7px;
+  justify-content: flex-start;
+}
+
+.loom-table-type-bar {
+  flex: none;
+  width: 3px;
+  height: 17px;
+  border-radius: 99px;
+  background: var(--lt-type-color);
+  box-shadow: 0 0 9px -2px var(--lt-type-color);
+}
+
+.loom-table-type-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lt-text);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.loom-table-col-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loom-table-head-cell.is-dragging {
+  background: color-mix(in srgb, var(--lt-accent) 11%, transparent);
+  color: var(--lt-text);
+}
+
+.loom-table-head-cell.is-dragging .loom-table-col-name {
+  opacity: 0.7;
+}
+
+/* 眼睛 / 工具小按钮 */
+
+.loom-table-icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lt-text-3);
+  cursor: pointer;
+  touch-action: none;
+  transition: background 0.12s, color 0.12s;
+}
+
+.loom-table-icon-btn:hover {
+  background: var(--lt-hover-strong);
+  color: var(--lt-text);
+}
+
+.loom-table-icon-btn.is-danger:hover {
+  color: var(--lt-danger);
+  background: color-mix(in srgb, var(--lt-danger) 14%, transparent);
+}
+
+.loom-table-eye {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--lt-text-3);
+  cursor: pointer;
+  touch-action: none;
+  opacity: 0.55;
+  transition: background 0.12s, color 0.12s, opacity 0.12s;
+}
+
+.loom-table-head-cell:hover .loom-table-eye,
+.loom-table-row-head:hover .loom-table-eye,
+.loom-table-eye:focus-visible {
+  opacity: 1;
+}
+
+.loom-table-eye:hover {
+  background: var(--lt-hover-strong);
+  color: var(--lt-text);
+}
+
+/* ── 表体（单独固定表头 + 下方滚动体；隐藏原生滚动条以保证列宽精确） ── */
+
+.loom-table-body {
+  position: relative;
+  flex: 0 0 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  touch-action: pan-y;
+}
+
+.loom-table-body::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.loom-table-row {
+  display: grid;
+  height: 32px;
+  border-bottom: 1px solid var(--lt-line);
+  background: var(--lt-bg);
+}
+
+.loom-table-row:last-child {
+  border-bottom: none;
+}
+
+.loom-table-row:hover {
+  background: var(--lt-row-hover);
+}
+
+.loom-table-row.is-dragging {
+  background: color-mix(in srgb, var(--lt-accent) 9%, transparent);
+}
+
+.loom-table-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 5px 0 8px;
+  border-right: 1px solid var(--lt-line);
+  color: var(--lt-text);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.loom-table-row-head:hover {
+  background: var(--lt-hover-soft);
+}
+
+.loom-table-row.is-dragging .loom-table-row-head,
+.loom-table-row.is-dragging .loom-table-cell {
+  opacity: 0.62;
+}
+
+.loom-table-row-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lt-type-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lt-type-color) 16%, transparent);
+}
+
+.loom-table-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 数据单元格 ───────────────────────────────────────────── */
+
+.loom-table-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 4px;
+  border-right: 1px solid var(--lt-line);
+  overflow: hidden;
+}
+
+.loom-table-cell:last-child {
+  border-right: none;
+}
+
+.loom-table-cell.is-editable:hover {
+  background: var(--lt-cell-hover);
+  box-shadow: inset 0 0 0 1px var(--lt-edit-border);
+}
+
+.loom-table-cell:focus-within {
+  background: color-mix(in srgb, var(--lt-accent) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lt-accent) 52%, transparent);
+}
+
+.loom-table-cell.is-boolean {
+  padding-left: 7px;
+}
+
+.loom-table-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lt-text-2);
+  font-size: 12px;
+}
+
+/* 紧凑输入框 */
+
+.loom-table-input {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lt-text);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  outline: none;
+  box-shadow: none;
+  user-select: text;
+  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+}
+
+.loom-table-input::placeholder {
+  color: var(--lt-text-3);
+  opacity: 0.85;
+}
+
+.loom-table-input:hover {
+  background: var(--lt-input-hover);
+  border-color: var(--lt-input-border);
+}
+
+.loom-table-input:focus {
+  background: var(--lt-input-focus-bg);
+  border-color: color-mix(in srgb, var(--lt-accent) 62%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lt-accent) 16%, transparent);
+}
+
+.loom-table-input:disabled {
+  color: var(--lt-text-3);
+}
+
+/* 布尔开关 */
+
+.loom-table-switch {
+  position: relative;
+  flex: none;
+  width: 27px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--lt-line-strong);
+  border-radius: 99px;
+  background: var(--lt-switch-off);
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.loom-table-switch::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--lt-switch-knob);
+  transition: transform 0.14s, background 0.14s;
+}
+
+.loom-table-switch[aria-checked='true'] {
+  background: color-mix(in srgb, var(--lt-accent) 42%, transparent);
+  border-color: color-mix(in srgb, var(--lt-accent) 66%, transparent);
+}
+
+.loom-table-switch[aria-checked='true']::after {
+  transform: translateX(11px);
+  background: var(--lt-accent);
+}
+
+.loom-table-switch:hover {
+  border-color: color-mix(in srgb, var(--lt-accent) 45%, var(--lt-line-strong));
+}
+
+/* ── 自定义滚动条（原生滚动条隐藏后仍保留可见提示与拖动） ── */
+
+.loom-table-scroll {
+  position: absolute;
+  right: 2px;
+  width: 6px;
+  z-index: 4;
+  border-radius: 99px;
+  background: transparent;
+  cursor: default;
+}
+
+.loom-table-scroll:hover {
+  background: var(--lt-hover-soft);
+}
+
+.loom-table-scroll-thumb {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  border-radius: 99px;
+  background: var(--lt-scroll-thumb);
+  cursor: grab;
+  touch-action: none;
+  transition: background 0.12s;
+}
+
+.loom-table-scroll-thumb:hover {
+  background: var(--lt-scroll-thumb-hover);
+}
+
+.loom-table-scroll-thumb:active {
+  cursor: grabbing;
+}
+
+/* ── 字典单元格与字典弹层 ─────────────────────────────────── */
+
+.loom-table-dict-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lt-text);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.loom-table-dict-cell:hover {
+  background: var(--lt-input-hover);
+  border-color: var(--lt-input-border);
+}
+
+.loom-table-dict-cell:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--lt-accent) 65%, transparent);
+  outline-offset: -1px;
+}
+
+.loom-table-dict-cell.is-open {
+  background: color-mix(in srgb, var(--lt-accent) 8%, transparent);
+  border-color: color-mix(in srgb, var(--lt-accent) 40%, transparent);
+}
+
+.loom-table-dict-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loom-table-dict-summary.is-empty {
+  color: var(--lt-text-3);
+}
+
+.loom-table-dict-chevron {
+  flex: none;
+  color: var(--lt-text-3);
+  opacity: 0.7;
+}
+
+.loom-table-dict-popover {
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  overflow: hidden;
+}
+
+.loom-table-dict-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 8px 8px 8px 10px;
+  border-bottom: 1px solid var(--lt-line);
+}
+
+.loom-table-pop-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lt-text);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.loom-table-pop-sub {
+  flex: none;
+  color: var(--lt-text-3);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.loom-table-pop-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lt-text-3);
+  cursor: pointer;
+}
+
+.loom-table-pop-close:hover {
+  background: var(--lt-hover-strong);
+  color: var(--lt-text);
+}
+
+.loom-table-dict-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 6px;
+}
+
+.loom-table-dict-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  border-radius: 6px;
+}
+
+.loom-table-dict-row:hover {
+  background: var(--lt-hover-soft);
+}
+
+.loom-table-dict-row.is-dragging {
+  background: color-mix(in srgb, var(--lt-accent) 10%, transparent);
+  opacity: 0.72;
+}
+
+.loom-table-dict-grip {
+  flex: none;
+  width: 14px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background-color: transparent;
+  background-image: radial-gradient(currentColor 1px, transparent 1.2px);
+  background-size: 6px 6px;
+  background-position: 1px 1px;
+  color: var(--lt-text-3);
+  cursor: grab;
+  touch-action: none;
+}
+
+.loom-table-dict-grip:hover {
+  background-color: var(--lt-hover-strong);
+  color: var(--lt-text-2);
+}
+
+.loom-table-dict-grip:active {
+  cursor: grabbing;
+}
+
+.loom-table-dict-key {
+  flex: 0 0 96px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.loom-table-dict-key > * {
+  min-width: 0;
+}
+
+.loom-table-dict-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.loom-table-dict-val > * {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.loom-table-dict-need-key {
+  padding: 0 5px;
+  color: var(--lt-text-3);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.loom-table-dict-row .loom-table-input {
+  height: 26px;
+  padding: 0 5px;
+  font-size: 12px;
+}
+
+.loom-table-dict-order {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.loom-table-dict-order .loom-table-mini-btn {
+  width: 18px;
+  height: 12px;
+  border-radius: 3px;
+}
+
+.loom-table-dict-foot {
+  flex: none;
+  padding: 5px 6px 6px;
+  border-top: 1px solid var(--lt-line);
+}
+
+.loom-table-pop-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 26px;
+  padding: 0;
+  border: 1px dashed var(--lt-line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lt-text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.loom-table-pop-add:hover {
+  background: var(--lt-hover-soft);
+  color: var(--lt-text);
+  border-color: color-mix(in srgb, var(--lt-accent) 42%, var(--lt-line-strong));
+}
+
+/* ── 通用弹出层（fixed 定位，挂在 body，避免被 world transform 裁剪） ── */
+
+.loom-table-popover {
+  position: fixed;
+  z-index: 10000;
+  border: 1px solid var(--lt-pop-border);
+  border-radius: 10px;
+  background: var(--lt-pop-bg);
+  color: var(--lt-text);
+  box-shadow: 0 22px 50px -14px rgba(0, 0, 0, 0.74), 0 0 0 1px rgba(0, 0, 0, 0.22);
+  font-family: var(--font, inherit);
+  font-size: 12px;
+  line-height: 1.3;
+  user-select: none;
+  outline: none;
+}
+
+.loom-table-popover input {
+  user-select: text;
+}
+
+html[data-theme='light'] .loom-table-popover {
+  box-shadow: 0 22px 50px -18px rgba(24, 35, 52, 0.28), 0 0 0 1px rgba(24, 35, 52, 0.06);
+}
+
+/* ── 枚举 combobox 建议列表 ───────────────────────────────── */
+
+.loom-table-enum-menu {
+  max-height: 200px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+  overscroll-behavior: contain;
+}
+
+.loom-table-enum-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lt-text-2);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.loom-table-enum-option:hover,
+.loom-table-enum-option.is-active {
+  background: var(--lt-option-hover);
+  color: var(--lt-text);
+}
+
+.loom-table-enum-option.is-current {
+  color: var(--lt-accent);
+}
+
+.loom-table-enum-option-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.loom-table-enum-empty,
+.loom-table-enum-more {
+  padding: 6px 8px;
+  color: var(--lt-text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* ── 行列设置 popover ─────────────────────────────────────── */
+
+.loom-table-settings-popover {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.loom-table-settings-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 8px 10px;
+}
+
+.loom-table-settings-section + .loom-table-settings-section {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--lt-line);
+}
+
+.loom-table-settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 1px 5px 5px;
+  color: var(--lt-text-3);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.loom-table-settings-section-head em {
+  color: var(--lt-text-3);
+  font-style: normal;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.loom-table-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.loom-table-settings-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: 6px;
+}
+
+.loom-table-settings-item:hover {
+  background: var(--lt-hover-soft);
+}
+
+.loom-table-settings-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lt-text);
+  font-size: 12px;
+}
+
+.loom-table-settings-item.is-hidden .loom-table-settings-name {
+  color: var(--lt-text-3);
+}
+
+.loom-table-settings-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: var(--lt-hover-soft);
+  color: var(--lt-text-3);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.loom-table-mini-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lt-text-3);
+  cursor: pointer;
+  touch-action: none;
+  transition: background 0.12s, color 0.12s;
+}
+
+.loom-table-mini-btn:hover:not(:disabled) {
+  background: var(--lt-hover-strong);
+  color: var(--lt-text);
+}
+
+.loom-table-mini-btn:disabled {
+  opacity: 0.24;
+  cursor: default;
+}
+
+.loom-table-mini-btn.is-danger:hover:not(:disabled) {
+  color: var(--lt-danger);
+  background: color-mix(in srgb, var(--lt-danger) 13%, transparent);
+}
+
+.loom-table-settings-empty {
+  padding: 5px 6px 7px;
+  color: var(--lt-text-3);
+  font-size: 11px;
+}
+
+/* ── 审查修复：默认缩放下的表格可读性与点击区 ────────────────── */
+.loom-table-head-cell {
+  font-size: 12.5px;
+}
+
+.loom-table-type-name {
+  font-size: 13px;
+}
+
+.loom-table-row-name {
+  font-size: 13px;
+}
+
+.loom-table-cell {
+  font-size: 13px;
+}
+
+.loom-table-input {
+  font-size: 12.5px;
+}
+
+.loom-table-eye {
+  width: 22px;
+  height: 22px;
+}
+
+/* 行列设置弹层内容超出时给出可见滚动条，避免最后一行像被切掉。 */
+.loom-table-settings-body {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+}
+
+.loom-table-settings-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.loom-table-settings-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+}

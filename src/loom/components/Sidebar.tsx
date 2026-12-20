@@ -1,0 +1,422 @@
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { Icon, type IconName } from '../Icon';
+import {
+  BUILDING_TYPE,
+  ITEM_TYPE,
+  RECIPE_TYPE,
+  formatFieldValue,
+  getType,
+  orderedElementNames,
+  typeColor,
+} from '../schema';
+import { isResourceElementInSubcategory } from '../resource';
+import type { CommitResult, ElementRef, LoomDoc } from '../types';
+
+export interface SidebarSubcategory {
+  key: string;
+  label: string;
+  /** 真实小类（不是「全部」/「未分类」）才可重命名和删除。 */
+  editable: boolean;
+}
+
+/** 左栏元素列表。契约见 plan-v2 第 8 节。 */
+export interface SidebarProps {
+  doc: LoomDoc;
+  /** 当前编辑的枚举类型名称。 */
+  typeName: string;
+  /** 当前页可见的元素名称集合。 */
+  visible: Set<string>;
+  selected: ElementRef | null;
+  onSelect(ref: ElementRef): void;
+  onAdd(): void;
+  onToggleVisible(ref: ElementRef): void;
+  onDelete(ref: ElementRef): void;
+  /** 打开当前类型的字段 / 卡片设置。 */
+  onOpenSettings(): void;
+  /** 资源库大类模式下的当前小类；enum 模式或未启用资源库层级时为空。 */
+  subcategory?: SidebarSubcategory | null;
+  /** 重命名真实小类；返回 CommitResult 以显示行内错误。 */
+  onRenameSubcategory?: (next: string) => CommitResult;
+  /** 删除真实小类。 */
+  onDeleteSubcategory?: () => void;
+  onClose(): void;
+}
+
+interface SidebarRow {
+  name: string;
+  /** 卡片字段摘要（最多 2 个字段），没有可读值时回退为字段计数。 */
+  summary: string;
+  /** 名称 + 全部卡片字段摘要，供搜索匹配。 */
+  searchText: string;
+}
+
+const ADD_LABELS: Record<string, string> = {
+  [ITEM_TYPE]: '添加物品',
+  [RECIPE_TYPE]: '添加配方',
+  [BUILDING_TYPE]: '添加建筑',
+};
+
+/** 底部添加按钮文字：主类型用固定文案，其它类型过长时退化为「添加元素」。 */
+function addButtonLabel(typeName: string): string {
+  const preset = ADD_LABELS[typeName];
+  if (preset) return preset;
+  const label = `添加${typeName}`;
+  return label.length > 8 ? '添加元素' : label;
+}
+
+function typeIcon(typeName: string, card: boolean): IconName {
+  if (typeName === ITEM_TYPE) return 'box';
+  if (typeName === RECIPE_TYPE) return 'book';
+  if (typeName === BUILDING_TYPE) return 'factory';
+  return card ? 'box' : 'layers';
+}
+
+/**
+ * 元素列表：
+ * - 头部：类型色点 + 类型名 + 元素数量 + 靠右的齿轮设置按钮；
+ * - 搜索：按元素名与卡片字段摘要过滤；
+ * - 列表：点主体选中，眼睛切换本页显隐，垃圾桶删除；
+ * - 底部：添加元素。
+ */
+export function Sidebar({
+  doc,
+  typeName,
+  visible,
+  selected,
+  onSelect,
+  onAdd,
+  onToggleVisible,
+  onDelete,
+  onOpenSettings,
+  subcategory = null,
+  onRenameSubcategory,
+  onDeleteSubcategory,
+  onClose,
+}: SidebarProps) {
+  const [query, setQuery] = useState('');
+  const [editingSub, setEditingSub] = useState(false);
+  const [subDraft, setSubDraft] = useState('');
+  const [subError, setSubError] = useState<string | null>(null);
+
+  // 切换枚举类型时清空搜索，避免把上一个类型的过滤条件带过来。
+  useEffect(() => {
+    setQuery('');
+  }, [typeName]);
+
+  // 切换小类/类型时退出小类重命名，避免把草稿带到另一个分类。
+  useEffect(() => {
+    setEditingSub(false);
+    setSubError(null);
+  }, [typeName, subcategory?.key]);
+
+  const type = getType(doc, typeName);
+  const color = type ? typeColor(type.name, type.builtin) : 'var(--accent)';
+  const icon = typeIcon(typeName, type?.card ?? false);
+  const addLabel = addButtonLabel(typeName);
+
+  const rows = useMemo<SidebarRow[]>(() => {
+    if (!type) return [];
+    const fieldByName = new Map(type.fields.map((field) => [field.name, field]));
+    return orderedElementNames(type)
+      .filter((name) =>
+        subcategory ? isResourceElementInSubcategory(doc, typeName, name, subcategory.key) : true,
+      )
+      .map((name) => {
+      const element = type.elements[name];
+      const summaries: string[] = [];
+      for (const fieldName of type.cardFields) {
+        const field = fieldByName.get(fieldName);
+        if (!field) continue;
+        const text = formatFieldValue(field, element.values[fieldName], doc).trim();
+        if (text) summaries.push(`${field.name} ${text}`);
+      }
+      const summary = summaries.length
+        ? summaries.slice(0, 2).join(' · ')
+        : type.fields.length
+          ? `${type.fields.length} 个字段`
+          : '无字段';
+      return {
+        name,
+        summary,
+        searchText: `${name} ${summaries.join(' ')}`.toLocaleLowerCase(),
+      };
+      });
+  }, [doc, type, typeName, subcategory]);
+
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const filteredRows = normalizedQuery
+    ? rows.filter((row) => row.searchText.includes(normalizedQuery))
+    : rows;
+  const total = rows.length;
+
+  function beginSubRename(): void {
+    if (!subcategory?.editable || !onRenameSubcategory) return;
+    setSubDraft(subcategory.label);
+    setSubError(null);
+    setEditingSub(true);
+  }
+
+  function cancelSubRename(): void {
+    setEditingSub(false);
+    setSubError(null);
+  }
+
+  function commitSubRename(): void {
+    if (!subcategory?.editable || !onRenameSubcategory) return;
+    const next = subDraft.trim();
+    if (next === subcategory.label) {
+      cancelSubRename();
+      return;
+    }
+    if (!next) {
+      setSubError('小类名称不能为空');
+      return;
+    }
+    const result = onRenameSubcategory(next);
+    if (result.ok) {
+      cancelSubRename();
+    } else {
+      setSubError(result.error || '重命名小类失败');
+    }
+  }
+
+  return (
+    <>
+      <div className="sidebar-scrim" aria-hidden="true" onClick={onClose} />
+      <aside
+        className="recipe-sidebar nav-sidebar"
+        aria-label={`${typeName}列表`}
+        data-testid="sidebar"
+        data-current-type={typeName}
+      >
+        <div className="sidebar-list-head">
+          <span className="sidebar-head-type">
+            <span
+              className="nav-type-dot"
+              style={{ background: color }}
+              aria-hidden="true"
+            />
+            <span className="sidebar-head-name" title={typeName}>
+              {typeName}
+            </span>
+            {subcategory && (
+              <>
+                <span className="sidebar-head-sep" aria-hidden="true">
+                  /
+                </span>
+                {editingSub ? (
+                  <input
+                    className="input sidebar-subcategory-input"
+                    type="text"
+                    value={subDraft}
+                    maxLength={40}
+                    spellCheck={false}
+                    data-testid="sidebar-subcategory-input"
+                    aria-label="小类名称"
+                    aria-invalid={subError ? true : undefined}
+                    autoFocus
+                    onChange={(event) => {
+                      setSubDraft(event.target.value);
+                      if (subError) setSubError(null);
+                    }}
+                    onBlur={commitSubRename}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitSubRename();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelSubRename();
+                      }
+                    }}
+                  />
+                ) : (
+                  <span
+                    className="sidebar-subcategory"
+                    data-testid="sidebar-subcategory"
+                    title={subcategory.label}
+                  >
+                    {subcategory.label}
+                  </span>
+                )}
+                {subcategory.editable && !editingSub && (
+                  <>
+                    <button
+                      type="button"
+                      className="sidebar-action sidebar-subcategory-edit"
+                      data-testid="sidebar-subcategory-edit"
+                      aria-label="重命名小类"
+                      title="重命名小类"
+                      onClick={beginSubRename}
+                    >
+                      <Icon name="edit" size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="sidebar-action sidebar-action-delete sidebar-subcategory-delete"
+                      data-testid="sidebar-subcategory-delete"
+                      aria-label="删除小类"
+                      title="删除小类（被元素引用时不能删除）"
+                      onClick={onDeleteSubcategory}
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+            <span className="sidebar-list-count">{total} 个</span>
+          </span>
+          <button
+            type="button"
+            className="sidebar-action sidebar-settings"
+            data-testid="sidebar-settings"
+            aria-label="当前分类设置"
+            title="当前分类设置（字段与卡片）"
+            onClick={onOpenSettings}
+          >
+            <Icon name="gear" size={16} />
+          </button>
+        </div>
+
+        {subError && (
+          <div className="field-error sidebar-sub-error" role="alert">
+            {subError}
+          </div>
+        )}
+
+        <div className="sidebar-tools">
+          <div className="overview-search sidebar-search">
+            <Icon name="search" size={15} />
+            <input
+              data-testid="sidebar-search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索元素…"
+              aria-label="搜索元素"
+              spellCheck={false}
+            />
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label="清空搜索"
+                title="清空搜索"
+                onClick={() => setQuery('')}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="sidebar-list">
+          {filteredRows.map((row) => {
+            const hidden = !visible.has(row.name);
+            const ref: ElementRef = { type: typeName, name: row.name };
+            const isSelected =
+              selected !== null && selected.type === typeName && selected.name === row.name;
+            return (
+              <div
+                key={row.name}
+                className={`sidebar-item${isSelected ? ' is-selected' : ''}${
+                  hidden ? ' is-hidden' : ''
+                }`}
+                data-testid="sidebar-item"
+                data-element-type={typeName}
+                data-element-name={row.name}
+                style={{ '--accent': color } as CSSProperties}
+              >
+                <button
+                  type="button"
+                  className="sidebar-item-main"
+                  aria-label={`选择「${row.name}」`}
+                  title={row.summary === '无字段' ? row.name : `${row.name} · ${row.summary}`}
+                  onClick={() => onSelect(ref)}
+                >
+                  <span className="library-icon">
+                    <Icon name={icon} size={15} />
+                  </span>
+                  <span className="sidebar-item-text">
+                    <span className="sidebar-item-title-row">
+                      <span className="sidebar-item-title" title={row.name}>
+                        {row.name}
+                      </span>
+                      {hidden && <span className="sidebar-hidden-tag">未显示</span>}
+                    </span>
+                    <span className="sidebar-item-sub">{row.summary}</span>
+                  </span>
+                </button>
+
+                <div className="sidebar-item-actions">
+                  <button
+                    type="button"
+                    className={`sidebar-action${hidden ? ' is-hidden-on' : ''}`}
+                    data-testid="sidebar-toggle-visible"
+                    aria-label={`${hidden ? '显示' : '隐藏'}「${row.name}」`}
+                    aria-pressed={!hidden}
+                    title={hidden ? '在本页显示该元素' : '在本页隐藏该元素'}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onToggleVisible(ref);
+                    }}
+                  >
+                    <Icon name={hidden ? 'eyeOff' : 'eye'} size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="sidebar-action sidebar-action-delete"
+                    data-testid="sidebar-delete"
+                    aria-label={`删除「${row.name}」`}
+                    title={`删除「${row.name}」`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onDelete(ref);
+                    }}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+
+          {filteredRows.length === 0 && (
+            <div className="sidebar-empty">
+              <Icon name={normalizedQuery ? 'search' : icon} size={22} />
+              <strong>
+                {!type
+                  ? '枚举类型不存在'
+                  : normalizedQuery
+                    ? '没有找到匹配的元素'
+                    : '还没有元素'}
+              </strong>
+              <span>
+                {!type
+                  ? '请从左侧重新选择枚举类型。'
+                  : normalizedQuery
+                    ? '换个关键词，或直接添加一个新元素。'
+                    : `点击下方「${addLabel}」创建第一个元素。`}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="sidebar-bottom">
+          <button
+            type="button"
+            className="btn btn-primary sidebar-add"
+            data-testid="sidebar-add"
+            disabled={!type}
+            aria-label={addLabel}
+            onClick={onAdd}
+          >
+            <Icon name="plus" size={16} strokeWidth={2.2} />
+            <span>{addLabel}</span>
+          </button>
+        </div>
+      </aside>
+    </>
+  );
+}

@@ -1,0 +1,998 @@
+/* ─────────────────────────────────────────────────────────────
+   通用枚举检查器（右栏）控件样式。
+   复用 styles.css 里的 .side-panel / .panel-head / .panel-body /
+   .field / .field-label / .field-error / .input / .btn / .icon-btn /
+   .row-remove / .link-btn 等基础样式；新增控件统一用 `loom-` 前缀。
+   所有颜色走主题变量，浅色主题下用 html[data-theme='light'] 覆盖。
+   ───────────────────────────────────────────────────────────── */
+
+/* ── 头部 / 工具栏 ─────────────────────────────────────────── */
+.loom-inspector-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  letter-spacing: 0.06em;
+}
+
+.loom-type-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.08);
+}
+
+.loom-eyebrow-type {
+  color: var(--text-2);
+  letter-spacing: 0.12em;
+}
+
+.loom-eyebrow-sep {
+  opacity: 0.5;
+}
+
+/* ── 标题行：文字标题 + 笔形编辑按钮（旧版 .panel-title-row 风格） ── */
+.panel-title-row.loom-title-row {
+  min-width: 0;
+  min-height: 28px;
+}
+
+/* 长名称用省略号收住，不把笔按钮挤出头部；完整名称在 title 提示里。 */
+.panel-title-row.loom-title-row .panel-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 笔按钮：视觉上仍是安静的小图标，点击区放到 28×28。 */
+.panel-title-edit.loom-title-edit {
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border-radius: 8px;
+  color: var(--text-3);
+}
+
+.panel-title-edit.loom-title-edit:hover {
+  color: var(--text);
+}
+
+.loom-title-input {
+  width: 100%;
+}
+
+.loom-name-input {
+  margin-top: 0;
+}
+
+.loom-name-error {
+  margin-top: 5px;
+}
+
+.loom-close {
+  margin-top: 1px;
+}
+
+.loom-inspector-body {
+  padding-top: 12px;
+}
+
+.loom-inspector-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.loom-visibility {
+  display: inline-flex;
+  align-items: center;
+  flex: 1;
+  gap: 5px;
+  min-width: 82px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.loom-visibility-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.loom-visibility.is-visible {
+  color: var(--text-2);
+}
+
+.loom-visibility.is-visible .loom-visibility-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px rgba(200, 243, 107, 0.16);
+}
+
+.btn.loom-toolbar-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  gap: 4px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+/* ── 字段框架 ─────────────────────────────────────────────── */
+.loom-field-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.loom-inspector-field {
+  gap: 5px;
+  margin-bottom: 15px;
+}
+
+.loom-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-label.loom-field-label {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.loom-field-type {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-3);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.loom-field-hint {
+  margin-top: -2px;
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.loom-empty-hint {
+  padding: 10px 11px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 9px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* ── 整数 / 步进器 ─────────────────────────────────────────── */
+.loom-integer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.input-suffix.stepper.loom-stepper > .input {
+  padding: 0 31px 0 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.loom-stepper .stepper-buttons {
+  right: 3px;
+  gap: 1px;
+}
+
+.loom-stepper .stepper-btn {
+  width: 20px;
+  height: 15px;
+  border-radius: 4px;
+}
+
+.loom-stepper .stepper-btn::before {
+  display: none;
+}
+
+.loom-stepper .stepper-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+/* ── 小数滑动条 ───────────────────────────────────────────── */
+.loom-decimal {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.loom-decimal-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.loom-decimal-value {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.032);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.loom-decimal-number {
+  flex: none;
+  width: 92px;
+  height: 30px;
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.loom-slider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 22px;
+}
+
+.loom-slider-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.09);
+  pointer-events: none;
+}
+
+.loom-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, rgba(200, 243, 107, 0.4), var(--accent));
+  pointer-events: none;
+}
+
+.loom-slider-ticks {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 12px;
+  margin-top: -6px;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.loom-slider-tick {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 12px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: rgba(238, 242, 248, 0.32);
+}
+
+.loom-slider-input {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.loom-slider-input:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.loom-slider-input::-webkit-slider-runnable-track {
+  height: 4px;
+  background: transparent;
+}
+
+.loom-slider-input::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 2px solid #151b24;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px rgba(200, 243, 107, 0.45), 0 2px 6px rgba(0, 0, 0, 0.35);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.loom-slider-input::-moz-range-track {
+  height: 4px;
+  background: transparent;
+}
+
+.loom-slider-input::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border: 2px solid #151b24;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px rgba(200, 243, 107, 0.45);
+}
+
+/* ── 字符串 ───────────────────────────────────────────────── */
+.loom-string {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.loom-string-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.loom-string-row > .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.loom-char-count {
+  flex: none;
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.loom-textarea {
+  min-height: 84px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.loom-string-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -2px;
+}
+
+/* ── 布尔开关 ─────────────────────────────────────────────── */
+.loom-boolean {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.loom-switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.07);
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.loom-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  transition: transform 0.15s, background 0.15s;
+}
+
+.loom-switch.is-on {
+  border-color: rgba(200, 243, 107, 0.55);
+  background: rgba(200, 243, 107, 0.28);
+}
+
+.loom-switch.is-on .loom-switch-thumb {
+  background: var(--accent);
+  transform: translateX(18px);
+}
+
+.loom-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.loom-switch-label {
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+/* ── 枚举 combobox ────────────────────────────────────────── */
+.loom-enum {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.loom-enum-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.loom-combo-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.loom-enum .loom-combo-input {
+  padding-right: 28px;
+  text-overflow: ellipsis;
+}
+
+.loom-combo-toggle {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--text-3);
+  transform: translateY(-50%);
+  transition: background 0.12s, color 0.12s;
+}
+
+.loom-combo-toggle:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.loom-combo-toggle:disabled {
+  opacity: 0.4;
+}
+
+.loom-reveal-btn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font-size: 10.5px;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.loom-reveal-btn:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.075);
+  color: var(--text);
+}
+
+.loom-combo-list {
+  position: absolute;
+  z-index: 40;
+  left: 0;
+  right: 0;
+  top: 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 190px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(16px) saturate(1.15);
+}
+
+.loom-combo-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+  transition: background 0.1s, color 0.1s;
+}
+
+.loom-combo-option:hover,
+.loom-combo-option.is-active {
+  background: rgba(200, 243, 107, 0.12);
+  color: var(--text);
+}
+
+.loom-combo-option.is-active {
+  font-weight: 600;
+}
+
+.loom-combo-option-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loom-combo-empty {
+  padding: 7px 8px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.loom-combo-hint {
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+/* ── 文件地址 ─────────────────────────────────────────────── */
+.loom-file {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.loom-file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.loom-file-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.btn.loom-file-btn {
+  flex: none;
+  height: 36px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.icon-btn.loom-file-reveal {
+  flex: none;
+  width: 30px;
+  height: 32px;
+}
+
+.loom-file-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.loom-file-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.loom-file-status i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.loom-file-status.is-exists {
+  color: #b9de7b;
+}
+
+.loom-file-status.is-exists i {
+  background: #b9de7b;
+}
+
+.loom-file-status.is-missing {
+  color: #ffc27a;
+}
+
+.loom-file-status.is-missing i {
+  background: #ffc27a;
+}
+
+.loom-file-status.is-error {
+  color: #ff9d9d;
+}
+
+.loom-file-status.is-error i {
+  background: #ff9d9d;
+}
+
+.loom-file-status.is-checking i {
+  animation: loom-pulse 1s ease-in-out infinite;
+}
+
+.loom-file-root {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 10px;
+  opacity: 0.82;
+}
+
+.loom-file-note {
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+/* ── 数组 / 字典列表 ──────────────────────────────────────── */
+.loom-array,
+.loom-dict {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.loom-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.loom-list-count {
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.loom-list-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -1px;
+}
+
+.link-btn.loom-add-btn {
+  height: 24px;
+  margin-right: -4px;
+  gap: 3px;
+  font-size: 11px;
+}
+
+.loom-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.loom-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) 26px;
+  align-items: start;
+  gap: 5px;
+  padding: 4px 3px 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.022);
+  transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+}
+
+.loom-dict-row {
+  grid-template-columns: 12px minmax(0, 0.92fr) minmax(0, 1.1fr) 26px;
+}
+
+.loom-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.loom-row.is-dragging {
+  border-color: rgba(200, 243, 107, 0.35);
+  background: rgba(200, 243, 107, 0.06);
+  opacity: 0.55;
+}
+
+.loom-row.is-drop-target {
+  border-color: rgba(200, 243, 107, 0.45);
+  box-shadow: inset 0 2px 0 rgba(200, 243, 107, 0.65);
+}
+
+.loom-row.is-pending {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: transparent;
+}
+
+.loom-drag-handle {
+  flex: none;
+  width: 12px;
+  height: 26px;
+  margin-top: 5px;
+  border-radius: 4px;
+  background-image: radial-gradient(circle, currentColor 1px, transparent 1.2px);
+  background-size: 6px 6px;
+  background-position: 0 1px;
+  color: var(--text-3);
+  cursor: grab;
+  opacity: 0.45;
+  transition: opacity 0.12s;
+}
+
+.loom-row:hover .loom-drag-handle {
+  opacity: 0.9;
+}
+
+.loom-drag-handle:active {
+  cursor: grabbing;
+}
+
+.loom-drag-handle.is-disabled {
+  visibility: hidden;
+}
+
+.loom-row-control,
+.loom-dict-key,
+.loom-dict-value {
+  min-width: 0;
+}
+
+.loom-dict-key-input {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.loom-row .field-error {
+  font-size: 10.5px;
+}
+
+.row-remove.loom-row-remove {
+  width: 26px;
+  height: 32px;
+  margin-top: 2px;
+  border-radius: 7px;
+  align-self: start;
+}
+
+.loom-pending-value {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 4px;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+@keyframes loom-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ── 浅色主题 ─────────────────────────────────────────────── */
+html[data-theme='light'] .loom-type-dot {
+  box-shadow: 0 0 0 2px rgba(24, 35, 52, 0.08);
+}
+
+html[data-theme='light'] .loom-field-type {
+  background: rgba(24, 35, 52, 0.04);
+}
+
+html[data-theme='light'] .loom-decimal-value {
+  background: rgba(24, 35, 52, 0.035);
+}
+
+html[data-theme='light'] .loom-slider-rail {
+  background: rgba(24, 35, 52, 0.12);
+}
+
+html[data-theme='light'] .loom-slider-tick {
+  background: rgba(24, 35, 52, 0.38);
+}
+
+html[data-theme='light'] .loom-slider-input::-webkit-slider-thumb {
+  border-color: #fffefb;
+  box-shadow: 0 0 0 1px rgba(97, 138, 30, 0.55), 0 2px 6px rgba(24, 35, 52, 0.22);
+}
+
+html[data-theme='light'] .loom-slider-input::-moz-range-thumb {
+  border-color: #fffefb;
+}
+
+html[data-theme='light'] .loom-switch {
+  background: rgba(24, 35, 52, 0.1);
+}
+
+html[data-theme='light'] .loom-switch-thumb {
+  background: #fffefb;
+  box-shadow: 0 1px 3px rgba(24, 35, 52, 0.22);
+}
+
+html[data-theme='light'] .loom-switch.is-on {
+  border-color: rgba(126, 168, 46, 0.65);
+  background: rgba(143, 189, 60, 0.34);
+}
+
+html[data-theme='light'] .loom-combo-toggle:hover:not(:disabled) {
+  background: rgba(24, 35, 52, 0.07);
+}
+
+html[data-theme='light'] .loom-reveal-btn {
+  background: rgba(24, 35, 52, 0.03);
+}
+
+html[data-theme='light'] .loom-reveal-btn:hover {
+  background: rgba(24, 35, 52, 0.06);
+}
+
+html[data-theme='light'] .loom-combo-list {
+  box-shadow: 0 16px 36px rgba(24, 35, 52, 0.22);
+}
+
+html[data-theme='light'] .loom-combo-option:hover,
+html[data-theme='light'] .loom-combo-option.is-active {
+  background: rgba(143, 189, 60, 0.16);
+}
+
+html[data-theme='light'] .loom-row {
+  background: rgba(24, 35, 52, 0.02);
+}
+
+html[data-theme='light'] .loom-row:hover {
+  background: rgba(24, 35, 52, 0.045);
+}
+
+html[data-theme='light'] .loom-row.is-dragging {
+  background: rgba(143, 189, 60, 0.1);
+}
+
+html[data-theme='light'] .loom-file-status.is-exists {
+  color: #5d7e22;
+}
+
+html[data-theme='light'] .loom-file-status.is-exists i {
+  background: #6f9430;
+}
+
+html[data-theme='light'] .loom-file-status.is-missing {
+  color: #9a5f12;
+}
+
+html[data-theme='light'] .loom-file-status.is-missing i {
+  background: #b47622;
+}
+
+html[data-theme='light'] .loom-file-status.is-error {
+  color: #b03a3a;
+}
+
+html[data-theme='light'] .loom-file-status.is-error i {
+  background: #b03a3a;
+}
+
+/* ── 审查修复：小数双框 / 字典键可见性 / 枚举弹层 / 字段密度 ───────── */
+/* `.input { width:100% }` 在全局样式里特异性相同，这里用两级选择器强制收窄数字框。 */
+.loom-decimal .loom-decimal-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.loom-decimal .loom-decimal-number {
+  flex: 0 0 92px;
+  width: 92px;
+  min-width: 0;
+}
+
+/* 字典行的「查看卡片」只保留图标，把宽度还给键值输入。 */
+.loom-dict-row .loom-reveal-btn,
+.loom-enum.is-compact .loom-reveal-btn {
+  flex: none;
+  width: 26px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+}
+
+.loom-dict-row .loom-reveal-btn span,
+.loom-enum.is-compact .loom-reveal-btn span {
+  display: none;
+}
+
+.loom-dict-row {
+  grid-template-columns: 12px minmax(0, 1.1fr) minmax(0, 0.9fr) 26px;
+}
+
+.loom-dict-row .loom-combo-input {
+  padding-right: 22px;
+}
+
+.loom-dict-row .loom-combo-toggle {
+  right: 1px;
+  width: 20px;
+}
+
+/* 枚举建议弹层在深色背景上不要透出下层字段文字。 */
+.loom-combo-list {
+  background: rgba(15, 19, 26, 0.985);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.075);
+}
+
+html[data-theme='light'] .loom-combo-list {
+  background: rgba(253, 251, 247, 0.99);
+  box-shadow: 0 16px 36px rgba(24, 35, 52, 0.22), 0 0 0 1px rgba(24, 35, 52, 0.08);
+}
+
+/* 字段密度：标签与提示略放大，字段间距稍微拉开。 */
+.loom-inspector-field + .loom-inspector-field {
+  margin-top: 15px;
+}
+
+.loom-inspector-field .field-label {
+  font-size: 12.5px;
+}
+
+.loom-field-type {
+  font-size: 10px;
+}
+
+.loom-field-hint {
+  font-size: 10.5px;
+  line-height: 1.45;
+}

@@ -1,0 +1,560 @@
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
+import type {
+  BooleanSpec,
+  CommitResult,
+  DecimalSpec,
+  EnumSpec,
+  FileSpec,
+  IntegerSpec,
+  LoomDoc,
+  ScalarSpec,
+  ScalarValue,
+  StringSpec,
+} from '../types';
+import { getType, orderedElementNames } from '../schema';
+import { Icon } from '../Icon';
+
+/**
+ * 表格 / 字典行内共用的「紧凑标量单元格」。
+ *
+ * 约定：
+ * - 整数 / 小数：`table-scalar-input`，合法值在输入时即时提交（App 会合并撤销步骤），
+ *   失焦 / Enter 再做一次校验提交；非法或越界值回退到原值。
+ * - 字符串 / 文件：`table-scalar-input`，输入时即时提交；文件路径统一转为正斜杠。
+ * - 布尔：`table-switch`，点击直接翻转。
+ * - 枚举：`table-enum-input` + `table-enum-option`，可输入新值（是否允许由 core 的 autoExtend
+ *   决定，失败时回退），建议列表用 portal + fixed 定位，避免被表体 / 画布 transform 裁剪。
+ */
+export interface TableScalarCellProps {
+  doc: LoomDoc;
+  spec: ScalarSpec;
+  value: ScalarValue;
+  onCommit(next: ScalarValue): CommitResult;
+  /** 输入框占位文本；不传按类型给默认值（枚举固定为「未分类」）。 */
+  placeholder?: string;
+}
+
+interface BaseCellProps {
+  doc: LoomDoc;
+  value: ScalarValue;
+  onCommit(next: ScalarValue): CommitResult;
+  placeholder?: string;
+}
+
+const stopEvent = (event: { stopPropagation(): void }): void => {
+  event.stopPropagation();
+};
+
+function numberText(value: ScalarValue): string {
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
+}
+
+function textOf(value: ScalarValue): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/** 解析数字草稿件；空串、非数字、越界一律返回 null（调用方回退）。 */
+function parseNumberDraft(raw: string, spec: IntegerSpec | DecimalSpec): number | null {
+  const text = raw.trim().replace(',', '.');
+  if (text === '') return null;
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(text)) return null;
+  const numeric = Number(text);
+  if (!Number.isFinite(numeric)) return null;
+  const next = spec.type === 'integer' ? Math.round(numeric) : numeric;
+  if (spec.min !== undefined && next < spec.min) return null;
+  if (spec.max !== undefined && next > spec.max) return null;
+  return Object.is(next, -0) ? 0 : next;
+}
+
+export function TableScalarCell(props: TableScalarCellProps) {
+  const { spec } = props;
+  if (spec.type === 'boolean') {
+    return (
+      <BooleanCell
+        doc={props.doc}
+        spec={spec}
+        value={props.value}
+        onCommit={props.onCommit}
+        placeholder={props.placeholder}
+      />
+    );
+  }
+  if (spec.type === 'enum') {
+    return (
+      <EnumCell
+        doc={props.doc}
+        spec={spec}
+        value={props.value}
+        onCommit={props.onCommit}
+        placeholder={props.placeholder}
+      />
+    );
+  }
+  if (spec.type === 'integer' || spec.type === 'decimal') {
+    return (
+      <NumericCell
+        doc={props.doc}
+        spec={spec}
+        value={props.value}
+        onCommit={props.onCommit}
+        placeholder={props.placeholder}
+      />
+    );
+  }
+  return (
+    <TextCell
+      doc={props.doc}
+      spec={spec}
+      value={props.value}
+      onCommit={props.onCommit}
+      placeholder={props.placeholder}
+    />
+  );
+}
+
+/* ── 整数 / 小数 ─────────────────────────────────────────────── */
+
+function NumericCell({ spec, value, onCommit, placeholder }: BaseCellProps & { spec: IntegerSpec | DecimalSpec }) {
+  const [draft, setDraft] = useState(() => numberText(value));
+  const [focused, setFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const suppressBlurRef = useRef(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(numberText(value));
+  }, [value, focused, spec]);
+
+  const commitDraft = (raw: string, live: boolean): boolean => {
+    const parsed = parseNumberDraft(raw, spec);
+    if (parsed === null) {
+      if (!live) setDraft(numberText(value));
+      return false;
+    }
+    if (typeof value === 'number' && parsed === value) {
+      if (!live) setDraft(numberText(value));
+      return true;
+    }
+    const result = onCommit(parsed);
+    if (!result.ok) {
+      setDraft(numberText(value));
+      return false;
+    }
+    return true;
+  };
+
+  const handleChange = (raw: string): void => {
+    setDraft(raw);
+    const parsed = parseNumberDraft(raw, spec);
+    if (parsed === null || (typeof value === 'number' && parsed === value)) return;
+    const result = onCommit(parsed);
+    if (!result.ok) setDraft(numberText(value));
+  };
+
+  const handleBlur = (): void => {
+    if (suppressBlurRef.current) {
+      suppressBlurRef.current = false;
+      setFocused(false);
+      return;
+    }
+    commitDraft(draft, false);
+    setFocused(false);
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const ok = commitDraft(draft, false);
+      if (ok) {
+        suppressBlurRef.current = true;
+        inputRef.current?.blur();
+        setFocused(false);
+      } else {
+        setDraft(numberText(value));
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setDraft(numberText(value));
+      suppressBlurRef.current = true;
+      inputRef.current?.blur();
+      setFocused(false);
+    }
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      inputMode={spec.type === 'integer' ? 'numeric' : 'decimal'}
+      className="loom-table-input"
+      data-testid="table-scalar-input"
+      value={draft}
+      placeholder={placeholder ?? '—'}
+      spellCheck={false}
+      autoComplete="off"
+      aria-label="数值"
+      onFocus={() => setFocused(true)}
+      onBlur={handleBlur}
+      onChange={(event) => handleChange(event.target.value)}
+      onKeyDown={handleKeyDown}
+      onPointerDown={stopEvent}
+    />
+  );
+}
+
+/* ── 字符串 / 文件路径 ─────────────────────────────────────── */
+
+function TextCell({ spec, value, onCommit, placeholder }: BaseCellProps & { spec: StringSpec | FileSpec }) {
+  const [draft, setDraft] = useState(() => textOf(value));
+  const [focused, setFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const suppressBlurRef = useRef(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(textOf(value));
+  }, [value, focused, spec]);
+
+  const normalize = (raw: string): string => {
+    let next = raw;
+    if (spec.type === 'file') next = next.replace(/\\/g, '/');
+    if (spec.type === 'string' && spec.maxLength !== undefined && spec.maxLength >= 0) {
+      next = next.slice(0, spec.maxLength);
+    }
+    return next;
+  };
+
+  const commitDraft = (raw: string): boolean => {
+    const next = normalize(raw);
+    if (next === textOf(value)) {
+      setDraft(textOf(value));
+      return true;
+    }
+    const result = onCommit(next);
+    if (!result.ok) {
+      setDraft(textOf(value));
+      return false;
+    }
+    return true;
+  };
+
+  const handleChange = (raw: string): void => {
+    const next = normalize(raw);
+    setDraft(next);
+    if (next === textOf(value)) return;
+    const result = onCommit(next);
+    if (!result.ok) setDraft(textOf(value));
+  };
+
+  const handleBlur = (): void => {
+    if (suppressBlurRef.current) {
+      suppressBlurRef.current = false;
+      setFocused(false);
+      return;
+    }
+    commitDraft(draft);
+    setFocused(false);
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const ok = commitDraft(draft);
+      if (ok) {
+        suppressBlurRef.current = true;
+        inputRef.current?.blur();
+        setFocused(false);
+      } else {
+        setDraft(textOf(value));
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setDraft(textOf(value));
+      suppressBlurRef.current = true;
+      inputRef.current?.blur();
+      setFocused(false);
+    }
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      className="loom-table-input"
+      data-testid="table-scalar-input"
+      value={draft}
+      placeholder={placeholder ?? '—'}
+      spellCheck={false}
+      autoComplete="off"
+      maxLength={spec.type === 'string' ? spec.maxLength : undefined}
+      aria-label={spec.type === 'file' ? '文件路径' : '文本'}
+      onFocus={() => setFocused(true)}
+      onBlur={handleBlur}
+      onChange={(event) => handleChange(event.target.value)}
+      onKeyDown={handleKeyDown}
+      onPointerDown={stopEvent}
+    />
+  );
+}
+
+/* ── 布尔 ───────────────────────────────────────────────────── */
+
+function BooleanCell({ spec, value, onCommit }: BaseCellProps & { spec: BooleanSpec }) {
+  const checked = value === true;
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={checked ? '是，点击切换为否' : '否，点击切换为是'}
+      title={checked ? '是' : '否'}
+      className="loom-table-switch"
+      data-testid="table-switch"
+      data-spec={spec.type}
+      onPointerDown={stopEvent}
+      onClick={(event) => {
+        event.stopPropagation();
+        onCommit(!checked);
+      }}
+    />
+  );
+}
+
+/* ── 枚举 combobox ─────────────────────────────────────────── */
+
+interface MenuPosition {
+  left: number;
+  top: number;
+  width: number;
+}
+
+const ENUM_OPTION_LIMIT = 200;
+
+function EnumCell({ doc, spec, value, onCommit, placeholder }: BaseCellProps & { spec: EnumSpec }) {
+  const currentText = textOf(value);
+  const [draft, setDraft] = useState(currentText);
+  const [focused, setFocused] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [menuPos, setMenuPos] = useState<MenuPosition | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const suppressBlurRef = useRef(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(currentText);
+  }, [currentText, focused]);
+
+  const target = getType(doc, spec.enumType);
+  const allNames = target ? orderedElementNames(target) : [];
+  const lowered = query.trim().toLowerCase();
+  const filtered = lowered ? allNames.filter((name) => name.toLowerCase().includes(lowered)) : allNames;
+  const options = filtered.slice(0, ENUM_OPTION_LIMIT);
+  const optionsLengthRef = useRef(options.length);
+  optionsLengthRef.current = options.length;
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuPos(null);
+      return;
+    }
+    const update = (): void => {
+      const input = inputRef.current;
+      if (!input) return;
+      const rect = input.getBoundingClientRect();
+      const width = Math.min(Math.max(rect.width, 160), Math.max(160, window.innerWidth - 16));
+      const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
+      const estimate = Math.min(200, optionsLengthRef.current * 26 + 8);
+      let top = rect.bottom + 3;
+      if (top + estimate > window.innerHeight - 8) {
+        top = Math.max(8, rect.top - 3 - estimate);
+      }
+      setMenuPos({ left, top, width });
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [open, query, doc, spec.enumType]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const item = menu.querySelector<HTMLElement>(`[data-loom-enum-index="${activeIndex}"]`);
+    item?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, open]);
+
+  const commitText = (raw: string): boolean => {
+    const next = raw.trim();
+    if (next === currentText) {
+      setDraft(currentText);
+      setOpen(false);
+      return true;
+    }
+    const result = onCommit(next);
+    if (!result.ok) {
+      setDraft(currentText);
+      setOpen(false);
+      return false;
+    }
+    setDraft(next);
+    setOpen(false);
+    return true;
+  };
+
+  const openMenu = (): void => {
+    setQuery('');
+    setActiveIndex(-1);
+    setOpen(true);
+  };
+
+  const handleFocus = (): void => {
+    setFocused(true);
+    setDraft(currentText);
+    openMenu();
+  };
+
+  const handleChange = (raw: string): void => {
+    setDraft(raw);
+    setQuery(raw);
+    setActiveIndex(-1);
+    setOpen(true);
+  };
+
+  const handleBlur = (): void => {
+    if (suppressBlurRef.current) {
+      suppressBlurRef.current = false;
+      setFocused(false);
+      setOpen(false);
+      return;
+    }
+    commitText(draft);
+    setFocused(false);
+    setOpen(false);
+  };
+
+  const finishWithSuccess = (): void => {
+    suppressBlurRef.current = true;
+    inputRef.current?.blur();
+    setFocused(false);
+  };
+
+  const chooseOption = (name: string): void => {
+    if (commitText(name)) finishWithSuccess();
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const chosen = open && activeIndex >= 0 && options[activeIndex] ? options[activeIndex] : draft;
+      if (commitText(chosen)) finishWithSuccess();
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (options.length === 0) return;
+      event.preventDefault();
+      if (!open) {
+        openMenu();
+        setActiveIndex(event.key === 'ArrowDown' ? 0 : options.length - 1);
+        return;
+      }
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      setActiveIndex((previous) => {
+        if (previous < 0) return delta > 0 ? 0 : options.length - 1;
+        return (previous + delta + options.length) % options.length;
+      });
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setDraft(currentText);
+      setOpen(false);
+      suppressBlurRef.current = true;
+      inputRef.current?.blur();
+      setFocused(false);
+    }
+  };
+
+  return (
+    <>
+      <input
+        ref={inputRef}
+        type="text"
+        role="combobox"
+        aria-expanded={open}
+        aria-autocomplete="list"
+        aria-label="枚举值"
+        className="loom-table-input"
+        data-testid="table-enum-input"
+        value={draft}
+        placeholder={placeholder ?? '未分类'}
+        spellCheck={false}
+        autoComplete="off"
+        onFocus={handleFocus}
+        onBlur={handleBlur}
+        onChange={(event) => handleChange(event.target.value)}
+        onKeyDown={handleKeyDown}
+        onClick={() => {
+          if (!open) openMenu();
+        }}
+        onPointerDown={stopEvent}
+      />
+      {open && menuPos
+        ? createPortal(
+            <div
+              ref={menuRef}
+              className="loom-table-popover loom-table-enum-menu"
+              data-testid="table-enum-menu"
+              style={{ left: menuPos.left, top: menuPos.top, width: menuPos.width }}
+              onPointerDown={stopEvent}
+              onMouseDown={stopEvent}
+              onClick={stopEvent}
+              onDoubleClick={stopEvent}
+              onContextMenu={stopEvent}
+              onWheel={stopEvent}
+            >
+              {options.length === 0 ? (
+                <div className="loom-table-enum-empty">
+                  {!target ? '目标枚举不存在' : allNames.length === 0 ? '该枚举还没有元素' : '没有匹配的元素'}
+                </div>
+              ) : (
+                options.map((name, index) => (
+                  <button
+                    key={name}
+                    type="button"
+                    role="option"
+                    aria-selected={name === currentText}
+                    className={`loom-table-enum-option${index === activeIndex ? ' is-active' : ''}${
+                      name === currentText ? ' is-current' : ''
+                    }`}
+                    data-testid="table-enum-option"
+                    data-value={name}
+                    data-loom-enum-index={index}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      chooseOption(name);
+                    }}
+                  >
+                    <span className="loom-table-enum-option-text">{name}</span>
+                    {name === currentText ? <Icon name="check" size={11} /> : null}
+                  </button>
+                ))
+              )}
+              {filtered.length > options.length ? (
+                <div className="loom-table-enum-more">还有 {filtered.length - options.length} 项，继续输入筛选</div>
+              ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
+  );
+}

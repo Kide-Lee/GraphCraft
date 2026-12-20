@@ -13,13 +13,13 @@
   "description": "配方织机 — 一张无边画布，把原料、建筑与产物织成清晰的生产网。",
   "scripts": {
     "dev": "npm run electron:start",
-    "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build",
+    "typecheck": "node scripts/typecheck.mjs",
+    "build": "node scripts/typecheck.mjs && vite build",
     "start": "npm run electron:start",
     "electron:start": "npm run build && node scripts/start-electron.mjs",
     "electron:pack": "npm run build && electron-builder --dir",
     "electron:build": "npm run build && electron-builder",
-    "test:electron": "npm run build && node tests/electron-smoke.mjs"
+    "test:electron": "npm run build && node tests/loom-smoke.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

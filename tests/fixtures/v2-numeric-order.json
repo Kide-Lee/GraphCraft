@@ -1,0 +1,116 @@
+{
+  "name": "数字顺序夹具",
+  "types": {
+    "物品": {},
+    "配方": {},
+    "建筑": {},
+    "物品类型": {},
+    "配方类型": {},
+    "建筑类型": {},
+    "7": {
+      "x": {
+        "选择": "b"
+      }
+    },
+    "100": {
+      "b": { "数值": 1 },
+      "2": { "数值": 2 },
+      "a": { "数值": 3 },
+      "1": { "数值": 4 },
+      "r5": { "数值": 5 },
+      "r6": { "数值": 6 },
+      "r7": { "数值": 7 },
+      "r8": { "数值": 8 },
+      "r9": { "数值": 9 },
+      "r10": { "数值": 10 },
+      "r11": { "数值": 11 },
+      "r12": { "数值": 12 },
+      "r13": { "数值": 13 },
+      "r14": { "数值": 14 },
+      "r15": { "数值": 15 },
+      "r16": { "数值": 16 }
+    }
+  },
+  "editor": {
+    "format": "recipe-loom",
+    "version": 2,
+    "schema": {
+      "物品": { "builtin": true, "card": true, "cardFields": ["物品类型"], "fields": [] },
+      "配方": { "builtin": true, "card": true, "cardFields": ["配方类型", "生产建筑", "每批耗时"], "fields": [] },
+      "建筑": { "builtin": true, "card": true, "cardFields": ["建筑类型"], "fields": [] },
+      "物品类型": { "builtin": true, "card": false, "cardFields": [], "fields": [] },
+      "配方类型": { "builtin": true, "card": false, "cardFields": [], "fields": [] },
+      "建筑类型": { "builtin": true, "card": false, "cardFields": [], "fields": [] },
+      "7": {
+        "builtin": false,
+        "card": true,
+        "cardFields": ["选择"],
+        "fields": [
+          {
+            "name": "选择",
+            "type": "enum",
+            "enumType": "100",
+            "autoExtend": false,
+            "allowCycle": true,
+            "direction": "out",
+            "default": "b"
+          }
+        ]
+      },
+      "100": {
+        "builtin": false,
+        "card": true,
+        "cardFields": ["数值"],
+        "fields": [
+          {
+            "name": "数值",
+            "type": "integer",
+            "min": 0,
+            "max": 99,
+            "step": 1,
+            "default": 0
+          }
+        ]
+      }
+    },
+    "order": {
+      "types": ["物品", "配方", "建筑", "物品类型", "配方类型", "建筑类型", "7", "100"],
+      "elements": [
+        { "type": "物品", "names": [] },
+        { "type": "配方", "names": [] },
+        { "type": "建筑", "names": [] },
+        { "type": "物品类型", "names": [] },
+        { "type": "配方类型", "names": [] },
+        { "type": "建筑类型", "names": [] },
+        { "type": "7", "names": ["x"] },
+        {
+          "type": "100",
+          "names": ["b", "2", "a", "1", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16"]
+        }
+      ]
+    },
+    "sheets": [
+      {
+        "id": "sheet-num",
+        "name": "数字页",
+        "viewport": { "x": 0, "y": 0, "zoom": 1 },
+        "visible": { "100": ["b"] },
+        "positions": { "100": { "b": { "x": 500, "y": 120 } } },
+        "tables": [
+          {
+            "id": "table-num",
+            "enumType": "100",
+            "columnOrder": ["数值"],
+            "hiddenColumns": [],
+            "rowOrder": ["b", "2", "a", "1", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16"],
+            "hiddenRows": [],
+            "x": 200,
+            "y": 120
+          }
+        ]
+      }
+    ],
+    "activeSheetId": "sheet-num",
+    "ui": { "sidebarOpen": true, "activeType": "100" }
+  }
+}

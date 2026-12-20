@@ -1,0 +1,140 @@
+/**
+ * 标量控件分发器：按 ScalarSpec.type 渲染对应的单个控件。
+ * 数组元素、字典键值、顶层标量字段都复用它，`anchorId` 决定控件的 data-testid 前缀。
+ */
+
+import type {
+  BooleanSpec,
+  CommitResult,
+  DecimalSpec,
+  ElementRef,
+  EnumSpec,
+  FileSpec,
+  IntegerSpec,
+  LoomDoc,
+  ScalarSpec,
+  ScalarValue,
+  StringSpec,
+} from '../../types';
+import { IntegerField } from './IntegerField';
+import { DecimalField } from './DecimalField';
+import { StringField } from './StringField';
+import { BooleanField } from './BooleanField';
+import { EnumField } from './EnumField';
+import { FilePathField } from './FilePathField';
+
+export interface ScalarValueControlProps {
+  spec: ScalarSpec;
+  doc: LoomDoc;
+  value: ScalarValue;
+  projectDir: string;
+  projectSaved: boolean;
+  /** 控件 data-testid 前缀；主输入框会使用该值或 `${anchorId}-input`。 */
+  anchorId: string;
+  ariaLabel: string;
+  /** 顶层枚举字段的「查看卡片」按钮 testid。 */
+  revealTestId?: string;
+  compact?: boolean;
+  disabled?: boolean;
+  onCommit(next: ScalarValue): CommitResult;
+  onRevealElement?(ref: ElementRef): void;
+}
+
+function numberValue(spec: IntegerSpec | DecimalSpec, value: ScalarValue): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : spec.default;
+}
+
+function stringValue(spec: StringSpec | EnumSpec | FileSpec, value: ScalarValue): string {
+  return typeof value === 'string' ? value : spec.default;
+}
+
+export function ScalarValueControl(props: ScalarValueControlProps) {
+  const { spec, value, anchorId, ariaLabel, compact, disabled, onCommit, onRevealElement } = props;
+
+  switch (spec.type) {
+    case 'integer':
+      return (
+        <IntegerField
+          doc={props.doc}
+          spec={spec}
+          value={numberValue(spec, value)}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
+          compact={compact}
+          disabled={disabled}
+          onCommit={onCommit}
+        />
+      );
+    case 'decimal':
+      return (
+        <DecimalField
+          doc={props.doc}
+          spec={spec}
+          value={numberValue(spec, value)}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
+          compact={compact}
+          disabled={disabled}
+          onCommit={onCommit}
+        />
+      );
+    case 'string':
+      return (
+        <StringField
+          doc={props.doc}
+          spec={spec}
+          value={stringValue(spec, value)}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
+          compact={compact}
+          disabled={disabled}
+          onCommit={onCommit}
+        />
+      );
+    case 'boolean':
+      return (
+        <BooleanField
+          doc={props.doc}
+          spec={spec}
+          value={value === true}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
+          compact={compact}
+          disabled={disabled}
+          onCommit={onCommit}
+        />
+      );
+    case 'enum':
+      return (
+        <EnumField
+          doc={props.doc}
+          spec={spec}
+          value={stringValue(spec, value)}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
+          revealTestId={props.revealTestId}
+          compact={compact}
+          disabled={disabled}
+          onCommit={onCommit}
+          onRevealElement={onRevealElement}
+        />
+      );
+    case 'file':
+      return (
+        <FilePathField
+          doc={props.doc}
+          spec={spec}
+          value={stringValue(spec, value)}
+          projectDir={props.projectDir}
+          projectSaved={props.projectSaved}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
+          compact={compact}
+          disabled={disabled}
+          onCommit={onCommit}
+        />
+      );
+    default:
+      return null;
+  }
+}

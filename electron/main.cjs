@@ -25,6 +25,7 @@ const { fileURLToPath } = require('node:url');
 const APP_ID = 'com.recipeloom.app';
 const APP_TITLE = '配方织机 · Recipe Loom';
 const MAX_EXPORT_BYTES = 256 * 1024 * 1024;
+const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
 
 // 冒烟测试或便携数据目录可以在启动前覆盖 userData 位置。
 if (process.env.RECIPE_LOOM_USER_DATA_DIR) {
@@ -97,7 +98,116 @@ function sanitizeExportName(raw, extension) {
   return `${stem}${suffix}`;
 }
 
+/** 返回给渲染层的路径统一使用正斜杠；Windows 盘符保留为大写。 */
+function forwardSlashes(value) {
+  const normalized = String(value).replace(/\\/g, '/');
+  return /^[a-z]:\//i.test(normalized) ? normalized[0].toUpperCase() + normalized.slice(1) : normalized;
+}
+
+function readUserPath(raw, fallback = '') {
+  if (typeof raw !== 'string') return fallback;
+  const value = raw.trim();
+  if (!value || value.length > 4096 || value.includes('\u0000')) return fallback;
+  return value;
+}
+
+/** 文件类型过滤：只接受字母数字扩展名；非法项忽略。 */
+function sanitizeExtensions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const cleaned = entry.trim().replace(/^\.+/, '').toLowerCase();
+    if (!cleaned || cleaned.length > 16 || !/^[a-z0-9][a-z0-9+_-]*$/.test(cleaned)) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    result.push(cleaned);
+    if (result.length >= 24) break;
+  }
+  return result;
+}
+
 function registerIpc() {
+  /** 新渲染层先选导出路径、再让主进程校验 token 后写入，便于导出前按新目录重定位文件地址。 */
+  const pendingExports = new Map();
+
+  ipcMain.handle('recipe-loom:prepare-export', async (event, rawOptions) => {
+    const win = windowFor(event);
+    if (!win) throw new Error('不允许从当前页面导出文件');
+    const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
+    const kind = options.kind === 'json' || options.kind === 'png' ? options.kind : '';
+    const spec = kind ? EXPORT_SPECS[kind] : null;
+    if (!spec) throw new Error('不支持的导出类型');
+    const suggestedName = sanitizeExportName(options.suggestedName, spec.extension);
+    const result = await dialog.showSaveDialog(win, {
+      title: spec.title,
+      buttonLabel: '保存',
+      defaultPath: path.join(app.getPath('downloads'), suggestedName),
+      filters: [{ name: spec.filterName, extensions: [spec.extension] }],
+      properties: ['showOverwriteConfirmation', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePath) return null;
+    const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    pendingExports.set(token, { filePath: result.filePath, kind, win });
+    if (pendingExports.size > 16) {
+      const oldest = pendingExports.keys().next().value;
+      if (oldest) pendingExports.delete(oldest);
+    }
+    return { token, filePath: forwardSlashes(result.filePath) };
+  });
+
+  ipcMain.handle('recipe-loom:write-export', async (event, rawPayload) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面写入文件');
+    const payload = rawPayload && typeof rawPayload === 'object' ? rawPayload : {};
+    const token = typeof payload.token === 'string' ? payload.token : '';
+    const pending = pendingExports.get(token);
+    if (!pending || pending.win !== mainWindow) throw new Error('导出位置已失效，请重新选择');
+    pendingExports.delete(token);
+    const data = payload.data;
+    if (!(data instanceof Uint8Array)) throw new Error('导出内容无效');
+    if (data.byteLength === 0) throw new Error('导出内容为空');
+    if (data.byteLength > MAX_EXPORT_BYTES) throw new Error('导出内容过大');
+    try {
+      await fs.promises.writeFile(pending.filePath, data);
+    } catch (error) {
+      console.error('[recipe-loom] 写入导出文件失败:', error);
+      throw new Error('无法写入所选位置，请检查文件夹权限后重试');
+    }
+    return { saved: true, filePath: forwardSlashes(pending.filePath) };
+  });
+
+  ipcMain.handle('recipe-loom:open-project', async (event) => {
+    const win = windowFor(event);
+    if (!win) throw new Error('不允许从当前页面打开文件');
+    const result = await dialog.showOpenDialog(win, {
+      title: '打开配方织机工程',
+      buttonLabel: '打开',
+      properties: ['openFile'],
+      filters: [
+        { name: '配方织机 JSON 工程', extensions: ['json'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) return null;
+    const filePath = result.filePaths[0];
+    let stat;
+    try {
+      stat = await fs.promises.stat(filePath);
+    } catch {
+      throw new Error('无法读取所选文件');
+    }
+    if (!stat.isFile()) throw new Error('所选位置不是文件');
+    if (stat.size > MAX_IMPORT_BYTES) throw new Error('文件超过 8 MB，无法打开');
+    let text;
+    try {
+      text = await fs.promises.readFile(filePath, 'utf8');
+    } catch {
+      throw new Error('无法读取所选文件');
+    }
+    return { path: forwardSlashes(filePath), text };
+  });
+
   ipcMain.handle('recipe-loom:save-export', async (event, rawOptions) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) {
       throw new Error('不允许从当前页面保存文件');
@@ -127,7 +237,7 @@ function registerIpc() {
       console.error('[recipe-loom] 写入导出文件失败:', error);
       throw new Error('无法写入所选位置，请检查文件夹权限后重试');
     }
-    return { saved: true };
+    return { saved: true, filePath: forwardSlashes(result.filePath) };
   });
 
   const windowFor = (event) => {
@@ -155,6 +265,104 @@ function registerIpc() {
     if (!win || win.isDestroyed()) return;
     win.webContents.toggleDevTools();
   });
+
+  /**
+   * 文件地址字段使用的窄接口：只提供“选文件 / 选目录 / 查询存在性 / 在文件管理器中显示”
+   * 与默认工程目录，不暴露任意文件读写。
+   */
+  ipcMain.handle('recipe-loom:pick-file', async (event, rawOptions) => {
+    const win = windowFor(event);
+    if (!win) throw new Error('不允许从当前页面选择文件');
+    const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
+    const extensions = sanitizeExtensions(options.extensions);
+    const defaultPath = readUserPath(options.defaultPath);
+    const title =
+      typeof options.title === 'string' && options.title.trim()
+        ? options.title.trim().slice(0, 80)
+        : '选择文件';
+    const result = await dialog.showOpenDialog(win, {
+      title,
+      buttonLabel: '选择',
+      defaultPath: defaultPath || undefined,
+      properties: ['openFile'],
+      filters:
+        extensions.length > 0
+          ? [
+              { name: '允许的文件类型', extensions },
+              { name: '所有文件', extensions: ['*'] },
+            ]
+          : undefined,
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) return null;
+    return forwardSlashes(result.filePaths[0]);
+  });
+
+  ipcMain.handle('recipe-loom:pick-directory', async (event, rawOptions) => {
+    const win = windowFor(event);
+    if (!win) throw new Error('不允许从当前页面选择目录');
+    const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
+    const defaultPath = readUserPath(options.defaultPath);
+    const title =
+      typeof options.title === 'string' && options.title.trim()
+        ? options.title.trim().slice(0, 80)
+        : '选择目录';
+    const result = await dialog.showOpenDialog(win, {
+      title,
+      buttonLabel: '选择目录',
+      defaultPath: defaultPath || undefined,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) return null;
+    return forwardSlashes(result.filePaths[0]);
+  });
+
+  ipcMain.handle('recipe-loom:path-stat', async (event, rawPath) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面查询文件');
+    const target = readUserPath(rawPath);
+    // 渲染层负责把字段值按其根目录解析成绝对路径；这里只接受绝对路径，
+    // 避免相对路径被主进程按 cwd 静默解析。
+    if (!target || !path.isAbsolute(target)) {
+      return { exists: false, isDirectory: false, path: '' };
+    }
+    try {
+      const stat = await fs.promises.stat(target);
+      return {
+        exists: true,
+        isDirectory: stat.isDirectory(),
+        path: forwardSlashes(path.resolve(target)),
+      };
+    } catch {
+      return { exists: false, isDirectory: false, path: forwardSlashes(path.resolve(target)) };
+    }
+  });
+
+  ipcMain.handle('recipe-loom:reveal-path', async (event, rawPath) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面打开目录');
+    const target = readUserPath(rawPath);
+    if (!target) return { ok: false, error: '文件路径为空' };
+    if (!path.isAbsolute(target)) return { ok: false, error: '文件路径必须是绝对路径' };
+    try {
+      const stat = await fs.promises.stat(target);
+      if (stat.isDirectory()) shell.openPath(target);
+      else shell.showItemInFolder(target);
+      return { ok: true };
+    } catch {
+      const parent = path.dirname(target);
+      try {
+        const parentStat = await fs.promises.stat(parent);
+        if (!parentStat.isDirectory()) return { ok: false, error: '所在目录不存在' };
+        const error = await shell.openPath(parent);
+        return error ? { ok: false, error } : { ok: true };
+      } catch {
+        return { ok: false, error: '文件与所在目录都不存在' };
+      }
+    }
+  });
+
+  ipcMain.handle('recipe-loom:default-project-dir', async (event) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面查询默认目录');
+    return forwardSlashes(app.getPath('documents'));
+  });
 }
 
 function showAboutDialog() {
@@ -165,8 +373,8 @@ function showAboutDialog() {
     detail: [
       `版本 ${app.getVersion()}`,
       '',
-      '一个以无边画布呈现生产配方的特殊 JSON 编辑器。',
-      '打开 .recipe-loom.json 编辑配方网，或导出 PNG 分享。',
+      '一个以无边画布呈现枚举、引用与表格的通用 JSON 编辑器。',
+      '打开 .json 编辑枚举工程，或导出 PNG 分享。',
       '',
       'MIT License · Copyright © 2026 Kide-Lee',
       '',
