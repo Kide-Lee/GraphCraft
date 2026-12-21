@@ -30,7 +30,6 @@ import {
   type Viewport,
 } from './types';
 import {
-  isNumericDisplayName,
   normalizeFieldValue,
   normalizeIconRef,
   normalizeLocalization,
@@ -466,18 +465,6 @@ export function parseProject(raw: unknown): ImportedProject {
     types: rawTypes,
     localization: normalizeLocalization(editorRaw.localization),
   } as LoomDoc;
-  // 枚举类型名 / 字段名必须是语义名称，不接受纯整数或小数。
-  for (const type of rawTypes) {
-    if (isNumericDisplayName(type.name)) {
-      badProject(`枚举类型名称「${type.name}」不能是纯数字（整数或小数）`);
-    }
-    for (const field of Array.isArray(type.fields) ? type.fields : []) {
-      const fieldName = field && typeof field.name === 'string' ? field.name : '';
-      if (fieldName && isNumericDisplayName(fieldName)) {
-        badProject(`枚举类型「${type.name}」的字段名称「${fieldName}」不能是纯数字（整数或小数）`);
-      }
-    }
-  }
   const doc = reconcileDoc(rawDoc);
 
   // 标签页：先给每页补一个稳定 id，便于把 viewport 与最终页面对应。

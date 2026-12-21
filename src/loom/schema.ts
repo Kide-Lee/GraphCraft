@@ -1059,24 +1059,6 @@ function checkDisplayName(rawName: string, label: string, maxLength: number): st
   return null;
 }
 
-/**
- * 名称是否为纯整数 / 小数字面量（例如 "100"、"1.5"、"-2"、"1e3"）。
- * 枚举类型名与字段名会作为 JSON 对象键与代码标识使用，禁止纯数字，
- * 避免语义混淆与 JS 对象键序问题。
- */
-export function isNumericDisplayName(rawName: string): boolean {
-  const name = typeof rawName === 'string' ? rawName.trim() : '';
-  if (!name) return false;
-  return Number.isFinite(Number(name));
-}
-
-function checkNonNumericName(rawName: string, label: string): string | null {
-  if (isNumericDisplayName(rawName)) {
-    return `${label}名称不能是纯数字（整数或小数）`;
-  }
-  return null;
-}
-
 /** 元素名称校验；`editingName` 为正在改名的旧名称（重名检查时排除自身）。 */
 export function validateElementName(
   doc: LoomDoc,
@@ -1100,8 +1082,6 @@ export function validateFieldName(typeOrFields: EnumType | FieldDef[], rawName: 
   const fields = Array.isArray(typeOrFields) ? typeOrFields : typeOrFields.fields;
   const basic = checkDisplayName(rawName, '字段', 60);
   if (basic) return basic;
-  const numericError = checkNonNumericName(rawName, '字段');
-  if (numericError) return numericError;
   const name = rawName.trim();
   if (fields.some((field) => field.name === name && field.name !== editingName)) {
     return `同一枚举类型下已有字段「${name}」`;
@@ -1452,8 +1432,6 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
   if (!meta || typeof meta !== 'object') fail('枚举类型配置不合法');
   const basic = checkDisplayName(String(meta.name ?? ''), '枚举类型', 60);
   if (basic) fail(basic);
-  const numericTypeError = checkNonNumericName(String(meta.name ?? ''), '枚举类型');
-  if (numericTypeError) fail(numericTypeError);
   const name = meta.name.trim();
 
   const editingType = editingTypeName !== null ? getType(doc, editingTypeName) : undefined;
@@ -1473,8 +1451,6 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
     if (!field || typeof field !== 'object') fail('字段配置不合法');
     const basicField = checkDisplayName(String(field.name ?? ''), '字段', 60);
     if (basicField) fail(basicField);
-    const numericFieldError = checkNonNumericName(String(field.name ?? ''), '字段');
-    if (numericFieldError) fail(numericFieldError);
     const fieldName = field.name.trim();
     if (seen.has(fieldName)) fail(`同一枚举类型下已有字段「${fieldName}」`);
     seen.add(fieldName);

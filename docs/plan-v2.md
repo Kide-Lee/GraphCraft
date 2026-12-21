@@ -82,7 +82,7 @@ FieldSpec = IntegerSpec | DecimalSpec | StringSpec | BooleanSpec | EnumSpec | Fi
 - 数组/字典内部**不能嵌套**数组/字典；字典值按 `key` 取有效 spec：`valueByKey[key] ?? value`（仅枚举键时）。
 - `elementOrder` 显式保存该类型元素的稳定顺序（去重、只含现存元素）；不能用 `Object.keys(elements)`
   替代，因为纯数字元素名会被 JS 对象键枚举规则提前。读取统一走 `orderedElementNames(type)`。
-  （v3 起枚举类型名与字段名禁止纯数字；元素名仍可为纯数字。）
+  （v3 起枚举类型名、字段名、元素名、字典键名都必须是字符串；数字模样的字符串仍允许。）
 
 编辑器状态：
 
@@ -819,7 +819,7 @@ export function exportSheetToPng(doc: LoomDoc, sheet: SheetMeta, theme: 'light'|
 
 1. **纯数字名称的稳定顺序**
    > v3 修订：枚举类型名与字段名不再接受纯整数 / 小数（见 `docs/plan-v3.md` 第 7 节）；
-   > 纯数字夹具与对应测试已移除。元素名仍可纯数字，`elementOrder` / `editor.order` 继续用于元素顺序。
+   > 数字模样的字符串名称仍允许（禁止的是数字值），`elementOrder` / `editor.order` 继续用于顺序。
    - `EnumType` 新增必填 `elementOrder: string[]`；`schema.orderedElementNames(type)` 统一读取（去重、过滤缺失、补齐）。
    - `addElement / renameElement / deleteElement / duplicateElements / setFieldValue 自动扩展 / createEnumType / updateEnumType / createTable / reconcile*` 全部维护该顺序；表格 `rowOrder` 新建时使用稳定顺序。
    - 导出 `editor.order`（`types` + `elements: [{type,names}]`）保存显式顺序；解析先恢复顺序再 reconcile，旧 v2 文件回退对象键顺序。

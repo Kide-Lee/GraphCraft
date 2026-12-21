@@ -146,7 +146,7 @@ EnumTypeMeta { primary; icon?; cardStyle?; ... }
 
 ## 7. 名称规则（v3 修订）
 
-- **枚举类型名与字段名禁止纯整数 / 小数字面量**（`100`、`1.5`、`-2`、`1e3` 等）。
-  校验点：`schema.validateEnumTypeMeta`、`schema.validateFieldName`、`serialize.parseProject`。
-- 元素名不受限制；`elementOrder` / `editor.order` 继续用于保持元素顺序。
-- 相关旧「纯数字枚举类型名」夹具与测试已移除（原 `tests/fixtures/v2-numeric-order.json`）。
+- **枚举类型名、字段名、元素名、字典键名必须是字符串**；禁止的是「数字值」（整数 / 小数类型），
+  而不是数字模样的字符串。`"100"`、`"1.5"`、`"1e3"` 这类字符串名称完全允许并保持顺序。
+- 字典键可以是普通字符串，也可以是枚举键（引用其他枚举元素）。
+- `elementOrder` / `editor.order` 继续用于保持元素顺序（包括纯数字模样的元素名）。

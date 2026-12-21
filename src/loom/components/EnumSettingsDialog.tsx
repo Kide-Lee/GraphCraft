@@ -32,7 +32,6 @@ import {
   CARD_STYLE_LIMITS,
   copyFieldDef,
   getType,
-  isNumericDisplayName,
   typeColor,
   validateEnumTypeMeta,
 } from '../schema';
@@ -735,10 +734,6 @@ export function EnumSettingsDialog({
       setAddFieldError(t('字段名称不能为空'));
       return;
     }
-    if (isNumericDisplayName(name)) {
-      setAddFieldError(t('字段名称不能是纯数字（整数或小数）'));
-      return;
-    }
     if (name.length > 60) {
       setAddFieldError(t('字段名称不能超过 60 个字符'));
       return;
@@ -760,7 +755,6 @@ export function EnumSettingsDialog({
   const nameError = useMemo(() => {
     const name = draft.name.trim();
     if (!name) return t('枚举类型名称不能为空');
-    if (isNumericDisplayName(name)) return t('枚举类型名称不能是纯数字（整数或小数）');
     if (draft.builtin && editingTypeName && name !== editingTypeName) return t('内置枚举类型不能改名');
     if (doc.types.some((type) => type.name === name && type.name !== editingTypeName)) {
       return t('已有同名枚举类型「{name}」', { name });

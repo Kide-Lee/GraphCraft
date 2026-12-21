@@ -953,6 +953,4 @@ export const es: Record<string, string> = {
   'UI': 'UI',
   'UI 回退英语': 'La UI usa inglés',
   'UI 已支持': 'UI compatible',
-  "枚举类型名称不能是纯数字（整数或小数）": "Los nombres de tipos de enumeración no pueden ser números puros (enteros o decimales)",
-  "字段名称不能是纯数字（整数或小数）": "Los nombres de campo no pueden ser números puros (enteros o decimales)",
 };

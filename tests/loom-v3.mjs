@@ -541,30 +541,88 @@ async function main() {
   });
 
   await section('名称规则', async () => {
-    await check('枚举类型名不能是纯数字', async () => {
+    await check('枚举类型名 / 字段名允许数字模样字符串', async () => {
       await openEnumRail();
       await page.locator('[data-testid="rail-new-type"]').click();
       await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
-      await page.locator('[data-testid="settings-name"]').fill('123');
+      await page.locator('[data-testid="settings-name"]').fill('100');
+      await addFieldInSettings('1.5', 'integer');
       await page.locator('[data-testid="settings-save"]').click();
-      await page.waitForTimeout(300);
-      assert.equal(await page.locator('[data-testid="enum-settings-dialog"]').count(), 1, '保存应被拒绝');
-      const text = await page.locator('[data-testid="enum-settings-dialog"]').innerText();
-      assert.ok(text.includes('纯数字'), `应提示纯数字名称，实际：${text.slice(0, 200)}`);
-      await page.locator('[data-testid="settings-cancel"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      const file = await waitForFile(
+        (value) =>
+          Boolean(value.types['100']) &&
+          value.editor.order.types.includes('100') &&
+          value.editor.schema['100']?.fields?.some((field) => field.name === '1.5' && field.type === 'integer'),
+        '数字模样字符串的类型名与字段名保存',
+      );
+      assert.ok(file.editor.schema['100'].fields.some((field) => field.name === '1.5'));
     });
 
-    await check('字段名不能是纯数字', async () => {
-      await openTypeFromRail('科技');
+    await check('元素名允许数字模样字符串', async () => {
+      await openTypeFromRail('100');
+      await page.locator('[data-testid="sidebar-add"]').click();
+      await page.locator('[data-testid="element-name"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="element-name-edit"]').click();
+      const input = page.locator('[data-testid="element-name-input"]');
+      await input.fill('2.5');
+      await input.press('Enter');
+      await waitFor(
+        async () => (await page.locator('[data-testid="element-name"]').innerText()).trim() === '2.5',
+        '元素重命名为数字模样字符串',
+      );
+      await waitForFile(
+        (file) => {
+          const entry = file.editor.order.elements.find((item) => item.type === '100');
+          return Boolean(file.types['100']?.['2.5']) && Boolean(entry?.names?.includes('2.5'));
+        },
+        '元素名 2.5 保存并写入 editor.order',
+      );
+    });
+
+    await check('字典键允许数字模样字符串，并可引用其他枚举元素', async () => {
       await openSettingsForCurrentType();
-      await page.locator('[data-testid="settings-add-field"]').click();
-      await page.locator('[data-testid="new-field-name"]').fill('1.5');
-      await page.locator('[data-testid="new-field-type"]').selectOption('integer');
-      await page.locator('[data-testid="new-field-confirm"]').click();
-      await page.waitForTimeout(300);
-      const dialogText = await page.locator('[data-testid="enum-settings-dialog"]').innerText();
-      assert.ok(dialogText.includes('纯数字'), `应提示字段名不能是纯数字，实际：${dialogText.slice(0, 300)}`);
-      await page.locator('[data-testid="settings-cancel"]').click();
+      await addFieldInSettings('数字字典', 'dict');
+      await addFieldInSettings('引用字典', 'dict');
+      const refRow = settingsFieldRow('引用字典');
+      await refRow.locator('[data-testid="config-dict-key-enum"]').click();
+      await page.waitForTimeout(120);
+      await refRow.locator('[data-testid="config-dict-key-enum-target"]').selectOption('物品');
+      await page.locator('[data-testid="settings-save"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+
+      await page.locator('[data-testid="sidebar-item"][data-element-name="2.5"] .sidebar-item-main').click();
+      await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
+
+      const stringDict = page.locator('[data-testid="inspector-field"][data-field-name="数字字典"]');
+      await stringDict.locator('[data-testid="field-dict-add"]').click();
+      const keyInput = stringDict.locator('[data-testid="field-dict-key-0"]');
+      await keyInput.waitFor({ timeout: 3000 });
+      await keyInput.fill('123');
+      await keyInput.press('Enter');
+      await waitForFile(
+        (file) =>
+          Object.prototype.hasOwnProperty.call(
+            file.types['100']?.['2.5']?.['数字字典'] ?? {},
+            '123',
+          ),
+        '数字模样字符串字典键 123 保存',
+      );
+
+      const refDict = page.locator('[data-testid="inspector-field"][data-field-name="引用字典"]');
+      await refDict.locator('[data-testid="field-dict-add"]').click();
+      const refKey = refDict.locator('[data-testid="field-dict-new-key-input"]');
+      await refKey.waitFor({ timeout: 3000 });
+      await refKey.fill('铁矿石');
+      await refKey.press('Enter');
+      await waitForFile(
+        (file) =>
+          Object.prototype.hasOwnProperty.call(
+            file.types['100']?.['2.5']?.['引用字典'] ?? {},
+            '铁矿石',
+          ),
+        '字典枚举键引用物品元素 铁矿石',
+      );
     });
   });
 

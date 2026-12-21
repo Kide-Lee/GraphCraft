@@ -954,6 +954,4 @@ export const en: Record<string, string> = {
   'UI': 'UI',
   'UI 回退英语': 'UI falls back to English',
   'UI 已支持': 'UI supported',
-  "枚举类型名称不能是纯数字（整数或小数）": "Enum type names cannot be pure numbers (integers or decimals)",
-  "字段名称不能是纯数字（整数或小数）": "Field names cannot be pure numbers (integers or decimals)",
 };
