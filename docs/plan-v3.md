@@ -150,3 +150,5 @@ EnumTypeMeta { primary; icon?; cardStyle?; ... }
   而不是数字模样的字符串。`"100"`、`"1.5"`、`"1e3"` 这类字符串名称完全允许并保持顺序。
 - 字典键可以是普通字符串，也可以是枚举键（引用其他枚举元素）。
 - `elementOrder` / `editor.order` 继续用于保持元素顺序（包括纯数字模样的元素名）。
+- 导入解析层严格校验名称位置：`schema.fields[].name`、`cardFields`、`editor.order` 名称数组、
+  标签页 `visible` / 表格行列顺序里的数字值会以明确错误拒绝；JSON 对象键天生为字符串。

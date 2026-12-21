@@ -334,6 +334,19 @@ function badProject(detail: string): never {
   throw new LoomError(`不是 GraphCraft v2 工程文件：${detail}`);
 }
 
+/** 名称 / 键必须是字符串；JSON 里的数字值（整数、小数）不允许充当名称。 */
+function assertNameString(value: unknown, label: string): string {
+  if (typeof value !== 'string') {
+    badProject(`${label}必须是字符串，不能使用数字值（整数或小数）`);
+  }
+  return value;
+}
+
+function assertNameStringArray(value: unknown, label: string): string[] {
+  if (!Array.isArray(value)) badProject(`${label}必须是名称数组`);
+  return value.map((item, index) => assertNameString(item, `${label}第 ${index + 1} 项`));
+}
+
 /**
  * 解析任意 JSON 值为工程。
  * - `{}` 等价于新建空白工程；
@@ -363,30 +376,61 @@ export function parseProject(raw: unknown): ImportedProject {
   if (!schemaOk) badProject('editor.schema 字段格式不正确');
   const schemaRaw = isPlainObject(editorRaw.schema) ? editorRaw.schema : {};
 
+  // 名称键必须是字符串：数字值（整数 / 小数）不能充当类型名、字段名、元素名或键。
+  // JSON 对象键天生是字符串，因此这里主要拦住 schema.fields[].name / cardFields / order /
+  // 表格行列顺序等「名称数组」里出现的数字。
+  for (const [typeName, meta] of Object.entries(schemaRaw)) {
+    if (!isPlainObject(meta)) continue;
+    if (meta.fields !== undefined && !Array.isArray(meta.fields)) {
+      badProject(`枚举类型「${typeName}」的 fields 必须是数组`);
+    }
+    if (Array.isArray(meta.fields)) {
+      meta.fields.forEach((field, index) => {
+        if (!isPlainObject(field)) {
+          badProject(`枚举类型「${typeName}」第 ${index + 1} 个字段配置必须是对象`);
+        }
+        if (Object.prototype.hasOwnProperty.call(field, 'name')) {
+          assertNameString(field.name, `枚举类型「${typeName}」第 ${index + 1} 个字段名`);
+        }
+      });
+    }
+    if (meta.cardFields !== undefined) {
+      assertNameStringArray(meta.cardFields, `枚举类型「${typeName}」的卡片显示字段名`);
+    }
+  }
+
   // editor.order 是编辑器元数据：记录类型顺序与每个类型的元素顺序（不含进业务数据）。
   // 旧 v2 文件没有该字段时保持兼容，回退到 types / editor.order 的对象键顺序。
   const orderRaw = isPlainObject(editorRaw.order) ? editorRaw.order : null;
   const orderedTypeHints: string[] = [];
   if (orderRaw && Array.isArray(orderRaw.types)) {
-    for (const item of orderRaw.types) {
-      if (typeof item === 'string' && item) orderedTypeHints.push(item);
+    for (let index = 0; index < orderRaw.types.length; index += 1) {
+      const item = assertNameString(orderRaw.types[index], `editor.order.types 第 ${index + 1} 项`);
+      if (item) orderedTypeHints.push(item);
     }
   }
   const elementOrderByType = new Map<string, string[]>();
   if (orderRaw && Array.isArray(orderRaw.elements)) {
-    for (const entry of orderRaw.elements) {
-      if (!isPlainObject(entry)) continue;
-      const typeName = entry.type;
-      const names = entry.names;
-      if (typeof typeName !== 'string' || !typeName || !Array.isArray(names)) continue;
+    for (let entryIndex = 0; entryIndex < orderRaw.elements.length; entryIndex += 1) {
+      const entry = orderRaw.elements[entryIndex];
+      if (!isPlainObject(entry)) {
+        badProject(`editor.order.elements 第 ${entryIndex + 1} 项必须是对象`);
+      }
+      const typeName = assertNameString(
+        entry.type,
+        `editor.order.elements 第 ${entryIndex + 1} 项的枚举类型名`,
+      );
+      if (!typeName) badProject(`editor.order.elements 第 ${entryIndex + 1} 项缺少枚举类型名`);
+      const checkedNames = assertNameStringArray(
+        entry.names,
+        `editor.order.elements 第 ${entryIndex + 1} 项的元素名`,
+      );
       let list = elementOrderByType.get(typeName);
       if (!list) {
         list = [];
         elementOrderByType.set(typeName, list);
       }
-      for (const item of names) {
-        if (typeof item === 'string') list.push(item);
-      }
+      for (const item of checkedNames) list.push(item);
     }
   }
 
@@ -421,8 +465,9 @@ export function parseProject(raw: unknown): ImportedProject {
   const elementIconByKey = new Map<string, IconRef>();
   if (Array.isArray(editorRaw.elementIcons)) {
     for (const entry of editorRaw.elementIcons) {
-      if (!isPlainObject(entry)) continue;
-      if (typeof entry.type !== 'string' || typeof entry.name !== 'string') continue;
+      if (!isPlainObject(entry)) badProject('editor.elementIcons 的项必须是对象');
+      assertNameString(entry.type, 'editor.elementIcons 的枚举类型名');
+      assertNameString(entry.name, 'editor.elementIcons 的元素名');
       const icon = normalizeIconRef(entry.icon);
       if (!icon) continue;
       elementIconByKey.set(`${entry.type}\u0000${entry.name}`, icon);
@@ -470,6 +515,34 @@ export function parseProject(raw: unknown): ImportedProject {
   // 标签页：先给每页补一个稳定 id，便于把 viewport 与最终页面对应。
   const rawSheetsValue = editorRaw.sheets;
   const rawSheets = Array.isArray(rawSheetsValue) ? rawSheetsValue : [];
+  rawSheets.forEach((entry, sheetIndex) => {
+    if (!isPlainObject(entry)) badProject(`editor.sheets 第 ${sheetIndex + 1} 项必须是对象`);
+    if (entry.visible !== undefined) {
+      if (!isPlainObject(entry.visible)) badProject(`第 ${sheetIndex + 1} 个标签页的 visible 必须是对象`);
+      for (const [typeName, names] of Object.entries(entry.visible)) {
+        assertNameString(typeName, `第 ${sheetIndex + 1} 个标签页 visible 的枚举类型名`);
+        assertNameStringArray(names, `第 ${sheetIndex + 1} 个标签页 visible 中「${typeName}」的元素名`);
+      }
+    }
+    if (entry.positions !== undefined && !isPlainObject(entry.positions)) {
+      badProject(`第 ${sheetIndex + 1} 个标签页的 positions 必须是对象`);
+    }
+    if (!Array.isArray(entry.tables)) return;
+    entry.tables.forEach((table, tableIndex) => {
+      if (!isPlainObject(table)) badProject(`第 ${sheetIndex + 1} 个标签页第 ${tableIndex + 1} 张表格必须是对象`);
+      if (table.enumType !== undefined) {
+        assertNameString(table.enumType, `第 ${sheetIndex + 1} 个标签页第 ${tableIndex + 1} 张表格的枚举类型名`);
+      }
+      for (const key of ['columnOrder', 'hiddenColumns', 'rowOrder', 'hiddenRows']) {
+        if (table[key] !== undefined) {
+          assertNameStringArray(
+            table[key],
+            `第 ${sheetIndex + 1} 个标签页第 ${tableIndex + 1} 张表格的 ${key}`,
+          );
+        }
+      }
+    });
+  });
   const usedSheetIds = new Set<string>();
   const viewportBySheetId = new Map<string, unknown>();
   const preSheets: SheetMeta[] = rawSheets.map((entry, index) => {

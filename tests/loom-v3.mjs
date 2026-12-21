@@ -19,6 +19,7 @@ import { _electron as electron } from 'playwright-core';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tempRoot = path.join(root, '.tmp', 'loom-v3');
 const userDataDir = path.join(tempRoot, 'user-data');
+const invalidNameFixture = path.join(tempRoot, 'invalid-name.json');
 
 const results = [];
 let app = null;
@@ -171,6 +172,44 @@ async function main() {
   page.setDefaultTimeout(8000);
   await page.waitForSelector('.topbar', { timeout: 30000 });
   await page.waitForTimeout(500);
+  fs.writeFileSync(
+    invalidNameFixture,
+    JSON.stringify(
+      {
+        name: '非法名称夹具',
+        types: { 物品: {} },
+        editor: {
+          format: 'recipe-loom',
+          version: 2,
+          schema: {
+            物品: {
+              builtin: true,
+              card: true,
+              cardFields: [],
+              fields: [{ name: 123, type: 'integer' }],
+            },
+          },
+          sheets: [
+            {
+              id: 'sheet-invalid',
+              name: '页',
+              viewport: { x: 0, y: 0, zoom: 1 },
+              visible: {},
+              positions: {},
+              tables: [],
+            },
+          ],
+          activeSheetId: 'sheet-invalid',
+          ui: { sidebarOpen: true, activeType: '物品' },
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  await app.evaluate(({ dialog }, fixture) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] });
+  }, invalidNameFixture);
   await app.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0].setContentSize(1440, 900);
   });
@@ -537,6 +576,17 @@ async function main() {
         '最后一个小类拖到最前',
       );
       await collapseSidebar();
+    });
+  });
+
+  await section('导入校验', async () => {
+    await check('导入时拒绝数字值作为字段名，接受字符串名称', async () => {
+      await page.locator('.topbar-left button[aria-label="打开"]').click();
+      const toast = await page.waitForSelector('.toast', { timeout: 5000 });
+      const text = await toast.innerText();
+      assert.ok(text.includes('必须是字符串'), `应提示名称必须是字符串，实际：${text}`);
+      assert.ok(text.includes('字段名'), `应说明是字段名，实际：${text}`);
+      assert.equal(await page.locator('.toast').count(), 1);
     });
   });
 
