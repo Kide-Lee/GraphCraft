@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from '../Icon';
 import { orderedElementNames, typeColor } from '../schema';
 import {
@@ -93,7 +94,10 @@ export function Rail({
 }: RailProps) {
   const t = useT();
   const navRef = useRef<HTMLElement | null>(null);
+  const newPrimaryRef = useRef<HTMLButtonElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  /** 弹层用 portal 挂到 body：左栏是滚动/裁剪容器，菜单在里面会被裁掉。 */
+  const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
 
   const primaryTypes = resourceBigTypes(doc);
   const primaryIds = primaryTypes.map((type) => type.name);
@@ -116,12 +120,73 @@ export function Rail({
     if (expanded) setMenuOpen(false);
   }, [expanded]);
 
+  // 打开时按按钮 rect 计算固定定位坐标：菜单向右弹出、底边与按钮对齐，
+  // 并保证不越出视口。portal 到 body 后不受 .library-rail 的 overflow 裁剪。
+  useLayoutEffect(() => {
+    if (!menuOpen) {
+      setMenuStyle(null);
+      return;
+    }
+    const button = newPrimaryRef.current;
+    if (!button) return;
+    const update = () => {
+      const rect = button.getBoundingClientRect();
+      const width = 220;
+      const gap = 10;
+      const margin = 8;
+      let left = rect.right + gap;
+      if (left + width > window.innerWidth - margin) {
+        left = Math.max(margin, rect.left - width - gap);
+      }
+      const spaceAbove = rect.bottom - margin;
+      const spaceBelow = window.innerHeight - rect.top - margin;
+      // 默认向上展开并把底边对齐按钮；上方空间不足时向下展开。
+      if (spaceAbove >= 160 || spaceAbove >= spaceBelow) {
+        const maxHeight = Math.max(120, Math.min(420, spaceAbove));
+        setMenuStyle({
+          position: 'fixed',
+          left,
+          bottom: window.innerHeight - rect.bottom,
+          top: 'auto',
+          right: 'auto',
+          width,
+          maxHeight,
+          overflowY: 'auto',
+          zIndex: 70,
+        });
+      } else {
+        setMenuStyle({
+          position: 'fixed',
+          left,
+          top: rect.top,
+          bottom: 'auto',
+          right: 'auto',
+          width,
+          maxHeight: Math.max(120, Math.min(420, spaceBelow)),
+          overflowY: 'auto',
+          zIndex: 70,
+        });
+      }
+    };
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [menuOpen]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Element | null;
-      if (!target?.closest('.rail-new-primary-anchor')) setMenuOpen(false);
+      if (!target?.closest('.rail-new-primary-anchor') && !target?.closest('.rail-primary-menu')) {
+        setMenuOpen(false);
+      }
     };
+    // 左栏滚动后按钮位置会变，直接关闭菜单，避免菜单飘在错误位置。
+    const onScroll = (event: Event) => {
+      const target = event.target as Element | null;
+      if (!target?.closest('.rail-primary-menu')) setMenuOpen(false);
+    };
+    window.addEventListener('scroll', onScroll, true);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -134,6 +199,7 @@ export function Rail({
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [menuOpen]);
 
@@ -245,6 +311,7 @@ export function Rail({
         </button>
         <div className="menu-anchor rail-new-primary-anchor">
           <button
+            ref={newPrimaryRef}
             type="button"
             className={`library-rail-btn rail-new-primary${menuOpen ? ' is-active' : ''}`}
             data-testid="rail-new-primary"
@@ -259,13 +326,15 @@ export function Rail({
             </span>
             <span className="library-rail-label">{t('新增大类')}</span>
           </button>
-          {menuOpen && (
-            <div
-              className="menu rail-primary-menu"
-              role="menu"
-              aria-label={t('新增大类')}
-              data-testid="rail-primary-menu"
-            >
+          {menuOpen && menuStyle
+            ? createPortal(
+                <div
+                  className="menu rail-primary-menu"
+                  role="menu"
+                  aria-label={t('新增大类')}
+                  data-testid="rail-primary-menu"
+                  style={menuStyle}
+                >
               <div className="menu-caption">{t('新增大类')}</div>
               <button
                 type="button"
@@ -308,11 +377,13 @@ export function Rail({
                   <span className="menu-text">{type.name}</span>
                 </button>
               ))}
-              {promotableTypes.length === 0 && (
-                <div className="rail-menu-empty">{t('没有可加回的已有类型')}</div>
-              )}
-            </div>
-          )}
+                  {promotableTypes.length === 0 && (
+                    <div className="rail-menu-empty">{t('没有可加回的已有类型')}</div>
+                  )}
+                </div>,
+                document.body,
+              )
+            : null}
         </div>
       </nav>
     );

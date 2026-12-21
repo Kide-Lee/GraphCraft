@@ -1,4 +1,3 @@
-@layer app {
 /* 按钮样式：视觉复刻 styles.css 的 .btn 系列，但只通过 token 取色。
    类名由 CSS Modules 生成，不对外暴露；外部只能用 className 做布局微调。 */
 
@@ -112,5 +111,4 @@
 .block {
   width: 100%;
   height: 38px;
-}
 }

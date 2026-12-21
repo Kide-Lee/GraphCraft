@@ -970,6 +970,8 @@ export function TableCard(props: TableCardProps) {
               data-testid="table-type-settings"
               title={t('打开「{type}」类型设置', { type: type.name })}
               onClick={(event) => {
+                // Shift+点击是表格多选手势，不应抢去打开类型设置。
+                if (event.shiftKey) return;
                 event.stopPropagation();
                 openTypeSettings();
               }}
@@ -985,6 +987,7 @@ export function TableCard(props: TableCardProps) {
                 role="button"
                 tabIndex={0}
                 onClick={(event) => {
+                  if (event.shiftKey) return;
                   event.stopPropagation();
                   openTypeSettings();
                 }}

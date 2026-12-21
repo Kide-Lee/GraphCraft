@@ -13,3 +13,4 @@ export { Switch, type SwitchProps } from './Switch';
 export { NumberField, type NumberFieldProps } from './NumberField';
 export { Segmented, type SegmentedOption, type SegmentedProps } from './Segmented';
 export { SettingsField, type SettingsFieldProps } from './SettingsField';
+export { useDialogFocus } from './useDialogFocus';

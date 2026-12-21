@@ -5,6 +5,17 @@
 
 ---
 
+## 实现状态（2026-12-22）
+
+**@layer 迁移已回退。** 本次审计发现按层重组引入了级联回归：打包产物中的层实际顺序与意图相反
+（`app → tokens → components → layout`），后置的全局 `button/input` 元素重置与共享类覆盖了组件类，
+导致所有按钮/开关/弹层失去边框与底色、左栏「新增大类」菜单塌陷、检查器被 `top/bottom` 双重定位撑出视口。
+目前 10 个业务样式文件已移除 `@layer` 包裹，回到「组件 CSS → styles.css → layout(workspace.css)」
+加载顺序 + 选择器特异性的原生级联，并加入 e2e 回归守卫（`tests/loom-smoke.mjs` 的
+「CSS 层叠 / 布局回归守卫」）。若未来重做 token/primitives 分层，需要先补齐跨层覆盖与特异性测试。
+
+---
+
 ## 0. 一句话
 
 把现在「全局样式表互相覆盖 + 每个面板自己拼控件」的方式，收敛成 **token → primitives → patterns** 三层；

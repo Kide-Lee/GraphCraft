@@ -163,6 +163,7 @@ export function ColorPickerPanel({
   const lastEmittedRef = useRef(externalHex);
   const [hexDraft, setHexDraft] = useState(externalHex);
   const [hexFocused, setHexFocused] = useState(false);
+  const [hexError, setHexError] = useState<string | null>(null);
   const [svDragging, setSvDragging] = useState(false);
   const svRef = useRef<HTMLDivElement>(null);
 
@@ -241,9 +242,11 @@ export function ColorPickerPanel({
   const commitHex = (): void => {
     const raw = hexDraft.trim();
     if (!HEX_PATTERN.test(raw)) {
+      setHexError(t('十六进制颜色格式不正确，例如 #rrggbb 或 #rrggbbaa'));
       setHexDraft(currentHex);
       return;
     }
+    setHexError(null);
     const candidate = raw.startsWith('#') ? raw : `#${raw}`;
     const normalized = normalizeColor(candidate, currentHex);
     if (normalized !== currentHex) {
@@ -458,7 +461,10 @@ export function ColorPickerPanel({
           aria-label={t('十六进制颜色')}
           placeholder="#rrggbb 或 #rrggbbaa"
           onFocus={() => setHexFocused(true)}
-          onChange={(event) => setHexDraft(event.target.value)}
+          onChange={(event) => {
+            setHexDraft(event.target.value);
+            if (hexError) setHexError(null);
+          }}
           onBlur={() => {
             commitHex();
             setHexFocused(false);
@@ -481,6 +487,11 @@ export function ColorPickerPanel({
           {rgbaText(hsva)}
         </span>
       </div>
+      {hexError && (
+        <div className="field-error" role="alert" data-testid={`${prefix}-hex-error`}>
+          {hexError}
+        </div>
+      )}
 
       {swatchList.length > 0 && (
         <div className="loom-color-swatches" role="group" aria-label={t('参考颜色')}>

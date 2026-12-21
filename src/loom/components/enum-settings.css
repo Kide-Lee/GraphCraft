@@ -6,7 +6,6 @@
    所有控件都按 304px 的左栏宽度收敛成单列。
    ───────────────────────────────────────────────────────────── */
 
-@layer app {
 
 .loom-settings-badge {
   display: inline-flex;
@@ -1443,5 +1442,4 @@ html[data-theme='light'] .settings-panel-foot {
   .settings-panel {
     width: min(322px, 88vw);
   }
-}
 }

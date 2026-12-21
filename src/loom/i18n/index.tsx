@@ -60,7 +60,11 @@ function interpolate(text: string, params?: TranslateParams): string {
 export function translate(locale: UiLocale, source: string, params?: TranslateParams): string {
   if (locale === 'zh-CN') return interpolate(source, params);
   const dict = DICTIONARIES[locale];
-  const value = dict[source];
+  const count = params?.count;
+  // 英文单复数：词典里用 `key#one` 提供 count === 1 的写法，其余语言继续用同一 key。
+  const pluralOverride =
+    locale === 'en-US' && typeof count === 'number' && count === 1 ? dict[`${source}#one`] : undefined;
+  const value = typeof pluralOverride === 'string' ? pluralOverride : dict[source];
   return interpolate(typeof value === 'string' ? value : source, params);
 }
 

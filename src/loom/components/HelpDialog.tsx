@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Icon } from '../Icon';
 import { useT } from '../i18n';
-import { Button } from '../ui';
+import { Button, useDialogFocus } from '../ui';
 
 const STEP_ENUM =
   '左栏常驻按钮最下面是「枚举」。点开后可以新建枚举类型、在类型里添加元素，并设置哪些类型的元素可以作为卡片显示在画布上。 点击当前类型顶部的齿轮，可以增加或调整字段：整数、小数、文本、开关、枚举、文件地址、数组和字典。';
@@ -47,8 +47,10 @@ const MOUSE_GESTURES = new Set([
 
 export function HelpDialog({ onClose }: { onClose: () => void }) {
   const t = useT();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  useDialogFocus(dialogRef);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -74,7 +76,7 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="dialog help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <div className="dialog help-dialog" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="help-title">
         <div className="dialog-head">
           <div>
             <h2 id="help-title" className="dialog-title">

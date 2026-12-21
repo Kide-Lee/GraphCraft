@@ -2,9 +2,8 @@
    新版工作区布局：文件编辑器式顶栏、标签页底栏、左侧常驻分类按钮。
    在 styles.css 之后加载，只负责这套新布局与分组列表的样式。
    ───────────────────────────────────────────────────────────── */
-/* 本文件属于 layout 层：它是对 styles.css 的布局级覆盖，
-   层序保证覆盖关系不再依赖 import 先后，且仍会被组件样式（app 层）进一步覆盖。 */
-@layer layout {
+/* 本文件在 styles.css 之后加载，负责布局级覆盖；组件自己的样式在各自的
+   CSS 模块 / 组件 CSS 之后加载并依靠选择器特异性覆盖这里的基础规则。 */
 
 :root {
   --topbar-h: 56px;
@@ -1182,5 +1181,4 @@ html[data-theme='light'] .sheet-tab-ghost {
     opacity: 1;
     transform: translateY(-3px) scale(1.04);
   }
-}
 }

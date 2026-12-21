@@ -61,6 +61,7 @@ import {
   fitViewport,
   sheetBounds,
   tableRect,
+  tableSize,
   viewportCenterWorld,
   visibleElementRefs,
 } from './geometry';
@@ -1487,10 +1488,26 @@ export default function App() {
 
   function handleRequestCreateTable(typeName: string, world: Point): void {
     const snap = snapshotRef.current;
-    if (!getType(snap.doc, typeName)) return;
+    const type = getType(snap.doc, typeName);
+    if (!type) return;
     const activeId = currentActiveSheetId();
     try {
-      const result = createTable(snap, activeId, typeName, Math.round(world.x), Math.round(world.y));
+      // 右键点在画布边缘时表格会向下/向右伸出窗口：按表格实际尺寸把它钳制回可视区。
+      const vp = viewportOf(viewRef.current, activeId);
+      const area = canvasArea(leftColumnOpen(snap), false);
+      const probe = createTable(snap, activeId, typeName, 0, 0);
+      const probeTable = sheetFor(probe.state, activeId).tables.find(
+        (table) => table.id === probe.tableId,
+      );
+      const size = probeTable ? tableSize(probeTable, type) : { w: 0, h: 0 };
+      const margin = 12;
+      const minX = (area.x + margin - vp.x) / vp.zoom;
+      const maxX = (area.x + area.w - margin - size.w * vp.zoom - vp.x) / vp.zoom;
+      const minY = (area.y + margin - vp.y) / vp.zoom;
+      const maxY = (area.y + area.h - margin - size.h * vp.zoom - vp.y) / vp.zoom;
+      const x = maxX >= minX ? Math.min(Math.max(world.x, minX), maxX) : minX;
+      const y = maxY >= minY ? Math.min(Math.max(world.y, minY), maxY) : minY;
+      const result = createTable(snap, activeId, typeName, Math.round(x), Math.round(y));
       commitSnapshot(result.state);
       replaceSelection([], [result.tableId]);
     } catch (error) {
@@ -1965,6 +1982,16 @@ export default function App() {
         onOpenFieldSettings={handleOpenFieldSettings}
         onOpenTypeSettings={handleOpenTypeSettings}
         onCreateTableRow={handleCreateTableRow}
+        emptyView={
+          !hasVisibleContent ? (
+            <EmptyState
+              onCreate={handleEmptyCreate}
+              onLoadSample={handleLoadSample}
+              allHidden={allHidden}
+              onShowAll={handleShowAll}
+            />
+          ) : null
+        }
       />
 
       <Rail
@@ -2022,15 +2049,6 @@ export default function App() {
           onRenameSubcategory={handleRenameSubcategory}
           onDeleteSubcategory={handleDeleteSubcategory}
           onClose={handleRailCollapse}
-        />
-      )}
-
-      {!hasVisibleContent && (
-        <EmptyState
-          onCreate={handleEmptyCreate}
-          onLoadSample={handleLoadSample}
-          allHidden={allHidden}
-          onShowAll={handleShowAll}
         />
       )}
 

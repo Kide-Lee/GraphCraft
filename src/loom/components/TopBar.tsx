@@ -73,7 +73,24 @@ export function TopBar({
       if (event.key === 'Escape') {
         event.stopPropagation();
         setMenu(null);
+        return;
       }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const menuElement = document.querySelector<HTMLElement>('.menu[role="menu"]');
+      if (!menuElement) return;
+      const items = Array.from(
+        menuElement.querySelectorAll<HTMLElement>('.menu-item:not([disabled])'),
+      ).filter((item) => item.getClientRects().length > 0);
+      if (items.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const current = items.indexOf(document.activeElement as HTMLElement);
+      let next: number;
+      if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = items.length - 1;
+      else if (current < 0) next = event.key === 'ArrowDown' ? 0 : items.length - 1;
+      else next = (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next].focus();
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
@@ -241,7 +258,7 @@ export function TopBar({
         <div
           className={`save-state save-${saveStatus}`}
           role="status"
-          aria-live={saveStatus === 'error' ? 'assertive' : 'off'}
+          aria-live={saveStatus === 'error' ? 'assertive' : 'polite'}
           aria-atomic="true"
           title={t('所有改动都会自动保存到本机')}
         >

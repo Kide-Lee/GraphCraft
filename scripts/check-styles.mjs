@@ -48,7 +48,6 @@ for (const file of listCss(ROOT)) {
   const colors = rel === TOKENS_FILE ? 0 : count(text, COLOR);
   const important = count(text, /!important/g);
   const lightOverrides = count(text, /data-theme=['"]light['"]/g);
-  const layers = count(text, /@layer\s+/g);
 
   const base = baseline[rel] ?? { colors: 0, important: 0, lightOverrides: 0 };
   const over = [];
@@ -59,7 +58,7 @@ for (const file of listCss(ROOT)) {
   }
   if (over.length) failures += 1;
 
-  rows.push({ rel, colors, important, lightOverrides, layers, over });
+  rows.push({ rel, colors, important, lightOverrides, over });
 }
 
 const width = Math.max(...rows.map((r) => r.rel.length));
@@ -68,16 +67,12 @@ for (const row of rows) {
   console.log(
     `${flag} ${row.rel.padEnd(width)}  颜色 ${String(row.colors).padStart(4)}` +
       `  important ${String(row.important).padStart(2)}` +
-      `  light ${String(row.lightOverrides).padStart(3)}` +
-      `  layer ${row.layers > 0 ? '有' : '无'}`,
+      `  light ${String(row.lightOverrides).padStart(3)}`,
   );
   for (const item of row.over) console.log(`    ↳ 超出基线：${item}`);
 }
 
-const unlayered = rows.filter((r) => r.layers === 0 && r.rel !== TOKENS_FILE);
-console.log(
-  `\n合计 ${rows.length} 个样式文件；超基线 ${failures} 个；未进入 @layer 层 ${unlayered.length} 个。`,
-);
+console.log(`\n合计 ${rows.length} 个样式文件；超基线 ${failures} 个。`);
 
 if (!reportOnly && failures > 0) {
   console.error('\n颜色 / !important / 浅色覆盖只能减少，不能增加。');

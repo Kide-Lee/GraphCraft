@@ -89,10 +89,36 @@ export function IntegerField({
     return true;
   };
 
+  /** 校验输入框里的草稿；合法返回数值，非法提示并返回 null。 */
+  const readDraft = (): number | null => {
+    const text = draft.trim();
+    if (text === '') return null;
+    const numeric = Number(text);
+    if (!Number.isFinite(numeric) || !Number.isInteger(numeric)) {
+      feedback.fail(Number.isFinite(numeric) ? t('请输入整数') : t('请输入有效数字'));
+      return null;
+    }
+    if (spec.min !== undefined && numeric < spec.min) {
+      feedback.fail(t('不能小于 {min}', { min: spec.min }));
+      return null;
+    }
+    if (spec.max !== undefined && numeric > spec.max) {
+      feedback.fail(t('不能大于 {max}', { max: spec.max }));
+      return null;
+    }
+    return numeric;
+  };
+
   const nudge = (direction: 1 | -1) => {
     if (disabled) return;
     const step = Number.isFinite(spec.step) && spec.step > 0 ? spec.step : 1;
-    const base = Number.isFinite(value) ? value : spec.default;
+    // 先采用输入框里尚未提交的草稿，避免用户刚输入的值被步进静默吞掉。
+    const typed = draft.trim() === formatNumberInput(value) ? value : readDraft();
+    if (typed === null) {
+      revert();
+      return;
+    }
+    const base = typed;
     const candidate = Math.round(clampNumber(base + direction * step, spec.min, spec.max));
     if (candidate === base) {
       revert();

@@ -2977,6 +2977,71 @@ async function main() {
     });
   });
 
+  /* ── 23. CSS 层叠 / 布局回归守卫 ──────────────────────────── */
+  await section('CSS 层叠 / 布局回归守卫', async () => {
+    await check('开关与按钮保留边框和底色（防止 @layer 回归）', async () => {
+      await collapseSidebar();
+      await page.locator('[data-testid="rail-kind"]', { hasText: '物品' }).click();
+      await page.locator('[data-testid="sidebar-settings"]').first().waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="sidebar-settings"]').first().click();
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="settings-tab-type"]').click();
+      const switchStyle = await page.locator('.loom-settings-switch').first().evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { background: style.backgroundColor, borderWidth: style.borderTopWidth };
+      });
+      assert.notStrictEqual(switchStyle.background, 'rgba(0, 0, 0, 0)', '开关轨道背景被清空');
+      assert.notStrictEqual(switchStyle.borderWidth, '0px', '开关轨道边框被清空');
+      const saveStyle = await page.locator('[data-testid="settings-save"]').evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { padding: style.padding, borderWidth: style.borderTopWidth };
+      });
+      assert.notStrictEqual(saveStyle.padding, '0px', '保存按钮内边距被清空');
+      assert.notStrictEqual(saveStyle.borderWidth, '0px', '保存按钮边框被清空');
+      await page.locator('[data-testid="settings-close"]').click();
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 4000 });
+      await collapseSidebar();
+    });
+
+    await check('左栏「新增大类」弹层可见、可点（防止 overflow 裁剪回归）', async () => {
+      await page.locator('[data-testid="rail-new-primary"]').click();
+      const menu = page.locator('[data-testid="rail-primary-menu"]');
+      await menu.waitFor({ timeout: 4000 });
+      const box = await menu.boundingBox();
+      assert.ok(box && box.height > 60, `弹层应可见，实际高度 ${box?.height}`);
+      await page.locator('[data-testid="rail-new-primary-item"]').click();
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 4000 });
+      await page.locator('[data-testid="settings-cancel"]').click();
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 4000 });
+    });
+
+    await check('检查器不越出视口且不遮挡底栏缩放控件', async () => {
+      await card('物品', '铁矿石').click();
+      await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
+      const metrics = await page.evaluate(() => {
+        const inspector = document.querySelector('[data-testid="inspector"]')?.getBoundingClientRect();
+        const bar = document.querySelector('.bottom-bar')?.getBoundingClientRect();
+        const fit = Array.from(document.querySelectorAll('.bottom-bar *')).find(
+          (element) => (element.textContent ?? '').trim() === '适应全部卡片' && element.children.length === 0,
+        );
+        const fitRect = fit?.getBoundingClientRect();
+        const hit = fitRect ? document.elementFromPoint(fitRect.x + fitRect.width / 2, fitRect.y + fitRect.height / 2) : null;
+        return {
+          inspectorBottom: inspector ? inspector.bottom : 0,
+          viewportHeight: window.innerHeight,
+          barTop: bar ? bar.top : 0,
+          fitHitInspector: Boolean(hit?.closest('[data-testid="inspector"]')),
+        };
+      });
+      assert.ok(metrics.inspectorBottom <= metrics.viewportHeight, `检查器越出视口：${JSON.stringify(metrics)}`);
+      assert.ok(metrics.inspectorBottom <= metrics.barTop + 1, `检查器盖住底栏：${JSON.stringify(metrics)}`);
+      assert.equal(metrics.fitHitInspector, false, `底栏「适应全部卡片」被检查器拦截：${JSON.stringify(metrics)}`);
+      await page.locator('[data-testid="inspector"] .panel-close, [data-testid="inspector"] [aria-label="关闭"]').first().click().catch(() => undefined);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(200);
+    });
+  });
+
   /* ── 16. 最终渲染层错误检查（覆盖上面所有新增交互） ─────────── */
   await section('最终渲染层检查', async () => {
     await check('整个测试过程渲染层没有 pageerror / console.error', async () => {

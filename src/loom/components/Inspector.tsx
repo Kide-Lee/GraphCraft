@@ -455,6 +455,18 @@ export function Inspector({
       className="side-panel inspector-panel"
       data-testid="inspector"
       aria-label={t('编辑「{name}」', { name: element.name })}
+      onPointerDownCapture={(event) => {
+        if (!renameError) return;
+        const target = event.target as HTMLElement | null;
+        if (
+          target?.closest('[data-testid="element-name-input"]') ||
+          target?.closest('[data-testid="element-name-edit"]')
+        ) {
+          return;
+        }
+        // 改名失败的红字在用户继续操作其它地方后应消失，避免长期残留。
+        setRenameError(null);
+      }}
     >
       <div className="panel-head">
         <div className="panel-head-main">

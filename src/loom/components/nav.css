@@ -7,7 +7,6 @@
    ───────────────────────────────────────────────────────────── */
 
 /* ── 枚举类型色点（Rail 类型行 / Sidebar 头部） ─────────────── */
-@layer app {
 
 .nav-type-dot {
   display: block;
@@ -564,12 +563,10 @@ html[data-theme='light'] .library-rail .rail-new-primary:hover {
   color: var(--accent);
 }
 
-/* 从左侧常驻按钮列向右弹出，底部与按钮对齐。 */
+/* 「新增大类」菜单由 Rail.tsx portal 到 body：左栏是裁剪/滚动容器，
+   留在里面会被 overflow 裁掉。定位坐标用内联 style 按按钮 rect 计算，
+   这里只保留尺寸与内容样式。 */
 .rail-primary-menu.menu {
-  top: auto;
-  right: auto;
-  bottom: 0;
-  left: calc(100% + 10px);
   width: 220px;
   max-height: min(60vh, 420px);
   overflow-y: auto;
@@ -588,5 +585,4 @@ html[data-theme='light'] .library-rail .rail-new-primary:hover {
 
 html[data-theme='light'] .library-rail .rail-new-primary.is-active {
   background: rgba(24, 35, 52, 0.06);
-}
 }

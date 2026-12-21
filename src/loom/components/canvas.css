@@ -8,7 +8,6 @@
    ───────────────────────────────────────────────────────────── */
 
 /* ── 画布根 ───────────────────────────────────────────────── */
-@layer app {
 
 .loom-canvas-root,
 .loom-canvas-root *,
@@ -256,7 +255,7 @@
   flex: 0 0 auto;
   max-width: 44%;
   overflow: hidden;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgba(255, 255, 255, 0.62);
   font-size: 10.5px;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -612,7 +611,7 @@ html[data-theme='light'] .loom-el-name {
 }
 
 html[data-theme='light'] .loom-el-field-name {
-  color: rgba(24, 35, 52, 0.52);
+  color: rgba(24, 35, 52, 0.7);
 }
 
 html[data-theme='light'] .loom-el-field-value {
@@ -723,5 +722,4 @@ html[data-theme='light'] .loom-connect-dot {
 
 html[data-theme='light'] .loom-arrow-line {
   opacity: 0.82;
-}
 }

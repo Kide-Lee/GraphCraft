@@ -7,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import type {
   CommitResult,
@@ -74,6 +75,11 @@ export interface CanvasProps {
   onOpenTypeSettings?(typeName: string): void;
   /** 表格横向加号「新增元素」：在指定行位置插入新元素。 */
   onCreateTableRow?(tableId: string, insertIndex: number): void;
+  /**
+   * 空画布提示层。渲染在画布根节点内部，这样在提示卡片上右键也能触发
+   * 创建菜单（提示文案本身就在邀请用户右键）。
+   */
+  emptyView?: ReactNode;
 }
 
 type PanDirection = 'up' | 'down' | 'left' | 'right';
@@ -262,6 +268,7 @@ export function Canvas({
   onOpenFieldSettings,
   onOpenTypeSettings,
   onCreateTableRow,
+  emptyView,
 }: CanvasProps) {
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1138,6 +1145,8 @@ export function Canvas({
   const handleRootPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
     if (target && target.closest('[data-loom-floating]')) return;
+    // 空态提示层里的按钮自己处理点击；右键则落回画布创建菜单。
+    if (target && target.closest('.empty-state') && event.button !== 2) return;
     const interactive = Boolean(
       target && (target.closest('[data-loom-card]') || target.closest('[data-loom-table]')),
     );
@@ -1220,6 +1229,8 @@ export function Canvas({
     >
       <div className="canvas-ambient" aria-hidden="true" />
       <div className="canvas-dots" style={dotStyle} aria-hidden="true" />
+
+      {emptyView}
 
       {marquee && (
         <div

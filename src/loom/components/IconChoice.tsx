@@ -370,7 +370,8 @@ export function IconDisplay({
     );
   }
   if (icon?.source === 'file' && icon.value) {
-    const url = iconFileUrl(icon.value, projectDir);
+    const isImagePath = /\.(png|svg|jpe?g|webp|ico)(?:[?#].*)?$/i.test(icon.value.trim());
+    const url = isImagePath ? iconFileUrl(icon.value, projectDir) : '';
     if (url && failed !== url) {
       return (
         <img

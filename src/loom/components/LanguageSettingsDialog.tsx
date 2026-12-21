@@ -16,7 +16,7 @@ import {
   useI18n,
 } from '../i18n';
 import { Icon } from '../Icon';
-import { Button } from '../ui';
+import { Button, useDialogFocus } from '../ui';
 import './language-settings.css';
 
 export interface LanguageSettingsDialogProps {
@@ -25,12 +25,27 @@ export interface LanguageSettingsDialogProps {
   onClose(): void;
 }
 
+const MAX_LANGUAGE_CODE_LENGTH = 24;
+
+/** 语言代码按 BCP 47 常见写法规范化：语言小写、两位地区大写、脚本首字母大写。 */
 function normalizeCode(raw: string): string {
-  return raw.trim().replace(/_/g, '-');
+  const parts = raw.trim().replace(/_/g, '-').split('-').filter(Boolean);
+  return parts
+    .map((part, index) => {
+      if (index === 0) return part.toLowerCase();
+      if (part.length === 2) return part.toUpperCase();
+      if (part.length === 4) return part[0].toUpperCase() + part.slice(1).toLowerCase();
+      return part.toLowerCase();
+    })
+    .join('-');
 }
 
 function isValidCode(code: string): boolean {
-  return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(code);
+  return (
+    code.length >= 2 &&
+    code.length <= MAX_LANGUAGE_CODE_LENGTH &&
+    /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(code)
+  );
 }
 
 export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettingsDialogProps) {
@@ -48,6 +63,7 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
   const [customCode, setCustomCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -91,14 +107,20 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
   const addCustom = () => {
     const code = normalizeCode(customCode);
     if (!code) return;
+    if (code.length > MAX_LANGUAGE_CODE_LENGTH) {
+      setError(t('语言代码过长，请不超过 24 个字符'));
+      return;
+    }
     if (!isValidCode(code)) {
       setError(t('语言代码格式不正确，例如 fr-FR、ko-KR'));
       return;
     }
-    if (!languages.includes(code)) setLanguages([...languages, code]);
-    if (!allKnown.some((item) => item.code === code)) {
-      // 自定义代码直接加入语言列表；标签回退显示代码。
+    // 语言代码大小写不敏感：已有 en-US 时再输入 EN-US 视为重复。
+    if (languages.some((item) => item.toLowerCase() === code.toLowerCase())) {
+      setError(t('该语言已在列表中'));
+      return;
     }
+    setLanguages([...languages, code]);
     setCustomCode('');
     setError(null);
   };
@@ -249,6 +271,7 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
                 placeholder={t('添加自定义语言代码，例如 fr-FR')}
                 data-testid="language-custom-input"
                 spellCheck={false}
+                maxLength={MAX_LANGUAGE_CODE_LENGTH}
                 onChange={(event) => setCustomCode(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {

@@ -129,19 +129,29 @@ export function SheetTabs({
     return () => scroller.removeEventListener('wheel', onWheel);
   }, []);
 
-  // 新建或切换标签后，把它滚入可视区域（只移动标签组，不影响画布）。
+  // 新建 / 切换标签或窗口尺寸变化后，把当前标签滚入可视区域（只移动标签组，不影响画布）。
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
-    const active = scroller.querySelector<HTMLElement>('.sheet-tab.is-active');
-    if (!active) return;
-    const viewport = scroller.getBoundingClientRect();
-    const tab = active.getBoundingClientRect();
-    if (tab.left < viewport.left) {
-      scroller.scrollLeft -= viewport.left - tab.left + 6;
-    } else if (tab.right > viewport.right) {
-      scroller.scrollLeft += tab.right - viewport.right + 6;
-    }
+    const scrollActiveIntoView = () => {
+      const active = scroller.querySelector<HTMLElement>('.sheet-tab.is-active');
+      if (!active) return;
+      const viewport = scroller.getBoundingClientRect();
+      const tab = active.getBoundingClientRect();
+      if (tab.left < viewport.left) {
+        scroller.scrollLeft -= viewport.left - tab.left + 6;
+      } else if (tab.right > viewport.right) {
+        scroller.scrollLeft += tab.right - viewport.right + 6;
+      }
+    };
+    scrollActiveIntoView();
+    const observer = new ResizeObserver(scrollActiveIntoView);
+    observer.observe(scroller);
+    window.addEventListener('resize', scrollActiveIntoView);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', scrollActiveIntoView);
+    };
   }, [activeSheetId, sheets.length, overflowing]);
 
   const addButton = (

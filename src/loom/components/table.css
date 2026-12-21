@@ -8,7 +8,6 @@
    根节点用 box-shadow 画边框，不占内部尺寸。
    ───────────────────────────────────────────────────────────── */
 
-@layer app {
 
 .loom-table,
 .loom-table-popover {
@@ -1314,5 +1313,4 @@ html[data-theme='light'] .loom-table-popover {
 .loom-table-settings-body::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.24);
-}
 }

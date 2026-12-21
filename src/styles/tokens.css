@@ -8,24 +8,12 @@
  * 取值原则：所有值都来自现有界面的实测（深色取自 styles.css 的 :root 与各面板硬编码色，
  * 浅色取自浅色覆盖块中覆盖面最广的几个值），因此接线后深色下不产生任何视觉变化。
  *
- * 注意：变量定义刻意「不分层」。CSS 规定未分层的样式优先级高于任何 @layer，
- * 这正好符合「变量是最底层的取值，不该被组件样式覆盖」的意图；而层声明语句
- * 在打包压缩后不保证保留，把变量放进层里反而会得到不确定的优先级。
+ * 注意：变量定义不分层。模块化的 @layer 级联方案曾经引入过一轮回归
+ * （打包产物的层实际顺序与意图相反，组件类被全局元素重置覆盖，按钮/开关/
+ * 弹层全部失效），现已移除全部 @layer 包裹，回到按「组件 CSS → styles.css
+ * → workspace.css」加载顺序 + 选择器特异性的原生级联。
+ * 变量仍集中在本文件，颜色只允许在这里出现。
  */
-
-/* 层的声明顺序。产物里各层名首次出现的先后实测为
-   app < components < layout < utilities（dist/assets/index-*.css 中
-   `@layer app` 起始于字节 0、`@layer components` 始于 26328、
-   `@layer layout` 始于 71185），也就是改造前
-   「组件 CSS → styles.css → workspace.css」的加载顺序。
-   这里按真实顺序声明：先声明＝先入层＝优先级更低。打包压缩会截断这条声明里
-   尚未被使用的层名（tokens/reset/base 等），但因声明顺序与产物首次出现顺序
-   一致，开发态与打包态的级联结果不再分叉。
-   层次含义：
-     app        —— 组件级样式（canvas/nav/inspector/table/… 与 ui/ 的 Modules）
-     components —— 全局基础皮肤（styles.css）
-     layout     —— 布局级覆盖（workspace.css） */
-@layer tokens, reset, base, app, components, layout, utilities;
 
 :root {
   /* surface：0=画布底 / 1=面板 / 2=浮层与卡片 / 3=输入控件底 */

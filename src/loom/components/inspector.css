@@ -7,7 +7,6 @@
    ───────────────────────────────────────────────────────────── */
 
 /* ── 头部 / 工具栏 ─────────────────────────────────────────── */
-@layer app {
 
 .loom-inspector-eyebrow {
   display: flex;
@@ -1722,5 +1721,4 @@ html[data-theme='light'] .loom-color-popover {
 .loom-color-popover {
   max-height: min(540px, calc(100vh - 16px));
   overflow-y: auto;
-}
 }

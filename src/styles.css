@@ -2,9 +2,6 @@
    GraphCraft
    深色工坊风格：暖白文字、青柠主色、琥珀色提示，以及一层细密的点阵。
    ───────────────────────────────────────────────────────────── */
-/* 本文件属于 components 层；层顺序声明见 src/styles/tokens.css。 */
-@layer components {
-
 :root {
   color-scheme: dark;
   /* 以下变量已接到设计变量（src/styles/tokens.css），保留名字是为了让
@@ -2911,7 +2908,8 @@ html[data-theme="light"] .item-node.is-selected {
   position: fixed;
   top: 78px;
   right: 16px;
-  bottom: 16px;
+  /* 收在底栏上方：否则右侧检查器会盖住底栏的缩放/适应控件。 */
+  bottom: calc(var(--bottombar-h) + 8px);
   z-index: 35;
   display: flex;
   align-items: stretch;
@@ -2952,12 +2950,13 @@ html[data-theme="light"] .item-node.is-selected {
     right: 10px;
     /* 收在底栏上方：窄屏底栏高 54px，留 8px 间隙，避免遮住标签页与缩放读数。 */
     bottom: calc(var(--bottombar-h) + 8px);
-    left: 10px;
+    /* 让开左侧常驻 Rail：否则 sheet 行首文字被 Rail 压住。 */
+    left: calc(var(--rail-edge) + var(--rail-w) + 8px);
     z-index: 38;
     max-height: calc(100vh - 78px - var(--bottombar-h) - 16px);
   }
   .inspector-dock.is-dual {
-    left: 10px;
+    left: calc(var(--rail-edge) + var(--rail-w) + 8px);
     overflow-x: auto;
   }
   .inspector-dock .side-panel.inspector-panel,
@@ -2976,5 +2975,4 @@ html[data-theme="light"] .item-node.is-selected {
     width: min(320px, 82vw);
     flex: none;
   }
-}
 }

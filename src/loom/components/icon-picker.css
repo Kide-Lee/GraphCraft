@@ -1,4 +1,3 @@
-@layer app {
 
 .icon-picker-backdrop {
   position: fixed;
@@ -162,5 +161,4 @@ html[data-theme='light'] .icon-picker-dialog {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-}
 }
