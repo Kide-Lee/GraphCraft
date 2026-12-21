@@ -40,4 +40,32 @@ export default defineConfig({
   // 让打包后的 dist/index.html 能通过 Electron 的 file:// 加载相对资源。
   base: './',
   plugins: [react(), contentSecurityPolicy()],
+  build: {
+    rolldownOptions: {
+      output: {
+        // 主入口原本把 React、四语翻译表和整本图标字典都并进一个约 740 kB 的 chunk，
+        // 触发 >500 kB 的体积警告。这三块内容互不相干、体积稳定，单独成 chunk 后
+        // 主 chunk 只含应用代码，体积降到阈值以下，且每个文件都可被 V8 独立解析。
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react',
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'i18n',
+              test: /[\\/]src[\\/]loom[\\/]i18n[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'icons',
+              test: /[\\/]src[\\/]loom[\\/]icons[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
+  },
 });

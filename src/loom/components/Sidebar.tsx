@@ -13,6 +13,7 @@ import { isResourceElementInSubcategory } from '../resource';
 import type { CommitResult, ElementRef, IconRef, LoomDoc } from '../types';
 import { useT } from '../i18n';
 import { IconDisplay, defaultLibraryIconForType } from './IconChoice';
+import { Button } from '../ui';
 
 export interface SidebarSubcategory {
   key: string;
@@ -434,9 +435,9 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-bottom">
-          <button
-            type="button"
-            className="btn btn-primary sidebar-add"
+          <Button
+            variant="primary"
+            className="sidebar-add"
             data-testid="sidebar-add"
             disabled={!type}
             aria-label={addLabel}
@@ -444,7 +445,7 @@ export function Sidebar({
           >
             <Icon name="plus" size={16} strokeWidth={2.2} />
             <span>{addLabel}</span>
-          </button>
+          </Button>
         </div>
       </aside>
     </>

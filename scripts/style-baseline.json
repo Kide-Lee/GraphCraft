@@ -1,0 +1,13 @@
+{
+  "src/styles.css": { "colors": 561, "important": 4, "lightOverrides": 235 },
+  "src/workspace.css": { "colors": 81, "important": 0, "lightOverrides": 36 },
+  "src/loom/components/canvas.css": { "colors": 112, "important": 0, "lightOverrides": 29 },
+  "src/loom/components/enum-settings.css": { "colors": 113, "important": 0, "lightOverrides": 35 },
+  "src/loom/components/icon-picker.css": { "colors": 15, "important": 0, "lightOverrides": 1 },
+  "src/loom/components/inspector.css": { "colors": 142, "important": 0, "lightOverrides": 51 },
+  "src/loom/components/language-settings.css": { "colors": 26, "important": 0, "lightOverrides": 1 },
+  "src/loom/components/nav.css": { "colors": 17, "important": 0, "lightOverrides": 7 },
+  "src/loom/components/table.css": { "colors": 56, "important": 0, "lightOverrides": 3 },
+  "src/loom/ui/Button.module.css": { "colors": 0, "important": 0, "lightOverrides": 0 },
+  "src/styles/tokens.css": { "colors": 0, "important": 0, "lightOverrides": 2 }
+}

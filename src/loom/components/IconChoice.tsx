@@ -12,6 +12,7 @@ import { LUCIDE_ICONS } from '../icons/lucide';
 import { Icon } from '../Icon';
 import { isAbsolutePath, joinPath, normalizePath, relativePath, toForwardSlashes } from '../paths';
 import { useT } from '../i18n';
+import { Button } from '../ui';
 import './icon-picker.css';
 
 const ICON_KEYWORDS: Record<string, string> = {
@@ -584,15 +585,14 @@ export function IconPicker({
                     }
                   }}
                 />
-                <button
-                  type="button"
-                  className="btn btn-subtle"
+                <Button
+                  variant="subtle"
                   data-testid="icon-picker-file-pick"
                   onClick={() => void pickFile()}
                 >
                   <Icon name="folderOpen" size={14} />
                   {t('选择文件')}
-                </button>
+                </Button>
               </div>
               {fileError ? (
                 <div className="field-error" role="alert">
@@ -605,9 +605,8 @@ export function IconPicker({
                   : t('项目尚未导出，路径暂按默认工程目录记录；首次导出时会自动重定位。')}
               </p>
               <div className="icon-picker-file-actions">
-                <button
-                  type="button"
-                  className="btn btn-subtle"
+                <Button
+                  variant="subtle"
                   onClick={() => {
                     setFilePath('');
                     setFileError(null);
@@ -615,10 +614,9 @@ export function IconPicker({
                   }}
                 >
                   {t('清除图标')}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
+                </Button>
+                <Button
+                  variant="primary"
                   data-testid="icon-picker-file-confirm"
                   onClick={() => {
                     commitFilePath(filePath);
@@ -626,7 +624,7 @@ export function IconPicker({
                   }}
                 >
                   {t('使用此图标')}
-                </button>
+                </Button>
               </div>
             </div>
           </div>

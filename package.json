@@ -14,6 +14,10 @@
   "scripts": {
     "dev": "npm run electron:start",
     "typecheck": "node scripts/typecheck.mjs",
+    "lint:css": "stylelint \"src/**/*.css\"",
+    "lint:styles": "node scripts/check-styles.mjs",
+    "lint:dead": "node scripts/find-dead-css.mjs",
+    "prune:css": "node scripts/prune-dead-css.mjs",
     "build": "node scripts/typecheck.mjs && vite build",
     "start": "npm run electron:start",
     "electron:start": "npm run build && node scripts/start-electron.mjs",

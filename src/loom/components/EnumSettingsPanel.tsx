@@ -51,7 +51,7 @@ import {
   type DraftField,
   type SettingsContextValue,
 } from './field-settings/SettingsContext';
-import { NumberField, SettingsField, Switch } from './field-settings/inputs';
+import { Button, NumberField, SettingsField, Switch } from '../ui';
 import {
   ColorInput,
   isValidColorText,
@@ -1159,23 +1159,23 @@ export function EnumSettingsPanel({
                     >
                       <IconDisplay icon={draft.icon} size={20} projectDir={projectDir} />
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-subtle loom-settings-mini-btn"
+                    <Button
+                      variant="subtle"
+                      className="loom-settings-mini-btn"
                       data-testid="config-type-icon-pick"
                       onClick={() => setIconPickerOpen(true)}
                     >
                       {t('选择图标')}
-                    </button>
+                    </Button>
                     {draft.icon ? (
-                      <button
-                        type="button"
-                        className="btn btn-subtle loom-settings-mini-btn"
+                      <Button
+                        variant="subtle"
+                        className="loom-settings-mini-btn"
                         data-testid="config-type-icon-clear"
                         onClick={() => updateDraft((prev) => ({ ...prev, icon: undefined }))}
                       >
                         {t('清除图标')}
-                      </button>
+                      </Button>
                     ) : null}
                   </div>
                   {draft.icon ? (
@@ -1335,15 +1335,15 @@ export function EnumSettingsPanel({
 
               {canDelete ? (
                 <div className="settings-panel-danger">
-                  <button
-                    type="button"
-                    className={`btn ${deleteArmed ? 'btn-danger-ghost' : 'btn-subtle'} loom-settings-mini-btn`}
+                  <Button
+                    variant={deleteArmed ? 'danger' : 'subtle'}
+                    className="loom-settings-mini-btn"
                     data-testid="settings-delete"
                     onClick={handleDelete}
                   >
                     <Icon name="trash" size={14} />
                     {deleteArmed ? t('再次点击确认删除') : t('删除该枚举类型')}
-                  </button>
+                  </Button>
                   {deleteArmed ? (
                     <span className="loom-settings-foot-hint">
                       {t('会删除该类型及其全部元素，且无法撤销')}
@@ -1358,15 +1358,15 @@ export function EnumSettingsPanel({
                 <h3 className="loom-settings-section-title">
                   {t('字段列表')}
                 </h3>
-                <button
-                  type="button"
-                  className="btn btn-subtle loom-settings-mini-btn"
+                <Button
+                  variant="subtle"
+                  className="loom-settings-mini-btn"
                   data-testid="settings-add-field"
                   onClick={openAddField}
                 >
                   <Icon name="plus" size={14} />
                   {t('添加字段')}
-                </button>
+                </Button>
               </div>
 
               {addFieldOpen ? (
@@ -1412,12 +1412,11 @@ export function EnumSettingsPanel({
                     </select>
                   </div>
                   <div className="loom-settings-add-actions">
-                    <button type="button" className="btn btn-primary" data-testid="new-field-confirm" onClick={confirmAddField}>
+                    <Button variant="primary" data-testid="new-field-confirm" onClick={confirmAddField}>
                       {t('添加')}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-subtle"
+                    </Button>
+                    <Button
+                      variant="subtle"
                       data-testid="new-field-cancel"
                       onClick={() => {
                         setAddFieldOpen(false);
@@ -1425,7 +1424,7 @@ export function EnumSettingsPanel({
                       }}
                     >
                       {t('取消')}
-                    </button>
+                    </Button>
                   </div>
                   {addFieldError ? (
                     <span className="loom-settings-field-error" data-testid="new-field-error" role="alert">
@@ -1602,12 +1601,12 @@ export function EnumSettingsPanel({
 
         <footer className="settings-panel-foot">
           <div className="settings-panel-foot-actions">
-            <button type="button" className="btn btn-subtle" data-testid="settings-cancel" onClick={onClose}>
+            <Button variant="subtle" data-testid="settings-cancel" onClick={onClose}>
               {t('取消')}
-            </button>
-            <button type="button" className="btn btn-primary" data-testid="settings-save" onClick={handleSave}>
+            </Button>
+            <Button variant="primary" data-testid="settings-save" onClick={handleSave}>
               {t('保存')}
-            </button>
+            </Button>
           </div>
         </footer>
         {iconPickerOpen ? (

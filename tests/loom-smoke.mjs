@@ -154,6 +154,9 @@ function launchEnv() {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   env.GRAPHCRAFT_USER_DATA_DIR = userDataDir;
+  // 默认无头：窗口不显示，整套 e2e 在后台跑完（应用侧 GRAPHCRAFT_HEADLESS=1
+  // 会跳过 win.show()，并已关闭 backgroundThrottling）。加 --show 可恢复可视窗口。
+  env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
   return env;
 }
 
@@ -1280,17 +1283,57 @@ async function main() {
 
       const row0 = field.locator('[data-testid="field-row"]').nth(0);
       const row1 = field.locator('[data-testid="field-row"]').nth(1);
+      // 字典在检查器底部，第二行可能落在窗口外（实测 y=899、高 46、窗口 900）。
+      // scrollIntoViewIfNeeded 会认为「已部分可见」而不滚动，而应用是 overflow:hidden
+      // 的全屏布局，文档本身也滚不动——必须滚动最近的溢出容器（检查器面板主体）。
+      await row1.evaluate((el) => {
+        let node = el.parentElement;
+        while (node && node !== document.body) {
+          const style = getComputedStyle(node);
+          if (/(auto|scroll)/.test(style.overflowY)) {
+            const elRect = el.getBoundingClientRect();
+            const nodeRect = node.getBoundingClientRect();
+            node.scrollTop += elRect.top + elRect.height / 2 - (nodeRect.top + node.clientHeight / 2);
+            return;
+          }
+          node = node.parentElement;
+        }
+      });
+      await page.waitForTimeout(250);
       const box0 = await row0.boundingBox();
       const box1 = await row1.boundingBox();
+      const viewportHeight = await page.evaluate(() => window.innerHeight);
+      assert.ok(
+        box0 && box1 && box1.y + box1.height <= viewportHeight && box0.y >= 0,
+        `两行都应滚动到视口内（viewport=${viewportHeight}，row0=${JSON.stringify(box0)}，row1=${JSON.stringify(box1)}）`,
+      );
       await page.mouse.move(box1.x + 8, box1.y + box1.height / 2);
       await page.mouse.down();
       await page.mouse.move(box1.x + 8, box0.y + 3, { steps: 8 });
       await page.mouse.up();
       await page.waitForTimeout(250);
-      await waitForFile(
-        (file) => JSON.stringify(Object.keys(fieldValue(file, '测试枚举', customElementName, '字典'))) === JSON.stringify(['铜矿石', '铁矿石']),
-        '字典拖拽排序改变键顺序',
-      );
+      try {
+        await waitForFile(
+          (file) => JSON.stringify(Object.keys(fieldValue(file, '测试枚举', customElementName, '字典'))) === JSON.stringify(['铜矿石', '铁矿石']),
+          '字典拖拽排序改变键顺序',
+        );
+      } catch (error) {
+        const file = await storedFile();
+        const keys = Object.keys(fieldValue(file, '测试枚举', customElementName, '字典') ?? {});
+        const rows = await field.locator('[data-testid="field-row"]').evaluateAll((nodes) =>
+          nodes.map((node) => (node.textContent ?? '').replace(/\s+/g, ' ').trim()),
+        );
+        const boxes = await field.locator('[data-testid="field-row"]').evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const r = node.getBoundingClientRect();
+            return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+          }),
+        );
+        throw new Error(
+          `${error.message}\n  文件键序=${JSON.stringify(keys)}（期望 ["铜矿石","铁矿石"]）\n` +
+            `  UI 行=${JSON.stringify(rows)}\n  行框=${JSON.stringify(boxes)}`,
+        );
+      }
       // 检查器里也应保持排序后的值类型。
       assert.equal(await field.locator('[data-testid="field-dict-value-0"]').inputValue(), '4');
       assert.equal(await field.locator('[data-testid="field-dict-value-1"]').inputValue(), '备注文字');
@@ -1950,14 +1993,18 @@ async function main() {
       const box = await card('配方', '铁矿开采').boundingBox();
       assert.ok(box);
       await dragBox(box, 70, 50);
-      const movedFile = await waitForFile(
+      await waitForFile(
         (file) => {
           const position = sheetFromFile(file, '配方图').positions['配方']['铁矿开采'];
           return position && (position.x !== beforePos.x || position.y !== beforePos.y) ? position : null;
         },
         '拖动改变卡片位置',
       );
-      const movedPos = sheetFromFile(movedFile, '配方图').positions['配方']['铁矿开采'];
+      // 拖动结束后的位置还会再落定一次（惯性 / 吸附 / 指针收尾），
+      // 直接拿「第一次变化」的值当基准，重做比较必然不等。等保存稳定后再取。
+      await page.waitForTimeout(700);
+      const settledFile = await storedFile();
+      const movedPos = sheetFromFile(settledFile, '配方图').positions['配方']['铁矿开采'];
       await clickCanvasBlank(720, 780);
       await page.keyboard.press('Control+z');
       await waitForFile(
@@ -1965,10 +2012,20 @@ async function main() {
         '撤销卡片移动',
       );
       await page.keyboard.press('Control+Shift+z');
-      await waitForFile(
-        (file) => JSON.stringify(sheetFromFile(file, '配方图').positions['配方']['铁矿开采']) === JSON.stringify(movedPos),
-        '重做卡片移动',
-      );
+      try {
+        await waitForFile(
+          (file) => JSON.stringify(sheetFromFile(file, '配方图').positions['配方']['铁矿开采']) === JSON.stringify(movedPos),
+          '重做卡片移动',
+        );
+      } catch (error) {
+        const file = await storedFile();
+        const current = sheetFromFile(file, '配方图').positions['配方']['铁矿开采'];
+        const domBox = await card('配方', '铁矿开采').boundingBox();
+        throw new Error(
+          `${error.message}\n  文件位置=${JSON.stringify(current)}（期望 ${JSON.stringify(movedPos)}；撤销目标 ${JSON.stringify(beforePos)}）` +
+            `\n  DOM 框=${JSON.stringify(domBox)}`,
+        );
+      }
     });
 
     await check('缩放 / 100% / 适应全部按钮改变当前页视野', async () => {
@@ -2245,11 +2302,13 @@ async function main() {
       }
       assert.ok(
         layout.rail.x + layout.rail.w <= layout.sidebar.x + 1,
-        '左栏应位于 Rail 右侧且不覆盖它',
+        `左栏应位于 Rail 右侧且不覆盖它（rail 右边=${layout.rail.x + layout.rail.w}，sidebar.x=${layout.sidebar.x}；` +
+          `rail=${JSON.stringify(layout.rail)}；sidebar=${JSON.stringify(layout.sidebar)}）`,
       );
       assert.ok(
         layout.inspector.y + layout.inspector.h <= layout.bottom.y + 1,
-        '检查器 sheet 应在底栏上方，不遮挡底栏',
+        `检查器 sheet 应在底栏上方（inspector 底部=${layout.inspector.y + layout.inspector.h}，` +
+          `bottom.y=${layout.bottom.y}；inspector=${JSON.stringify(layout.inspector)}；bottom=${JSON.stringify(layout.bottom)}）`,
       );
       assert.ok(
         layout.bottom.y + layout.bottom.h <= viewport.h + 1,

@@ -24,6 +24,7 @@ import type { ColorSpec, CommitResult, LoomDoc } from '../../types';
 import { formatColor, hsvaToRgba, normalizeColor, parseColor, rgbaToHsva, type HSVA } from '../../color';
 import { useT } from '../../i18n';
 import { useCommitFeedback } from './shared';
+import { Button } from '../../ui';
 
 const DEFAULT_COLOR = '#ffffff';
 const HEX_PATTERN = /^#?(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
@@ -675,9 +676,9 @@ export function ColorField({
             >
               {panel}
               <div className="loom-color-popover-foot">
-                <button type="button" className="btn btn-subtle" onClick={() => setOpen(false)}>
+                <Button variant="subtle" onClick={() => setOpen(false)}>
                   {t('完成')}
-                </button>
+                </Button>
               </div>
             </div>,
             document.body,

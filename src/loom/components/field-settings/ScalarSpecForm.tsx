@@ -22,7 +22,7 @@ import { Icon } from '../../Icon';
 import { decimalTickDeadZone } from '../../schema';
 import { useT } from '../../i18n';
 import { useSettingsContext } from './SettingsContext';
-import { NumberField, Segmented, SettingsField, Switch } from './inputs';
+import { Button, NumberField, Segmented, SettingsField, Switch } from '../../ui';
 import { normalizeExtension, parseExtensionTokens } from './labels';
 import {
   ColorInput,
@@ -230,10 +230,10 @@ function DecimalSpecFields({ spec, onChange, prefix, base, defaultLabel }: Decim
             </button>
           </div>
         ))}
-        <button type="button" className="btn btn-subtle loom-settings-mini-btn" data-testid={`${tickId}-add`} onClick={addTick}>
+        <Button variant="subtle" className="loom-settings-mini-btn" data-testid={`${tickId}-add`} onClick={addTick}>
           <Icon name="plus" size={13} />
           {t('添加刻度')}
-        </button>
+        </Button>
       </div>
 
       <div className="loom-settings-inline-row">
@@ -493,16 +493,16 @@ function FileSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsProp
                 placeholder={t('例如：D:/game/assets')}
                 spellCheck={false}
               />
-              <button
-                type="button"
-                className="btn btn-subtle loom-settings-mini-btn"
+              <Button
+                variant="subtle"
+                className="loom-settings-mini-btn"
                 data-testid={`${prefix}pick-dir`}
                 onClick={pickDirectory}
                 title={t('选择根目录')}
               >
                 <Icon name="folderOpen" size={14} />
                 {t('选择目录')}
-              </button>
+              </Button>
             </div>
           </SettingsField>
         ) : null}
@@ -542,15 +542,15 @@ function FileSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsProp
             placeholder={spec.allowedExtensions.length === 0 ? t('例如 .png, .json（留空不限）') : t('添加 .ext')}
             spellCheck={false}
           />
-          <button
-            type="button"
-            className="btn btn-subtle loom-settings-mini-btn"
+          <Button
+            variant="subtle"
+            className="loom-settings-mini-btn"
             data-testid={`${prefix}ext-add`}
             onClick={() => commitExtensions(extensionDraft)}
           >
             <Icon name="plus" size={13} />
             {t('添加')}
-          </button>
+          </Button>
         </div>
         <p className="loom-settings-help">{t('留空表示不限文件类型；扩展名会规范成小写 `.ext`。')}</p>
       </div>
@@ -669,15 +669,15 @@ function ColorSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPro
             placeholder={t('例如 #ff6b6b')}
             normalizeOnBlur={false}
           />
-          <button
-            type="button"
-            className="btn btn-subtle loom-settings-mini-btn"
+          <Button
+            variant="subtle"
+            className="loom-settings-mini-btn"
             data-testid={`${prefix}swatch-add`}
             onClick={() => addSwatch()}
           >
             <Icon name="plus" size={13} />
             {t('添加')}
-          </button>
+          </Button>
         </div>
         {swatchError ? (
           <span className="loom-settings-field-error" data-testid={`${prefix}swatch-error`} role="alert">

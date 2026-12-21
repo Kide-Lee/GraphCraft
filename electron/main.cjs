@@ -500,6 +500,8 @@ function createWindow() {
       sandbox: true,
       webviewTag: false,
       spellcheck: false,
+      // 隐藏窗口（自动化测试）时不节流渲染，保证布局与命中测试仍然准确。
+      backgroundThrottling: false,
     },
   });
   mainWindow = win;
@@ -513,7 +515,11 @@ function createWindow() {
   win.on('unmaximize', broadcastWindowState);
 
   win.once('ready-to-show', () => {
-    if (!win.isDestroyed()) win.show();
+    if (win.isDestroyed()) return;
+    // GRAPHCRAFT_HEADLESS=1：自动化测试用，窗口保持隐藏但仍完成渲染与布局，
+    // 不抢前台、不触发任务栏闪动。手动启动不受影响。
+    if (process.env.GRAPHCRAFT_HEADLESS === '1') return;
+    win.show();
   });
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;

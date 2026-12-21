@@ -1,0 +1,134 @@
+/*
+ * GraphCraft 设计变量（design tokens）。
+ *
+ * 这是整个项目唯一允许出现颜色字面量的文件。
+ * 双主题只在这里分叉：深色值写在 :root，浅色值写在 :root[data-theme='light']，
+ * 其余任何样式文件都必须通过 var(--gc-*) 取色。
+ *
+ * 取值原则：所有值都来自现有界面的实测（深色取自 styles.css 的 :root 与各面板硬编码色，
+ * 浅色取自浅色覆盖块中覆盖面最广的几个值），因此接线后深色下不产生任何视觉变化。
+ *
+ * 注意：变量定义刻意「不分层」。CSS 规定未分层的样式优先级高于任何 @layer，
+ * 这正好符合「变量是最底层的取值，不该被组件样式覆盖」的意图；而层声明语句
+ * 在打包压缩后不保证保留，把变量放进层里反而会得到不确定的优先级。
+ */
+
+/* 层的声明顺序。实测：打包压缩后这条声明会被重排/截断（产物里只剩
+   `@layer tokens,reset,base;`），真正生效的是各层名在产物中首次出现的先后。
+   当前产物顺序为 app < components < layout，正好等价于改造前的
+   「组件 CSS → styles.css → workspace.css」加载顺序，覆盖关系因此保持不变。
+   层次含义：
+     app        —— 组件级样式（canvas/nav/inspector/table/… 与 ui/ 的 Modules）
+     components —— 全局基础皮肤（styles.css）
+     layout     —— 布局级覆盖（workspace.css） */
+@layer tokens, reset, base, components, layout, app, utilities;
+
+:root {
+  /* surface：0=画布底 / 1=面板 / 2=浮层与卡片 / 3=输入控件底 */
+  --gc-surface-0: #0a0c11;
+  --gc-surface-1: rgba(15, 19, 26, 0.95);
+  --gc-surface-2: #171c26;
+  --gc-surface-3: rgba(255, 255, 255, 0.032);
+  --gc-surface-hover: rgba(255, 255, 255, 0.055);
+  --gc-surface-hover-strong: rgba(255, 255, 255, 0.075);
+  /* 通用叠加层：深色用白色透明度，浅色用墨色透明度，同名 token 双主题自适应。
+     原先散落着 0.025~0.24 约二十个档位，这里收敛成 6 档（视觉差异 ≤0.02 透明度）。 */
+  --gc-fill-03: rgba(255, 255, 255, 0.03);
+  --gc-fill-06: rgba(255, 255, 255, 0.06);
+  --gc-fill-08: rgba(255, 255, 255, 0.08);
+  --gc-fill-12: rgba(255, 255, 255, 0.12);
+  --gc-fill-18: rgba(255, 255, 255, 0.18);
+  --gc-fill-22: rgba(255, 255, 255, 0.22);
+
+  --gc-text-1: #eef2f8;
+  --gc-text-2: #aab3c3;
+  --gc-text-3: #748094;
+
+  --gc-border-subtle: rgba(255, 255, 255, 0.075);
+  --gc-border-strong: rgba(255, 255, 255, 0.14);
+
+  --gc-accent: #c8f36b;
+  --gc-accent-strong: #dcff98;
+  --gc-on-accent: #17200b;
+  /* 主按钮渐变：与既有 .btn-primary 逐值一致，保证按钮迁移零视觉变化。 */
+  --gc-accent-grad-from: #d6fb86;
+  --gc-accent-grad-to: #bde965;
+  --gc-accent-grad-from-hover: #e1ffa0;
+  --gc-accent-grad-to-hover: #caf477;
+
+  --gc-status-danger: #ff9a9a;
+  --gc-status-warn: #ffb454;
+  --gc-status-ok: #c8f36b;
+  --gc-status-info: #7dd3fc;
+
+  /* 画布与作图专用 */
+  --gc-canvas-dot: rgba(255, 255, 255, 0.155);
+  --gc-minimap-selected: #ffffff;
+  --gc-port-surface: #0f141c;
+  --gc-port-ring: rgba(10, 13, 18, 0.8);
+
+  --gc-focus-ring: 0 0 0 2px rgba(200, 243, 107, 0.45);
+  --gc-shadow-1: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --gc-shadow-2: 0 8px 24px rgba(0, 0, 0, 0.34);
+  --gc-shadow-3: 0 16px 48px rgba(0, 0, 0, 0.42);
+
+  --gc-radius-sm: 6px;
+  --gc-radius-md: 9px;
+  --gc-radius-lg: 14px;
+
+  --gc-space-1: 4px;
+  --gc-space-2: 8px;
+  --gc-space-3: 12px;
+  --gc-space-4: 16px;
+  --gc-space-5: 24px;
+
+  --gc-font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
+    "PingFang SC", "Noto Sans SC", sans-serif;
+  --gc-font-mono: "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
+  --gc-text-sm: 11.5px;
+  --gc-text-body: 12.5px;
+  --gc-text-lg: 14px;
+
+  --gc-z-popover: 40;
+  --gc-z-dialog: 60;
+  --gc-z-toast: 80;
+}
+
+:root[data-theme='light'] {
+  --gc-surface-0: #f6f3ec;
+  --gc-surface-1: #fffefb;
+  --gc-surface-2: #fffefb;
+  --gc-surface-3: #fffdf9;
+  --gc-surface-hover: rgba(24, 35, 52, 0.055);
+  --gc-surface-hover-strong: rgba(24, 35, 52, 0.075);
+  --gc-fill-03: rgba(24, 35, 52, 0.03);
+  --gc-fill-06: rgba(24, 35, 52, 0.06);
+  --gc-fill-08: rgba(24, 35, 52, 0.08);
+  --gc-fill-12: rgba(24, 35, 52, 0.1);
+  --gc-fill-18: rgba(24, 35, 52, 0.16);
+  --gc-fill-22: rgba(24, 35, 52, 0.22);
+  --gc-text-1: #1b2634;
+  --gc-text-2: #55606f;
+  --gc-text-3: #8590a4;
+  --gc-border-subtle: rgba(24, 35, 52, 0.12);
+  --gc-border-strong: rgba(24, 35, 52, 0.22);
+  --gc-accent: #465b31;
+  --gc-accent-strong: #34481f;
+  --gc-on-accent: #fffefb;
+  --gc-accent-grad-from: #d0ee85;
+  --gc-accent-grad-to: #b8df63;
+  --gc-accent-grad-from-hover: #dbf496;
+  --gc-accent-grad-to-hover: #c5e976;
+  --gc-status-danger: #b4231f;
+  --gc-status-warn: #8a5200;
+  --gc-status-ok: #3d5a1e;
+  --gc-status-info: #3e9ccc;
+  --gc-canvas-dot: rgba(24, 35, 52, 0.28);
+  --gc-minimap-selected: #1b2634;
+  --gc-port-surface: #fffefb;
+  --gc-port-ring: rgba(24, 35, 52, 0.3);
+  --gc-focus-ring: 0 0 0 2px rgba(70, 91, 49, 0.4);
+  --gc-shadow-1: 0 2px 8px rgba(40, 48, 64, 0.2);
+  --gc-shadow-2: 0 8px 24px rgba(40, 48, 64, 0.16);
+  --gc-shadow-3: 0 16px 48px rgba(40, 48, 64, 0.2);
+}

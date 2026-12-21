@@ -16,6 +16,7 @@ import {
   useI18n,
 } from '../i18n';
 import { Icon } from '../Icon';
+import { Button } from '../ui';
 import './language-settings.css';
 
 export interface LanguageSettingsDialogProps {
@@ -256,10 +257,10 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
                   }
                 }}
               />
-              <button type="button" className="btn btn-subtle" data-testid="language-custom-add" onClick={addCustom}>
+              <Button variant="subtle" data-testid="language-custom-add" onClick={addCustom}>
                 <Icon name="plus" size={14} />
                 {t('添加语言')}
-              </button>
+              </Button>
             </div>
           </section>
 
@@ -275,12 +276,12 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
             {t('当前预览 UI：{ui}', { ui: uiName(resolveUiLocale(displayLanguage)) })}
           </span>
           <div className="language-settings-actions">
-            <button type="button" className="btn btn-subtle" onClick={onClose}>
+            <Button variant="subtle" onClick={onClose}>
               {t('取消')}
-            </button>
-            <button type="button" className="btn btn-primary" data-testid="language-settings-apply" onClick={apply}>
+            </Button>
+            <Button variant="primary" data-testid="language-settings-apply" onClick={apply}>
               {t('保存')}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

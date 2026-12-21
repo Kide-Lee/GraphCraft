@@ -11,7 +11,7 @@ import { toForwardSlashes } from '../../paths';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
 import { useSettingsContext } from './SettingsContext';
-import { NumberField, Switch } from './inputs';
+import { Button, NumberField, Switch } from '../../ui';
 import { ColorInput } from './ColorControl';
 
 export interface ScalarValueControlProps {
@@ -225,15 +225,15 @@ export function ScalarListEditor({
           </div>
         ))}
       </div>
-      <button
-        type="button"
-        className="btn btn-subtle loom-settings-mini-btn"
+      <Button
+        variant="subtle"
+        className="loom-settings-mini-btn"
         data-testid={`${testIdBase}-add`}
         onClick={() => onChange([...values, scalarDefaultValue(spec, ctx.doc)])}
       >
         <Icon name="plus" size={13} />
         {t(addLabel)}
-      </button>
+      </Button>
     </div>
   );
 }

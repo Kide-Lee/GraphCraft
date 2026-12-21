@@ -27,7 +27,7 @@ import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
 import { ScalarSpecForm } from './ScalarSpecForm';
 import { ScalarListEditor, ScalarValueControl } from './DefaultValueEditor';
-import { Segmented, SettingsField, Switch } from './inputs';
+import { Button, Segmented, SettingsField, Switch } from '../../ui';
 import { SCALAR_TYPE_LABELS, SCALAR_TYPE_OPTIONS } from './labels';
 import { makeDefaultFieldSafe } from './ColorControl';
 import {
@@ -526,16 +526,16 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
           );
         })}
       </div>
-      <button
-        type="button"
-        className="btn btn-subtle loom-settings-mini-btn"
+      <Button
+        variant="subtle"
+        className="loom-settings-mini-btn"
         data-testid="dict-default-add"
         onClick={addRow}
         disabled={keyIsEnum && (keyElementNames.length === 0 || !unusedElement)}
       >
         <Icon name="plus" size={13} />
         {t('添加一项')}
-      </button>
+      </Button>
     </div>
   );
 }

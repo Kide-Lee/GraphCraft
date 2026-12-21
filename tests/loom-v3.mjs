@@ -164,6 +164,7 @@ async function main() {
   fs.rmSync(tempRoot, { recursive: true, force: true });
   fs.mkdirSync(userDataDir, { recursive: true });
   process.env.GRAPHCRAFT_USER_DATA_DIR = userDataDir;
+process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
 

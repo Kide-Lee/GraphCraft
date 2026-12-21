@@ -14,6 +14,7 @@ import { extensionAllowed, isAbsolutePath, relativePath, resolveFileValue, toFor
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
 import { useCommitFeedback } from './shared';
+import { Button } from '../../ui';
 
 type FileStatus =
   | { kind: 'idle' }
@@ -248,9 +249,9 @@ export function FilePathField({
             }
           }}
         />
-        <button
-          type="button"
-          className="btn btn-subtle loom-file-btn"
+        <Button
+          variant="subtle"
+          className="loom-file-btn"
           data-testid={`${anchorId}-pick`}
           disabled={disabled || busy}
           onClick={() => void pickFile()}
@@ -258,7 +259,7 @@ export function FilePathField({
         >
           <Icon name="folderOpen" size={13} />
           {busy ? t('选择中…') : t('选择')}
-        </button>
+        </Button>
         <button
           type="button"
           className="icon-btn loom-file-reveal"

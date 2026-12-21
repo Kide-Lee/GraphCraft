@@ -1,5 +1,6 @@
 import { Icon } from '../Icon';
 import { useT } from '../i18n';
+import { Button } from '../ui';
 
 export function EmptyState({
   onCreate,
@@ -65,25 +66,25 @@ export function EmptyState({
         <div className="empty-actions">
           {allHidden ? (
             <>
-              <button type="button" className="btn btn-primary btn-lg" onClick={onShowAll}>
+              <Button variant="primary" size="lg" onClick={onShowAll}>
                 <Icon name="eye" size={17} />
                 {t('显示这一页已有内容')}
-              </button>
-              <button type="button" className="btn btn-subtle btn-lg" onClick={onCreate}>
+              </Button>
+              <Button variant="subtle" size="lg" onClick={onCreate}>
                 <Icon name="plus" size={16} />
                 {t('再新建一张卡片')}
-              </button>
+              </Button>
             </>
           ) : (
             <>
-              <button type="button" className="btn btn-primary btn-lg" onClick={onCreate}>
+              <Button variant="primary" size="lg" onClick={onCreate}>
                 <Icon name="plus" size={17} strokeWidth={2.1} />
                 {t('新建第一张卡片')}
-              </button>
-              <button type="button" className="btn btn-subtle btn-lg" onClick={onLoadSample}>
+              </Button>
+              <Button variant="subtle" size="lg" onClick={onLoadSample}>
                 <Icon name="factory" size={16} />
                 {t('加载示例工程')}
-              </button>
+              </Button>
             </>
           )}
         </div>

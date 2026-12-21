@@ -7,6 +7,8 @@
    ───────────────────────────────────────────────────────────── */
 
 /* ── 枚举类型色点（Rail 类型行 / Sidebar 头部） ─────────────── */
+@layer app {
+
 .nav-type-dot {
   display: block;
   flex: none;
@@ -18,7 +20,7 @@
 }
 
 html[data-theme='light'] .nav-type-dot {
-  border-color: rgba(24, 35, 52, 0.22);
+  border-color: var(--gc-border-strong);
 }
 
 .library-rail .library-rail-icon .nav-type-dot {
@@ -586,4 +588,5 @@ html[data-theme='light'] .library-rail .rail-new-primary:hover {
 
 html[data-theme='light'] .library-rail .rail-new-primary.is-active {
   background: rgba(24, 35, 52, 0.06);
+}
 }

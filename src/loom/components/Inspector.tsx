@@ -45,6 +45,7 @@ import { ScalarValueControl } from './fields/ScalarValueControl';
 import { ArrayField } from './fields/ArrayField';
 import { DictField } from './fields/DictField';
 import { rangeLabel, scalarTypeLabel, type Translate } from './fields/shared';
+import { Button } from '../ui';
 // Vite 负责处理 CSS 副作用导入；`*.css` 的全局类型声明由 lead 的 shell / vite-env 统一提供。
 // @ts-ignore -- CSS side-effect import
 import './inspector.css';
@@ -626,9 +627,9 @@ export function Inspector({
             <i className="loom-visibility-dot" aria-hidden="true" />
             {visible ? t('当前页可见') : t('当前页隐藏')}
           </span>
-          <button
-            type="button"
-            className="btn btn-subtle loom-toolbar-btn"
+          <Button
+            variant="subtle"
+            className="loom-toolbar-btn"
             data-testid="inspector-toggle-visible"
             aria-pressed={visible}
             onClick={onToggleVisible}
@@ -636,17 +637,17 @@ export function Inspector({
           >
             <Icon name={visible ? 'eyeOff' : 'eye'} size={14} />
             {visible ? t('隐藏') : t('显示')}
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger-ghost loom-toolbar-btn"
+          </Button>
+          <Button
+            variant="danger"
+            className="loom-toolbar-btn"
             data-testid="inspector-delete"
             onClick={onDelete}
             title={t('删除这个元素')}
           >
             <Icon name="trash" size={14} />
             {t('删除')}
-          </button>
+          </Button>
         </div>
 
         {type.fields.length === 0 ? (

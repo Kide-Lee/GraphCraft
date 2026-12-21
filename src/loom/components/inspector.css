@@ -7,6 +7,8 @@
    ───────────────────────────────────────────────────────────── */
 
 /* ── 头部 / 工具栏 ─────────────────────────────────────────── */
+@layer app {
+
 .loom-inspector-eyebrow {
   display: flex;
   align-items: center;
@@ -56,10 +58,6 @@
 
 .panel-title-edit.loom-title-edit:hover {
   color: var(--text);
-}
-
-.loom-title-input {
-  width: 100%;
 }
 
 .loom-name-input {
@@ -116,7 +114,7 @@
   box-shadow: 0 0 0 2px rgba(200, 243, 107, 0.16);
 }
 
-.btn.loom-toolbar-btn {
+[data-ui-button].loom-toolbar-btn {
   flex: none;
   height: 28px;
   padding: 0 8px;
@@ -591,7 +589,7 @@
   min-width: 0;
 }
 
-.btn.loom-file-btn {
+[data-ui-button].loom-file-btn {
   flex: none;
   height: 36px;
   padding: 0 8px;
@@ -836,7 +834,7 @@ html[data-theme='light'] .loom-decimal-value {
 }
 
 html[data-theme='light'] .loom-slider-rail {
-  background: rgba(24, 35, 52, 0.12);
+  background: var(--gc-border-subtle);
 }
 
 html[data-theme='light'] .loom-slider-tick {
@@ -845,7 +843,7 @@ html[data-theme='light'] .loom-slider-tick {
 
 html[data-theme='light'] .loom-slider-input::-webkit-slider-thumb {
   border-color: #fffefb;
-  box-shadow: 0 0 0 1px rgba(97, 138, 30, 0.55), 0 2px 6px rgba(24, 35, 52, 0.22);
+  box-shadow: 0 0 0 1px rgba(97, 138, 30, 0.55), 0 2px 6px var(--gc-border-strong);
 }
 
 html[data-theme='light'] .loom-slider-input::-moz-range-thumb {
@@ -858,7 +856,7 @@ html[data-theme='light'] .loom-switch {
 
 html[data-theme='light'] .loom-switch-thumb {
   background: #fffefb;
-  box-shadow: 0 1px 3px rgba(24, 35, 52, 0.22);
+  box-shadow: 0 1px 3px var(--gc-border-strong);
 }
 
 html[data-theme='light'] .loom-switch.is-on {
@@ -879,7 +877,7 @@ html[data-theme='light'] .loom-reveal-btn:hover {
 }
 
 html[data-theme='light'] .loom-combo-list {
-  box-shadow: 0 16px 36px rgba(24, 35, 52, 0.22);
+  box-shadow: 0 16px 36px var(--gc-border-strong);
 }
 
 html[data-theme='light'] .loom-combo-option:hover,
@@ -976,7 +974,7 @@ html[data-theme='light'] .loom-file-status.is-error i {
 
 html[data-theme='light'] .loom-combo-list {
   background: rgba(253, 251, 247, 0.99);
-  box-shadow: 0 16px 36px rgba(24, 35, 52, 0.22), 0 0 0 1px rgba(24, 35, 52, 0.08);
+  box-shadow: 0 16px 36px var(--gc-border-strong), 0 0 0 1px rgba(24, 35, 52, 0.08);
 }
 
 /* 字段密度：标签与提示略放大，字段间距稍微拉开。 */
@@ -1678,17 +1676,17 @@ html[data-theme='light'] .loom-color-chip-new {
 }
 
 html[data-theme='light'] .loom-color-sv {
-  box-shadow: inset 0 0 0 1px rgba(24, 35, 52, 0.12);
+  box-shadow: inset 0 0 0 1px var(--gc-border-subtle);
 }
 
 html[data-theme='light'] .loom-color-sv-thumb {
   border-color: #ffffff;
-  box-shadow: 0 0 0 1px rgba(24, 35, 52, 0.3), 0 2px 6px rgba(24, 35, 52, 0.22);
+  box-shadow: 0 0 0 1px rgba(24, 35, 52, 0.3), 0 2px 6px var(--gc-border-strong);
 }
 
 html[data-theme='light'] .loom-color-range::-webkit-slider-thumb {
   border-color: #fffefb;
-  box-shadow: 0 0 0 1px rgba(97, 138, 30, 0.55), 0 2px 6px rgba(24, 35, 52, 0.22);
+  box-shadow: 0 0 0 1px rgba(97, 138, 30, 0.55), 0 2px 6px var(--gc-border-strong);
 }
 
 html[data-theme='light'] .loom-color-range::-moz-range-thumb {
@@ -1709,7 +1707,7 @@ html[data-theme='light'] .loom-color-swatch.is-active {
 
 html[data-theme='light'] .loom-color-popover {
   background: rgba(253, 251, 247, 0.99);
-  box-shadow: 0 18px 40px rgba(24, 35, 52, 0.22), 0 0 0 1px rgba(24, 35, 52, 0.08);
+  box-shadow: 0 18px 40px var(--gc-border-strong), 0 0 0 1px rgba(24, 35, 52, 0.08);
 }
 
 /* 字段头：多语言 badge 与类型标签并排时不换行。 */
@@ -1724,4 +1722,5 @@ html[data-theme='light'] .loom-color-popover {
 .loom-color-popover {
   max-height: min(540px, calc(100vh - 16px));
   overflow-y: auto;
+}
 }

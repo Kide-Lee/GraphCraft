@@ -80,6 +80,7 @@ import { BottomBar } from './components/BottomBar';
 import { EmptyState } from './components/EmptyState';
 import { Toast, type ToastData } from './Toast';
 import { Icon } from './Icon';
+import { Button } from './ui';
 import { I18nProvider, translate, type TranslateParams } from './i18n';
 
 /**
@@ -2066,25 +2067,23 @@ export default function App() {
         <div className="multi-action-bar" role="toolbar" aria-label="多选操作">
           <span className="multi-action-count">{t('已选 {summary}', { summary: selectionSummary })}</span>
           {selection.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-subtle"
+            <Button
+              variant="subtle"
               data-testid="multi-duplicate"
               onClick={() => duplicateRefs(selection)}
             >
               <Icon name="copy" size={14} />
               {t('创建副本')}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
-            className="btn btn-danger-ghost"
+          <Button
+            variant="danger"
             data-testid="multi-delete"
             onClick={handleDeleteSelection}
           >
             <Icon name="trash" size={14} />
             {t('删除所选')}
-          </button>
+          </Button>
           <button
             type="button"
             className="icon-btn"

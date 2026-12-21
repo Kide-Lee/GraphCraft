@@ -2,6 +2,10 @@
    新版工作区布局：文件编辑器式顶栏、标签页底栏、左侧常驻分类按钮。
    在 styles.css 之后加载，只负责这套新布局与分组列表的样式。
    ───────────────────────────────────────────────────────────── */
+/* 本文件属于 layout 层：它是对 styles.css 的布局级覆盖，
+   层序保证覆盖关系不再依赖 import 先后，且仍会被组件样式（app 层）进一步覆盖。 */
+@layer layout {
+
 :root {
   --topbar-h: 56px;
   --bottombar-h: 58px;
@@ -82,14 +86,6 @@
 
 .tb-btn:disabled {
   opacity: 0.3;
-}
-
-.tb-sep {
-  flex: none;
-  width: 1px;
-  height: 17px;
-  margin: 0 5px;
-  background: var(--border-strong);
 }
 
 .tb-chevron {
@@ -485,10 +481,6 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
   color: color-mix(in srgb, var(--accent) 75%, var(--text-3));
 }
 
-.library-rail-new-category {
-  color: var(--text-3);
-}
-
 .library-rail-new-category .library-rail-icon {
   color: currentColor;
 }
@@ -535,58 +527,6 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
   display: none;
 }
 
-.sidebar-new-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex: none;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.035);
-  color: var(--text-2);
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0;
-  white-space: nowrap;
-  transition: background 0.13s, color 0.13s, border-color 0.13s;
-}
-
-.sidebar-new-group:hover {
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--text);
-}
-
-.library-group {
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  margin-bottom: 10px;
-}
-
-.library-group:last-child {
-  margin-bottom: 2px;
-}
-
-.library-group-head {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  flex: none;
-  min-height: 30px;
-  margin: 0 -2px 4px;
-  padding: 3px 4px 3px 2px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  transition: background 0.13s, border-color 0.13s;
-}
-
-.library-group-head:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-
 .library-group-head.is-ungrouped {
   opacity: 0.78;
 }
@@ -598,41 +538,8 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
   opacity: 1;
 }
 
-.library-group-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 20px;
-  height: 22px;
-  border-radius: 5px;
-  color: var(--text-3);
-}
-
-.library-group-chevron svg {
-  transition: transform 0.14s;
-}
-
 .library-group-chevron.is-collapsed svg {
   transform: rotate(-90deg);
-}
-
-.library-group-chevron:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--text);
-}
-
-.library-group-name {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-2);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  line-height: 1.4;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  cursor: text;
 }
 
 .library-group-head.is-ungrouped .library-group-name {
@@ -640,71 +547,10 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
   color: var(--text-3);
 }
 
-.library-group-name-input {
-  flex: 1;
-  min-width: 0;
-  height: 22px;
-  padding: 0 5px;
-  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.library-group-count {
-  flex: none;
-  color: var(--text-3);
-  font-size: 9.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.library-group-actions {
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: 1px;
-  margin-left: auto;
-}
-
 .library-group-actions .sidebar-action {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-}
-
-.library-group-items {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.library-group-empty {
-  padding: 11px 8px;
-  border: 1px dashed rgba(255, 255, 255, 0.11);
-  border-radius: 10px;
-  color: var(--text-3);
-  font-size: 10px;
-  line-height: 1.5;
-  text-align: center;
-}
-
-.library-new-group-drop {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  flex: none;
-  margin-top: 8px;
-  padding: 11px 8px;
-  border: 1px dashed color-mix(in srgb, var(--accent) 36%, transparent);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-  color: var(--text-2);
-  font-size: 10.5px;
-  line-height: 1.4;
-  text-align: center;
 }
 
 /* 左栏卡片：可拖动，显示拖放落点与拖拽中的半透明原卡片。 */
@@ -742,22 +588,6 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
 
 .recipe-sidebar .sidebar-item.is-drop-after::after {
   bottom: -4px;
-}
-
-.sidebar-drag-handle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 13px;
-  color: var(--text-3);
-  opacity: 0;
-  transition: opacity 0.13s;
-  pointer-events: none;
-}
-
-.sidebar-drag-handle svg {
-  transform: rotate(90deg);
 }
 
 .recipe-sidebar .sidebar-item:hover .sidebar-drag-handle {
@@ -808,10 +638,6 @@ html[data-theme='light'] .tb-btn.is-active {
   color: var(--text);
 }
 
-html[data-theme='light'] .tb-sep {
-  background: rgba(24, 35, 52, 0.14);
-}
-
 html[data-theme='light'] .library-rail {
   border-color: rgba(24, 35, 52, 0.1);
   background: rgba(255, 253, 248, 0.95);
@@ -824,27 +650,9 @@ html[data-theme='light'] .library-rail-btn:hover {
 }
 
 html[data-theme='light'] .library-rail-btn.is-active {
-  border-color: rgba(24, 35, 52, 0.22);
+  border-color: var(--gc-border-strong);
   background: color-mix(in srgb, var(--accent) 26%, rgba(24, 35, 52, 0.04));
   color: var(--text);
-}
-
-html[data-theme='light'] .sidebar-new-group {
-  border-color: rgba(24, 35, 52, 0.14);
-  background: rgba(24, 35, 52, 0.035);
-}
-
-html[data-theme='light'] .library-group-empty {
-  border-color: rgba(24, 35, 52, 0.16);
-}
-
-html[data-theme='light'] .library-group-name-input {
-  border-color: rgba(24, 35, 52, 0.32);
-  background: #fffdf9;
-}
-
-html[data-theme='light'] .library-group-head:hover {
-  background: rgba(24, 35, 52, 0.035);
 }
 
 /* 画布提示与右侧检查器要为更完整的底栏让位。 */
@@ -856,10 +664,6 @@ html[data-theme='light'] .library-group-head:hover {
 .side-panel {
   top: calc(var(--topbar-h) + 10px);
   bottom: calc(var(--bottombar-h) + 8px);
-}
-
-.minimap {
-  margin-bottom: calc(var(--bottombar-h) - 42px);
 }
 
 /* 窄窗口：保持“按钮列 + 右侧列表”的关系。 */
@@ -904,8 +708,10 @@ html[data-theme='light'] .library-group-head:hover {
 
   .side-panel {
     top: auto;
-    bottom: 10px;
+    /* 收在底栏上方，不要盖住标签页与缩放读数（窄屏底栏高 54px）。 */
+    bottom: calc(var(--bottombar-h) + 8px);
   }
+
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -1012,7 +818,7 @@ html[data-theme='light'] .bottom-bar .sheet-tab-add:hover {
 }
 
 html[data-theme='light'] .bottom-bar .sheet-tab.is-active {
-  border-color: rgba(24, 35, 52, 0.22);
+  border-color: var(--gc-border-strong);
   background: color-mix(in srgb, var(--accent) 26%, #fffdf8);
 }
 
@@ -1093,30 +899,6 @@ html[data-theme='light'] .canvas-hint {
   border-radius: 6px;
 }
 
-/* 当前分类：列表头上方的名字与重命名 / 删除。 */
-.sidebar-current-category {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-}
-
-.sidebar-current-category-name {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-weight: 650;
-  font-size: 12.5px;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.sidebar-current-category .library-group-actions {
-  display: flex;
-  gap: 0;
-}
-
 .sidebar-current-category .sidebar-action {
   width: 20px;
   height: 20px;
@@ -1195,38 +977,6 @@ html[data-theme='light'] .canvas-hint {
   transition: background 0.14s, color 0.14s, border-color 0.14s, transform 0.14s;
 }
 
-/* 移动分类后的小提示。 */
-.library-drop-toast {
-  position: fixed;
-  z-index: 230;
-  bottom: calc(var(--bottombar-h) + 14px);
-  left: 50%;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
-  border-radius: 999px;
-  background: var(--bar-surface);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
-  color: var(--text);
-  font-size: 11.5px;
-  font-weight: 600;
-  transform: translateX(-50%);
-  animation: libraryToastIn 0.16s ease-out;
-  pointer-events: none;
-}
-
-.library-drop-toast svg {
-  color: var(--accent);
-}
-
-html[data-theme='light'] .library-drop-toast {
-  border-color: color-mix(in srgb, #465b31 40%, #c9d4c0);
-  background: #fffdf8;
-  box-shadow: 0 12px 26px rgba(40, 48, 64, 0.18);
-}
-
 @keyframes libraryToastIn {
   from {
     opacity: 0;
@@ -1259,27 +1009,6 @@ html[data-theme='light'] .library-drop-toast {
 .recipe-sidebar .sidebar-item.is-dragging .sidebar-drag-handle {
   opacity: 0.12;
   pointer-events: none;
-}
-
-.library-drag-ghost {
-  position: fixed;
-  z-index: 220;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 260px;
-  padding: 8px 11px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  border-radius: 10px;
-  background: rgba(22, 28, 38, 0.97);
-  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.35);
-  color: var(--text);
-  font-size: 11.5px;
-  font-weight: 600;
-  pointer-events: none;
-  transform: rotate(1.5deg) translateZ(0);
-  transform-origin: left top;
-  animation: libraryGhostIn 0.12s ease-out;
 }
 
 /* 捏起来的卡片：保持卡片原尺寸，带一圈柔光与轻微倾斜，跟着指针走。 */
@@ -1324,33 +1053,6 @@ html[data-theme='light'] .library-drop-toast {
     opacity: 1;
     transform: rotate(-1.2deg) scale(1.02);
   }
-}
-
-.library-drag-ghost-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 23px;
-  height: 23px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--accent);
-}
-
-.library-drag-ghost-title {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.library-drag-ghost-hint {
-  flex: none;
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 500;
-  opacity: 0.85;
 }
 
 html[data-theme='light'] .library-drag-ghost.is-lifted {
@@ -1464,4 +1166,5 @@ html[data-theme='light'] .sheet-tab-ghost {
     opacity: 1;
     transform: translateY(-3px) scale(1.04);
   }
+}
 }

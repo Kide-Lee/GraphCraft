@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Icon } from '../Icon';
 import { useT } from '../i18n';
+import { Button } from '../ui';
 
 const STEP_ENUM =
   '左栏常驻按钮最下面是「枚举」。点开后可以新建枚举类型、在类型里添加元素，并设置哪些类型的元素可以作为卡片显示在画布上。 点击当前类型顶部的齿轮，可以增加或调整字段：整数、小数、文本、开关、枚举、文件地址、数组和字典。';
@@ -123,10 +124,10 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="help-foot">
-          <button type="button" className="btn btn-primary" onClick={onClose}>
+          <Button variant="primary" onClick={onClose}>
             {t('开始编织')}
             <Icon name="arrowRight" size={16} />
-          </button>
+          </Button>
         </div>
       </div>
     </div>

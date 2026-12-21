@@ -1,3 +1,5 @@
+@layer app {
+
 .icon-picker-backdrop {
   position: fixed;
   inset: 0;
@@ -20,7 +22,7 @@
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
   border-radius: 14px;
   background: var(--panel, #141b26);
-  color: var(--text, #eef2f8);
+  color: var(--text, var(--gc-text-1));
   box-shadow: 0 26px 80px -24px rgba(0, 0, 0, 0.9);
 }
 
@@ -100,7 +102,7 @@ html[data-theme='light'] .icon-picker-dialog {
   grid-column: 1 / -1;
   padding: 28px 8px;
   text-align: center;
-  color: var(--text-3, #748094);
+  color: var(--text-3, var(--gc-text-3));
   font-size: 12px;
 }
 
@@ -108,7 +110,7 @@ html[data-theme='light'] .icon-picker-dialog {
   margin: 0;
   font-size: 11px;
   line-height: 1.5;
-  color: var(--text-3, #748094);
+  color: var(--text-3, var(--gc-text-3));
 }
 
 .icon-picker-file {
@@ -128,7 +130,7 @@ html[data-theme='light'] .icon-picker-dialog {
   border: 1px dashed var(--border, rgba(255, 255, 255, 0.2));
   border-radius: 12px;
   background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  color: var(--text-3, #748094);
+  color: var(--text-3, var(--gc-text-3));
 }
 
 .icon-picker-file-form {
@@ -153,4 +155,5 @@ html[data-theme='light'] .icon-picker-dialog {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
 }
