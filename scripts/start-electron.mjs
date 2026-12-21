@@ -40,10 +40,10 @@ if (typeof electronBinary !== 'string' || !fs.existsSync(electronBinary)) {
 
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
-const explicitNoSandbox = env.RECIPE_LOOM_DISABLE_SANDBOX === '1';
+const explicitNoSandbox = env.GRAPHCRAFT_DISABLE_SANDBOX === '1';
 
 function launchElectron(extraArgs) {
-  console.log('[桌面版] 正在打开「配方织机」窗口…（关闭窗口后命令才会结束）');
+  console.log('[桌面版] 正在打开「GraphCraft」窗口…（关闭窗口后命令才会结束）');
   return new Promise((resolve) => {
     const child = spawn(electronBinary, ['.', ...extraArgs], {
       cwd: root,

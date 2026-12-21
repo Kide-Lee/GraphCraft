@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────────────────────
-   配方织机 v2 · 左栏补充样式（ui-sidebar）
+   GraphCraft v2 · 左栏补充样式（ui-sidebar）
    .library-rail* / .recipe-sidebar / .sidebar-* 的基础皮肤在旧
    styles.css、workspace.css 中；这里只补新控件：类型色点、枚举类型行、
    头部齿轮按钮、元素摘要行与浅色主题对比度。
@@ -367,4 +367,223 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   padding: 3px 16px 2px;
   font-size: 10.5px;
   line-height: 1.35;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   v3 · 动态资源库大类（收起态）
+   ═══════════════════════════════════════════════════════════ */
+
+/* 大类按钮包一层，用于挂载 hover 才显示的「移除」小按钮。 */
+.rail-primary {
+  position: relative;
+  display: flex;
+  flex: none;
+  min-width: 0;
+}
+
+.rail-primary > .rail-primary-main {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+.library-rail .rail-primary .library-rail-icon .icon-display {
+  color: currentColor;
+}
+
+/* 拖拽把手：按下越过阈值后才会真正排序，普通点击照常打开。 */
+.rail-primary-main {
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.rail-primary-main:active {
+  cursor: grabbing;
+}
+
+/* 「从资源库移除」角标：默认安静，悬停大类 / 键盘聚焦时出现。 */
+.rail-primary .rail-remove-primary {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bar-surface, #1b2029);
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.38);
+  color: var(--text-3);
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.rail-primary:hover .rail-remove-primary,
+.rail-primary:focus-within .rail-remove-primary {
+  opacity: 1;
+}
+
+.rail-primary .rail-remove-primary:hover {
+  border-color: #ff8d8d;
+  background: #ff8d8d;
+  color: #1b2029;
+}
+
+.rail-primary.is-dragging .rail-remove-primary {
+  opacity: 0;
+  pointer-events: none;
+}
+
+html[data-theme='light'] .rail-primary .rail-remove-primary {
+  background: #fffdf8;
+  box-shadow: 0 2px 6px rgba(40, 48, 64, 0.18);
+}
+
+html[data-theme='light'] .rail-primary .rail-remove-primary:hover {
+  border-color: #d9534f;
+  background: #d9534f;
+  color: #fff;
+}
+
+/* 收起态「新增大类」入口：虚线按钮，和展开态的「新建类型」呼应。 */
+.library-rail .rail-new-primary {
+  flex: none;
+  height: 44px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  color: var(--text-3);
+}
+
+.library-rail .rail-new-primary:hover {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border-strong));
+  background: var(--bar-button-hover);
+  color: var(--text);
+}
+
+html[data-theme='light'] .library-rail .rail-new-primary:hover {
+  background: rgba(24, 35, 52, 0.055);
+}
+
+.library-rail .rail-new-primary .library-rail-label {
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* ── 拖拽反馈：拖动中的大类 / 小类留出虚线占位与落点线 ──────── */
+.rail-primary.is-dragging .rail-primary-main,
+.library-rail-category.is-dragging {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 58%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
+  transform: none;
+}
+
+.rail-primary.is-dragging .rail-primary-main > *,
+.library-rail-category.is-dragging > * {
+  opacity: 0.4;
+}
+
+/* 落点线：拖动项当前所在的插入位置。 */
+.rail-primary.is-dragging::after,
+.library-rail-category.is-dragging::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  bottom: -2px;
+  left: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+}
+
+/* 真实小类可拖拽排序（全部 / 未分类不参与）。 */
+.library-rail-category[data-rail-subcategory-id] {
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.library-rail-category[data-rail-subcategory-id]:active {
+  cursor: grabbing;
+}
+
+/* ── Sidebar：类型头部图标 / 元素图标 ──────────────────────── */
+.recipe-sidebar.nav-sidebar .sidebar-head-type-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-head-type-icon .icon-display {
+  color: currentColor;
+}
+
+.recipe-sidebar.nav-sidebar .sidebar-item .library-icon .icon-display {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: currentColor;
+  object-fit: contain;
+}
+
+@media (max-width: 920px) {
+  .library-rail .rail-new-primary .library-rail-label {
+    font-size: 9px;
+    letter-spacing: -0.01em;
+  }
+}
+
+/* ── 「新增大类」菜单（收起态） ─────────────────────────────── */
+.rail-new-primary-anchor {
+  flex: none;
+  min-width: 0;
+}
+
+.rail-new-primary-anchor > .rail-new-primary {
+  width: 100%;
+}
+
+.library-rail .rail-new-primary.is-active {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border-strong));
+  background: var(--bar-button-hover);
+  color: var(--accent);
+}
+
+/* 从左侧常驻按钮列向右弹出，底部与按钮对齐。 */
+.rail-primary-menu.menu {
+  top: auto;
+  right: auto;
+  bottom: 0;
+  left: calc(100% + 10px);
+  width: 220px;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+}
+
+.rail-primary-menu .menu-icon .icon-display {
+  color: currentColor;
+}
+
+.rail-menu-empty {
+  padding: 7px 10px 8px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+html[data-theme='light'] .library-rail .rail-new-primary.is-active {
+  background: rgba(24, 35, 52, 0.06);
 }

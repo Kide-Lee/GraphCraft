@@ -56,17 +56,24 @@ function createSampleDoc(): LoomDoc {
     name: '科技',
     builtin: false,
     card: true,
+    primary: false,
     cardFields: ['等级'],
     fields: [
       { name: '等级', type: 'integer', min: 0, max: 10, step: 1, default: 1 },
-      { name: '说明', type: 'string', multiline: true, maxLength: 120, default: '' },
+      { name: '说明', type: 'string', multiline: true, maxLength: 120, default: '', localized: true },
     ],
     elements: {},
     elementOrder: [],
   };
   doc.types.push(techType);
-  addElement(doc, '科技', '基础冶炼', { 等级: 1, 说明: '' });
-  addElement(doc, '科技', '精密装配', { 等级: 3, 说明: '高精度装配与电路蚀刻技术。' });
+  addElement(doc, '科技', '基础冶炼', { 等级: 1, 说明: { 'zh-CN': '', 'en-US': '' } });
+  addElement(doc, '科技', '精密装配', {
+    等级: 3,
+    说明: {
+      'zh-CN': '高精度装配与电路蚀刻技术。',
+      'en-US': 'High-precision assembly and circuit etching technology.',
+    },
+  });
 
   // ── 自定义字段：配方类型上的优先级 / 所需科技 ────────────
   const recipeKindType = getType(doc, '配方类型');

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Icon } from '../Icon';
 import type { Theme } from '../theme';
 import { WindowControls } from '../WindowControls';
+import { useI18n, type UiLocale } from '../i18n';
 
 interface TopBarProps {
   /** 文件名（不含扩展名）——在顶栏正中间只读显示。 */
@@ -21,13 +22,14 @@ interface TopBarProps {
   onNewBlank: () => void;
   onLoadSample: () => void;
   onOpenHelp: () => void;
+  onOpenLanguageSettings: () => void;
   onToggleDevTools: () => void;
 }
 
-function formatTime(timestamp: number | null): string {
+function formatTime(timestamp: number | null, locale: UiLocale): string {
   if (!timestamp) return '';
   try {
-    return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(
+    return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(
       new Date(timestamp),
     );
   } catch {
@@ -56,9 +58,11 @@ export function TopBar({
   onNewBlank,
   onLoadSample,
   onOpenHelp,
+  onOpenLanguageSettings,
   onToggleDevTools,
 }: TopBarProps) {
   const [menu, setMenu] = useState<'export' | 'more' | null>(null);
+  const { t, locale } = useI18n();
   useEffect(() => {
     if (!menu) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -86,12 +90,12 @@ export function TopBar({
 
   const saveLabel =
     saveStatus === 'saving'
-      ? '保存中…'
+      ? t('保存中…')
       : saveStatus === 'error'
-        ? '本地保存失败'
+        ? t('本地保存失败')
         : savedAt
-          ? `已保存 · ${formatTime(savedAt)}`
-          : '本地已保存';
+          ? t('已保存 · {time}', { time: formatTime(savedAt, locale) })
+          : t('本地已保存');
 
   return (
     <header className="topbar">
@@ -101,10 +105,10 @@ export function TopBar({
             type="button"
             className={`tb-icon ${menu === 'more' ? 'is-active' : ''}`}
             onClick={() => setMenu(menu === 'more' ? null : 'more')}
-            aria-label="更多操作"
+            aria-label={t('更多操作')}
             aria-haspopup="menu"
             aria-expanded={menu === 'more'}
-            title="更多操作"
+            title={t('更多操作')}
           >
             <Icon name="more" size={19} />
           </button>
@@ -114,26 +118,38 @@ export function TopBar({
                 <span className="menu-icon">
                   <Icon name="plus" size={17} />
                 </span>
-                <span className="menu-text">新建空白文件</span>
+                <span className="menu-text">{t('新建空白文件')}</span>
               </button>
               <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onLoadSample)}>
                 <span className="menu-icon">
                   <Icon name="factory" size={17} />
                 </span>
-                <span className="menu-text">打开示例文件</span>
+                <span className="menu-text">{t('打开示例文件')}</span>
               </button>
               <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onOpenHelp)}>
                 <span className="menu-icon">
                   <Icon name="keyboard" size={17} />
                 </span>
-                <span className="menu-text">快捷键与帮助</span>
+                <span className="menu-text">{t('快捷键与帮助')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                data-testid="menu-language-settings"
+                onClick={() => runMenuAction(onOpenLanguageSettings)}
+              >
+                <span className="menu-icon">
+                  <Icon name="languages" size={17} />
+                </span>
+                <span className="menu-text">{t('语言设置')}</span>
               </button>
               <div className="menu-sep" />
               <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onToggleDevTools)}>
                 <span className="menu-icon">
                   <Icon name="gear" size={17} />
                 </span>
-                <span className="menu-text">开发者模式</span>
+                <span className="menu-text">{t('开发者模式')}</span>
               </button>
             </div>
           )}
@@ -143,8 +159,8 @@ export function TopBar({
           type="button"
           className="tb-btn"
           onClick={onOpen}
-          aria-label="打开"
-          title="打开 JSON 文件"
+          aria-label={t('打开')}
+          title={t('打开 JSON 文件')}
         >
           <Icon name="folder" size={15} />
         </button>
@@ -156,27 +172,27 @@ export function TopBar({
             onClick={() => setMenu(menu === 'export' ? null : 'export')}
             aria-haspopup="menu"
             aria-expanded={menu === 'export'}
-            aria-label="导出"
-            title="导出"
+            aria-label={t('导出')}
+            title={t('导出')}
           >
             <Icon name="fileExport" size={15} />
             <Icon name="chevronDown" size={12} className="tb-chevron" />
           </button>
           {menu === 'export' && (
             <div className="menu topbar-menu-from-left topbar-export-menu" role="menu">
-              <div className="menu-caption">把当前 JSON 保存或分享</div>
+              <div className="menu-caption">{t('把当前 JSON 保存或分享')}</div>
               <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onExportJson)}>
                 <span className="menu-icon">
                   <Icon name="fileJson" size={17} />
                 </span>
-                <span className="menu-text">JSON 文件</span>
+                <span className="menu-text">{t('JSON 文件')}</span>
               </button>
               {onExportPng && (
                 <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onExportPng)}>
                   <span className="menu-icon">
                     <Icon name="image" size={17} />
                   </span>
-                  <span className="menu-text">PNG 高清图</span>
+                  <span className="menu-text">{t('PNG 高清图')}</span>
                 </button>
               )}
             </div>
@@ -188,8 +204,8 @@ export function TopBar({
           className="tb-btn"
           onClick={onUndo}
           disabled={!canUndo}
-          aria-label="撤销"
-          title="撤销（Ctrl + Z）"
+          aria-label={t('撤销')}
+          title={t('撤销（Ctrl + Z）')}
         >
           <Icon name="undo" size={15} />
         </button>
@@ -198,8 +214,8 @@ export function TopBar({
           className="tb-btn"
           onClick={onRedo}
           disabled={!canRedo}
-          aria-label="重做"
-          title="重做（Ctrl + Shift + Z）"
+          aria-label={t('重做')}
+          title={t('重做（Ctrl + Shift + Z）')}
         >
           <Icon name="redo" size={15} />
         </button>
@@ -207,23 +223,23 @@ export function TopBar({
           type="button"
           className="tb-btn tb-layout-btn"
           onClick={onLayout}
-          aria-label="整理为自动布局"
-          title="整理为自动布局（按物料流向排列）"
+          aria-label={t('整理为自动布局')}
+          title={t('整理为自动布局（按物料流向排列）')}
         >
           <Icon name="layout" size={15} />
         </button>
       </div>
 
       <div className="topbar-center">
-        <div className="filename-edit" title="文件名">
-          <span className="sr-only">文件名</span>
+        <div className="filename-edit" title={t('文件名')}>
+          <span className="sr-only">{t('文件名')}</span>
           <span className="project-name-text">{fileName}</span>
           <span className="filename-suffix">.json</span>
         </div>
       </div>
 
       <div className="topbar-right">
-        <div className={`save-state save-${saveStatus}`} role="status" aria-live="polite" title="所有改动都会自动保存到本机">
+        <div className={`save-state save-${saveStatus}`} role="status" aria-live="polite" title={t('所有改动都会自动保存到本机')}>
           <span className="save-dot" />
           <span>{saveLabel}</span>
         </div>
@@ -231,8 +247,8 @@ export function TopBar({
           type="button"
           className="icon-btn theme-toggle"
           onClick={onToggleTheme}
-          aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-          title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          aria-label={theme === 'dark' ? t('切换到浅色主题') : t('切换到深色主题')}
+          title={theme === 'dark' ? t('切换到浅色主题') : t('切换到深色主题')}
         >
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
         </button>

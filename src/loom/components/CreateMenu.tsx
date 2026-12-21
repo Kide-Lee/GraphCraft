@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { LoomDoc, Point } from '../types';
 import { typeColor } from '../schema';
+import { useT } from '../i18n';
 
 export interface CreateMenuProps {
   doc: LoomDoc;
@@ -20,6 +21,7 @@ const EDGE_MARGIN = 8;
  * - 下半部分列出全部枚举类型（新建表格，含不可作为卡片的类型）。
  */
 export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: CreateMenuProps) {
+  const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -77,7 +79,7 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
       data-testid="create-menu"
       data-loom-floating="create-menu"
       role="menu"
-      aria-label="新建卡片或表格"
+      aria-label={t('新建卡片或表格')}
       onPointerDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => {
@@ -86,9 +88,9 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
       }}
     >
       <div className="loom-menu-section">
-        <div className="loom-menu-caption">新建卡片</div>
+        <div className="loom-menu-caption">{t('新建卡片')}</div>
         {cardTypes.length === 0 ? (
-          <div className="loom-menu-empty">还没有允许作为卡片的枚举类型</div>
+          <div className="loom-menu-empty">{t('还没有允许作为卡片的枚举类型')}</div>
         ) : (
           cardTypes.map((type) => (
             <button
@@ -98,7 +100,7 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
               data-testid="create-card-option"
               data-create-type={type.name}
               role="menuitem"
-              title={`新建「${type.name}」卡片`}
+              title={t('新建「{type}」卡片', { type: type.name })}
               onClick={() => onPickCard(type.name)}
             >
               <span
@@ -115,7 +117,7 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
       <div className="loom-menu-sep" aria-hidden="true" />
 
       <div className="loom-menu-section">
-        <div className="loom-menu-caption">新建表格</div>
+        <div className="loom-menu-caption">{t('新建表格')}</div>
         {doc.types.map((type) => (
           <button
             key={type.name}
@@ -124,7 +126,7 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
             data-testid="create-table-option"
             data-create-type={type.name}
             role="menuitem"
-            title={`新建「${type.name}」表格`}
+            title={t('新建「{type}」表格', { type: type.name })}
             onClick={() => onPickTable(type.name)}
           >
             <span
@@ -133,7 +135,7 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
               aria-hidden="true"
             />
             <span className="loom-menu-label">{type.name}</span>
-            {!type.card && <span className="loom-menu-hint">不可作卡片</span>}
+            {!type.card && <span className="loom-menu-hint">{t('不可作卡片')}</span>}
           </button>
         ))}
       </div>

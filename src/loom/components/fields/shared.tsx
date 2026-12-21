@@ -8,6 +8,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { CommitResult, ScalarSpec } from '../../types';
+import { useT } from '../../i18n';
+
+/** 翻译函数类型（与 useT 的返回值一致）。 */
+export type Translate = ReturnType<typeof useT>;
 
 /* ── 数值 / 文本工具 ───────────────────────────────────────── */
 
@@ -63,28 +67,30 @@ export function moveItem<T>(list: T[], from: number, to: number): T[] {
 }
 
 /** 「下限 ~ 上限」的可读范围文本。 */
-export function rangeLabel(min?: number, max?: number): string {
-  if (min === undefined && max === undefined) return '不限范围';
+export function rangeLabel(min: number | undefined, max: number | undefined, t: Translate): string {
+  if (min === undefined && max === undefined) return t('不限范围');
   if (min === undefined) return `≤ ${max}`;
   if (max === undefined) return `≥ ${min}`;
   return `${min} ~ ${max}`;
 }
 
 /** 标量类型的中文短名（用于字段提示 / 数组字典摘要）。 */
-export function scalarTypeLabel(spec: ScalarSpec): string {
+export function scalarTypeLabel(spec: ScalarSpec, t: Translate): string {
   switch (spec.type) {
     case 'integer':
-      return '整数';
+      return t('整数');
     case 'decimal':
-      return '小数';
+      return t('小数');
     case 'string':
-      return spec.multiline ? '长文本' : '短文本';
+      return spec.multiline ? t('长文本') : t('短文本');
     case 'boolean':
-      return '开关';
+      return t('开关');
     case 'enum':
-      return `枚举 → ${spec.enumType}`;
+      return t('枚举 → {type}', { type: spec.enumType });
     case 'file':
-      return '文件地址';
+      return t('文件地址');
+    case 'color':
+      return t('颜色');
     default:
       return '';
   }
@@ -102,6 +108,7 @@ export interface CommitFeedback {
 }
 
 export function useCommitFeedback(): CommitFeedback {
+  const t = useT();
   const [error, setError] = useState<string | null>(null);
   const clearError = useCallback(() => setError(null), []);
   const apply = useCallback((result: CommitResult): boolean => {
@@ -109,9 +116,9 @@ export function useCommitFeedback(): CommitFeedback {
       setError(null);
       return true;
     }
-    setError(result.error || '保存失败，请重试');
+    setError(result.error || t('保存失败，请重试'));
     return false;
-  }, []);
+  }, [t]);
   const fail = useCallback((message: string): false => {
     setError(message);
     return false;

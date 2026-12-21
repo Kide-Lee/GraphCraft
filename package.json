@@ -1,6 +1,6 @@
 {
-  "name": "recipe-loom",
-  "productName": "Recipe Loom",
+  "name": "graphcraft",
+  "productName": "GraphCraft",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -10,7 +10,7 @@
   "engines": {
     "node": ">=22.12.0"
   },
-  "description": "配方织机 — 一张无边画布，把原料、建筑与产物织成清晰的生产网。",
+  "description": "GraphCraft — 一张无边画布，把原料、建筑与产物织成清晰的生产网。",
   "scripts": {
     "dev": "npm run electron:start",
     "typecheck": "node scripts/typecheck.mjs",
@@ -19,7 +19,8 @@
     "electron:start": "npm run build && node scripts/start-electron.mjs",
     "electron:pack": "npm run build && electron-builder --dir",
     "electron:build": "npm run build && electron-builder",
-    "test:electron": "npm run build && node tests/loom-smoke.mjs"
+    "test:electron": "npm run build && node tests/loom-smoke.mjs",
+    "test:v3": "npm run build && node tests/loom-v3.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

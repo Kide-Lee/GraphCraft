@@ -996,3 +996,732 @@ html[data-theme='light'] .loom-combo-list {
   font-size: 10.5px;
   line-height: 1.45;
 }
+
+/* ─────────────────────────────────────────────────────────────
+   v3：元素图标 / 编辑语言 / 多语言标记 / reference 对照栏
+   ───────────────────────────────────────────────────────────── */
+
+/* 标题行：图标 + 标题 + 笔按钮 + 选择图标；标题吃掉剩余宽度。 */
+.panel-title-row.loom-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.panel-title-row.loom-title-row .panel-title {
+  flex: 1 1 auto;
+}
+
+.loom-element-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+}
+
+.loom-element-icon--static {
+  cursor: default;
+}
+
+.loom-element-icon-glyph {
+  display: inline-flex;
+}
+
+.loom-icon-pick-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.loom-icon-pick-btn:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.075);
+  color: var(--text);
+}
+
+/* ── 编辑语言选择器 ───────────────────────────────────────── */
+.loom-inspector-language {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.loom-inspector-language-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.loom-language-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.loom-language-select:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.loom-language-select option {
+  background: #151b24;
+  color: var(--text);
+}
+
+.loom-inspector-language-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: -3px 0 12px;
+  padding: 6px 9px;
+  border: 1px dashed rgba(125, 211, 252, 0.4);
+  border-radius: 8px;
+  background: rgba(125, 211, 252, 0.07);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+/* ── 字段多语言标记 ───────────────────────────────────────── */
+.loom-field-tags {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+}
+
+.loom-field-localized {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid rgba(125, 211, 252, 0.32);
+  border-radius: 99px;
+  background: rgba(125, 211, 252, 0.1);
+  color: #9fdcff;
+  font-size: 9.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* ── reference 只读对照栏 ─────────────────────────────────── */
+.inspector-panel--reference {
+  border-left: 2px solid rgba(125, 211, 252, 0.22);
+}
+
+.loom-reference-tag {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid rgba(125, 211, 252, 0.32);
+  border-radius: 99px;
+  background: rgba(125, 211, 252, 0.1);
+  color: var(--text-2);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.loom-reference-language {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.loom-reference-field {
+  gap: 5px;
+}
+
+.loom-reference-value {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding: 6px 9px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.loom-reference-value-text {
+  min-width: 0;
+  white-space: pre-wrap;
+}
+
+.loom-reference-color-chip {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  overflow: hidden;
+  border-radius: 5px;
+  background-image: repeating-conic-gradient(#b8bfc9 0% 25%, #ffffff 0% 50%);
+  background-size: 8px 8px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+.loom-reference-color-chip > i {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   颜色字段 / 调色盘
+   ───────────────────────────────────────────────────────────── */
+
+.loom-color-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.loom-color-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.loom-color-panel.is-compact {
+  gap: 8px;
+  padding: 10px;
+}
+
+.loom-color-main {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.loom-color-sv {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 132px;
+  overflow: hidden;
+  border-radius: 9px;
+  cursor: crosshair;
+  touch-action: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.loom-color-panel.is-compact .loom-color-sv {
+  height: 108px;
+}
+
+.loom-color-sv:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.loom-color-sv.is-dragging {
+  cursor: grabbing;
+}
+
+.loom-color-sv.is-disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.loom-color-sv-white {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, #ffffff, rgba(255, 255, 255, 0));
+}
+
+.loom-color-sv-black {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, #000000, rgba(0, 0, 0, 0));
+}
+
+.loom-color-sv-thumb {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.loom-color-preview-col {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  width: 100px;
+}
+
+.loom-color-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.loom-color-preview-label {
+  flex: none;
+  width: 36px;
+  color: var(--text-3);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.loom-color-chip {
+  position: relative;
+  display: inline-block;
+  flex: 1 1 auto;
+  min-width: 24px;
+  height: 24px;
+  overflow: hidden;
+  border-radius: 6px;
+  background-image: repeating-conic-gradient(#b8bfc9 0% 25%, #ffffff 0% 50%);
+  background-size: 8px 8px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.loom-color-chip > i {
+  position: absolute;
+  inset: 0;
+  display: block;
+  border-radius: inherit;
+}
+
+.loom-color-chip-new {
+  box-shadow: inset 0 0 0 1px rgba(200, 243, 107, 0.5);
+}
+
+.loom-color-preview-hex {
+  margin-top: auto;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 滑块 ─────────────────────────────────────────────────── */
+.loom-color-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.loom-color-slider-label {
+  flex: none;
+  width: 52px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.loom-color-slider {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  height: 20px;
+}
+
+.loom-color-slider-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 99px;
+  pointer-events: none;
+}
+
+.loom-color-hue-track {
+  background: linear-gradient(
+    to right,
+    #ff0000 0%,
+    #ffff00 17%,
+    #00ff00 33%,
+    #00ffff 50%,
+    #0000ff 67%,
+    #ff00ff 83%,
+    #ff0000 100%
+  );
+}
+
+.loom-color-range {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.loom-color-range:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.loom-color-range::-webkit-slider-runnable-track {
+  height: 8px;
+  background: transparent;
+}
+
+.loom-color-range::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -3px;
+  border: 2px solid #151b24;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px rgba(200, 243, 107, 0.45), 0 2px 6px rgba(0, 0, 0, 0.35);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.loom-color-range::-moz-range-track {
+  height: 8px;
+  background: transparent;
+}
+
+.loom-color-range::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border: 2px solid #151b24;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px rgba(200, 243, 107, 0.45);
+}
+
+.loom-color-slider-value {
+  flex: none;
+  width: 40px;
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* ── 数字输入 / HEX ───────────────────────────────────────── */
+.loom-color-inputs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.loom-color-input-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.loom-color-input-label {
+  color: var(--text-3);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.loom-color-number {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.loom-color-hex-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.loom-color-hex {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+.loom-color-alpha-text {
+  flex: none;
+  max-width: 112px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 参考色 swatches ──────────────────────────────────────── */
+.loom-color-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.loom-color-swatch {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  border-radius: 6px;
+  background-image: repeating-conic-gradient(#b8bfc9 0% 25%, #ffffff 0% 50%);
+  background-size: 8px 8px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: transform 0.1s, box-shadow 0.1s;
+}
+
+.loom-color-swatch > i {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+.loom-color-swatch:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.loom-color-swatch.is-active {
+  box-shadow: 0 0 0 2px var(--accent), inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+}
+
+.loom-color-swatch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ── compact 触发按钮 + 浮层 ─────────────────────────────── */
+.loom-color-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.loom-color-compact:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.loom-color-compact:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.loom-color-compact .loom-color-chip {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.loom-color-compact-hex {
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loom-color-popover {
+  position: fixed;
+  z-index: 10000;
+  width: 276px;
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  background: rgba(15, 19, 26, 0.985);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(16px) saturate(1.15);
+}
+
+.loom-color-popover .loom-color-panel {
+  padding: 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.loom-color-popover-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* ── 浅色主题 ─────────────────────────────────────────────── */
+html[data-theme='light'] .loom-element-icon,
+html[data-theme='light'] .loom-icon-pick-btn,
+html[data-theme='light'] .loom-inspector-language {
+  background: rgba(24, 35, 52, 0.03);
+}
+
+html[data-theme='light'] .loom-icon-pick-btn:hover {
+  background: rgba(24, 35, 52, 0.06);
+}
+
+html[data-theme='light'] .loom-language-select {
+  background: rgba(24, 35, 52, 0.035);
+}
+
+html[data-theme='light'] .loom-language-select option {
+  background: #fffefb;
+  color: #182334;
+}
+
+html[data-theme='light'] .loom-inspector-language-hint {
+  border-color: rgba(56, 145, 200, 0.4);
+  background: rgba(56, 145, 200, 0.08);
+}
+
+html[data-theme='light'] .loom-field-localized {
+  border-color: rgba(56, 145, 200, 0.32);
+  background: rgba(56, 145, 200, 0.11);
+  color: #2b6d94;
+}
+
+html[data-theme='light'] .loom-reference-tag {
+  border-color: rgba(56, 145, 200, 0.32);
+  background: rgba(56, 145, 200, 0.11);
+}
+
+html[data-theme='light'] .loom-reference-value {
+  background: rgba(24, 35, 52, 0.025);
+}
+
+html[data-theme='light'] .inspector-panel--reference {
+  border-left-color: rgba(56, 145, 200, 0.24);
+}
+
+html[data-theme='light'] .loom-color-panel {
+  background: rgba(24, 35, 52, 0.025);
+}
+
+html[data-theme='light'] .loom-color-chip,
+html[data-theme='light'] .loom-color-swatch,
+html[data-theme='light'] .loom-reference-color-chip {
+  box-shadow: inset 0 0 0 1px rgba(24, 35, 52, 0.14);
+}
+
+html[data-theme='light'] .loom-color-chip-new {
+  box-shadow: inset 0 0 0 2px rgba(126, 168, 46, 0.6);
+}
+
+html[data-theme='light'] .loom-color-sv {
+  box-shadow: inset 0 0 0 1px rgba(24, 35, 52, 0.12);
+}
+
+html[data-theme='light'] .loom-color-sv-thumb {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(24, 35, 52, 0.3), 0 2px 6px rgba(24, 35, 52, 0.22);
+}
+
+html[data-theme='light'] .loom-color-range::-webkit-slider-thumb {
+  border-color: #fffefb;
+  box-shadow: 0 0 0 1px rgba(97, 138, 30, 0.55), 0 2px 6px rgba(24, 35, 52, 0.22);
+}
+
+html[data-theme='light'] .loom-color-range::-moz-range-thumb {
+  border-color: #fffefb;
+}
+
+html[data-theme='light'] .loom-color-compact {
+  background: rgba(24, 35, 52, 0.03);
+}
+
+html[data-theme='light'] .loom-color-compact:hover:not(:disabled) {
+  background: rgba(24, 35, 52, 0.06);
+}
+
+html[data-theme='light'] .loom-color-swatch.is-active {
+  box-shadow: 0 0 0 2px #6f9430, inset 0 0 0 1px rgba(24, 35, 52, 0.2);
+}
+
+html[data-theme='light'] .loom-color-popover {
+  background: rgba(253, 251, 247, 0.99);
+  box-shadow: 0 18px 40px rgba(24, 35, 52, 0.22), 0 0 0 1px rgba(24, 35, 52, 0.08);
+}
+
+/* 字段头：多语言 badge 与类型标签并排时不换行。 */
+.loom-field-head .loom-field-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 调色浮层在窄窗口里限高滚动。 */
+.loom-color-popover {
+  max-height: min(540px, calc(100vh - 16px));
+  overflow-y: auto;
+}

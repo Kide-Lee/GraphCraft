@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CommitResult, ElementRef, EnumSpec, LoomDoc } from '../../types';
 import { getType, orderedElementNames } from '../../schema';
 import { Icon } from '../../Icon';
+import { useT } from '../../i18n';
 import { useCommitFeedback } from './shared';
 
 export interface EnumComboProps {
@@ -44,10 +45,12 @@ export function EnumCombo({
   compact = false,
   disabled = false,
   autoFocus = false,
-  placeholder = '未分类',
+  placeholder,
   onCommit,
   onRevealElement,
 }: EnumComboProps) {
+  const t = useT();
+  const placeholderText = placeholder ?? t('未分类');
   const [draft, setDraft] = useState(value);
   const [open, setOpen] = useState(false);
   const feedback = useCommitFeedback();
@@ -109,7 +112,7 @@ export function EnumCombo({
             aria-expanded={open}
             aria-label={ariaLabel}
             aria-invalid={feedback.error ? true : undefined}
-            placeholder={placeholder}
+            placeholder={placeholderText}
             data-testid={`${anchorId}-input`}
             onChange={(event) => {
               setDraft(event.target.value);
@@ -140,7 +143,7 @@ export function EnumCombo({
             type="button"
             className="loom-combo-toggle"
             data-testid={`${anchorId}-toggle`}
-            aria-label={`展开或收起「${ariaLabel}」候选`}
+            aria-label={t('展开或收起「{label}」候选', { label: ariaLabel })}
             aria-expanded={open}
             tabIndex={-1}
             disabled={disabled}
@@ -158,8 +161,8 @@ export function EnumCombo({
             type="button"
             className="loom-reveal-btn"
             data-testid={revealId}
-            title={`查看「${value}」的卡片`}
-            aria-label={`查看「${value}」的卡片`}
+            title={t('查看「{value}」的卡片', { value })}
+            aria-label={t('查看「{value}」的卡片', { value })}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               setOpen(false);
@@ -167,12 +170,16 @@ export function EnumCombo({
             }}
           >
             <Icon name="arrowRight" size={12} />
-            <span>查看卡片</span>
+            <span>{t('查看卡片')}</span>
           </button>
         )}
       </div>
       {open && !disabled && (
-        <div className="loom-combo-list" role="listbox" aria-label={`${ariaLabel} 候选`}>
+        <div
+          className="loom-combo-list"
+          role="listbox"
+          aria-label={t('{label} 候选', { label: ariaLabel })}
+        >
           {filtered.length > 0 ? (
             filtered.map((option) => {
               const active = option === value;
@@ -198,17 +205,19 @@ export function EnumCombo({
           ) : (
             <div className="loom-combo-empty">
               {!target
-                ? `目标枚举类型「${enumType}」不存在`
+                ? t('目标枚举类型「{type}」不存在', { type: enumType })
                 : draft.trim() !== ''
                   ? allowNew
-                    ? `按 Enter 新建「${draft.trim()}」`
-                    : `目标类型中没有「${draft.trim()}」`
-                  : '目标类型还没有元素'}
+                    ? t('按 Enter 新建「{value}」', { value: draft.trim() })
+                    : t('目标类型中没有「{value}」', { value: draft.trim() })
+                  : t('目标类型还没有元素')}
             </div>
           )}
           {target && query !== '' && filtered.length > 0 && !currentIsOption && (
             <div className="loom-combo-hint">
-              {allowNew ? `按 Enter 使用新值「${draft.trim()}」` : `「${draft.trim()}」不在目标枚举中`}
+              {allowNew
+                ? t('按 Enter 使用新值「{value}」', { value: draft.trim() })
+                : t('「{value}」不在目标枚举中', { value: draft.trim() })}
             </div>
           )}
         </div>

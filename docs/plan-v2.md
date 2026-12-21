@@ -1,4 +1,4 @@
-# 配方织机 v2 · 开发计划与实现契约
+# GraphCraft v2 · 开发计划与实现契约
 
 > 本文是这次「大规模重构」的唯一设计基线。所有智能体先读本文件，再读 `src/loom/types.ts`。
 > 文件所有权见第 9 节；**不要修改别人负责的文件**。接口若需要变更，先在结果里说明，由 lead 统一改契约。
@@ -81,7 +81,8 @@ FieldSpec = IntegerSpec | DecimalSpec | StringSpec | BooleanSpec | EnumSpec | Fi
 - boolean → boolean；array → ScalarValue[]；dict → `Record<string, ScalarValue>`
 - 数组/字典内部**不能嵌套**数组/字典；字典值按 `key` 取有效 spec：`valueByKey[key] ?? value`（仅枚举键时）。
 - `elementOrder` 显式保存该类型元素的稳定顺序（去重、只含现存元素）；不能用 `Object.keys(elements)`
-  替代，因为纯数字名称会被 JS 对象键枚举规则提前。读取统一走 `orderedElementNames(type)`。
+  替代，因为纯数字元素名会被 JS 对象键枚举规则提前。读取统一走 `orderedElementNames(type)`。
+  （v3 起枚举类型名与字段名禁止纯数字；元素名仍可为纯数字。）
 
 编辑器状态：
 
@@ -171,14 +172,15 @@ TableState { id, enumType, columnOrder, hiddenColumns, rowOrder, hiddenRows, x, 
 - `types` 的键顺序 = `doc.types` 顺序；每个元素的字段按 schema 字段顺序写出（包括空字符串 / 0 / false / [] / {}）。
   元素值为 `values` 的规范化结果，不写未知字段。
 - `editor.order.types` 与 `editor.order.elements` 显式保存类型与元素的稳定顺序。业务 `types` 对象仍保持
-  `name → { 元素名 → {字段值} }` 的游戏友好结构；即使类型名/元素名是 `"1"`、`"2"`、`"100"` 这类纯数字字符串，
+  `name → { 元素名 → {字段值} }` 的游戏友好结构；即使元素名是 `"1"`、`"2"`、`"100"` 这类纯数字字符串，
   重新打开时也按 `editor.order` 恢复原顺序，而不是按 JS 对象键枚举顺序被提前。
+  **v3 修订**：枚举类型名与字段名禁止纯整数 / 小数字面量（`100`、`1.5`、`1e3` 等），编辑校验与导入都会拒绝。
 - `editor.schema` 键顺序同 `types`；每个类型只写 `builtin/card/cardFields/fields`。
 - `visible` / `positions` 只写非空的类型键也可以，但导出时建议保留已存在的键；解析时缺省为空。
-- 解析：无 `editor` / `version !== 2` → 抛 `LoomError('不是配方织机 v2 工程文件…')`；`{}` 视为新建空白工程。
+- 解析：无 `editor` / `version !== 2` → 抛 `LoomError('不是 GraphCraft v2 工程文件…')`；`{}` 视为新建空白工程。
   必须容错清洗：未知类型引用、无效值、缺失行列、重复名字（跳过并清理）、内置类型必需字段补齐、
   表格引用不存在的字段/元素时从顺序里剔除、至少保留一个标签页、activeSheetId 无效回退第一页。
-- 导入后类型/元素顺序：优先按 `editor.order.types` / `editor.order.elements` 恢复（纯数字名称也能保持原顺序）；
+- 导入后类型/元素顺序：优先按 `editor.order.types` / `editor.order.elements` 恢复（纯数字元素名也能保持原顺序）；
   没有 `editor.order` 的旧 v2 文件回退到 `types` / 元素对象键顺序。`schema` 里存在但 `types` 里没有的类型追加到末尾（空元素）。
 - `types` 里的键在 `schema` 里找不到 → `LoomError`（缺少字段定义，不能安全解析）。
 
@@ -494,7 +496,7 @@ interface TableCardProps {
 在保留现有 `windowControls / saveExport / toggleDevTools` 的基础上新增窄接口：
 
 ```ts
-window.recipeLoom.files = {
+window.graphCraft.files = {
   pickFile(opts: { title?: string; extensions?: string[]; defaultPath?: string }): Promise<string | null>;
   pickDirectory(opts: { title?: string; defaultPath?: string }): Promise<string | null>;
   statPath(path: string): Promise<{ exists: boolean; isDirectory: boolean; path: string }>;
@@ -816,6 +818,8 @@ export function exportSheetToPng(doc: LoomDoc, sheet: SheetMeta, theme: 'light'|
 根据第 14 节保留的已知限制，第三轮完成：
 
 1. **纯数字名称的稳定顺序**
+   > v3 修订：枚举类型名与字段名不再接受纯整数 / 小数（见 `docs/plan-v3.md` 第 7 节）；
+   > 纯数字夹具与对应测试已移除。元素名仍可纯数字，`elementOrder` / `editor.order` 继续用于元素顺序。
    - `EnumType` 新增必填 `elementOrder: string[]`；`schema.orderedElementNames(type)` 统一读取（去重、过滤缺失、补齐）。
    - `addElement / renameElement / deleteElement / duplicateElements / setFieldValue 自动扩展 / createEnumType / updateEnumType / createTable / reconcile*` 全部维护该顺序；表格 `rowOrder` 新建时使用稳定顺序。
    - 导出 `editor.order`（`types` + `elements: [{type,names}]`）保存显式顺序；解析先恢复顺序再 reconcile，旧 v2 文件回退对象键顺序。

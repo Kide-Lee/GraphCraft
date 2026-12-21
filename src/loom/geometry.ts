@@ -29,9 +29,23 @@ export const CARD_W = 216;
 export const CARD_HEAD_H = 38;
 export const CARD_ROW_H = 22;
 
+/** 卡片样式覆盖值的合法范围（非法 / 过小值都会被 clamp 到这里）。 */
+export const CARD_W_MIN = 120;
+export const CARD_W_MAX = 720;
+export const CARD_H_MIN = 38;
+export const CARD_H_MAX = 900;
+
 export const TABLE_HEAD_H = 34;
 export const TABLE_ROW_H = 32;
 export const TABLE_FIRST_COL_W = 168;
+export const TABLE_FIRST_COL_MIN_W = 80;
+export const TABLE_FIRST_COL_MAX_W = 420;
+/** 数据列宽覆盖的合法范围。 */
+export const TABLE_COL_MIN_W = 48;
+export const TABLE_COL_MAX_W = 520;
+/** 行高覆盖的合法范围。 */
+export const TABLE_ROW_MIN_H = 20;
+export const TABLE_ROW_MAX_H = 220;
 /** 统一列宽 fallback：字段缺失 / 未知类型时使用，也保留给旧代码引用。 */
 export const TABLE_COL_W = 136;
 export const TABLE_MAX_BODY_H = 448;
@@ -40,7 +54,7 @@ export const TABLE_MAX_BODY_H = 448;
 const TABLE_COL_HEADER_PAD_W = 44;
 const TABLE_COL_HEADER_CHAR_W = 13;
 /** 字段名再长也不让单列无限变宽。 */
-const TABLE_COL_MAX_W = 220;
+const TABLE_COL_HEADER_MAX_W = 220;
 
 /**
  * 按字段类型给出的基础列宽（px）。整数 / 小数 / 布尔窄，文本 / 文件 / 字典宽，
@@ -55,6 +69,7 @@ const TABLE_COL_WIDTH_BY_TYPE: Record<FieldType, number> = {
   enum: 124,
   array: 148,
   dict: 176,
+  color: 112,
 };
 
 export const ZOOM_MIN = 0.2;
@@ -68,6 +83,15 @@ function hasOwn(target: object, key: string): boolean {
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+/** 从可能为 undefined / 非法值的覆盖里取一个有限数；非法时返回 null。 */
+function finiteOverride(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function cleanZero(value: number): number {
@@ -87,13 +111,18 @@ function formatLabelNumber(value: number): string {
  * 卡片高度 = 头部 38 + 这里的数量 × 22。
  */
 export function effectiveCardFields(type: EnumType): FieldDef[] {
+  if (!type) return [];
   const fieldByName = new Map<string, FieldDef>();
-  for (const field of type.fields) {
+  const typeFields = Array.isArray(type.fields) ? type.fields : [];
+  for (const field of typeFields) {
+    if (!field || typeof field.name !== 'string') continue;
     if (!fieldByName.has(field.name)) fieldByName.set(field.name, field);
   }
   const seen = new Set<string>();
   const fields: FieldDef[] = [];
-  for (const name of type.cardFields) {
+  const cardFields = Array.isArray(type.cardFields) ? type.cardFields : [];
+  for (const name of cardFields) {
+    if (typeof name !== 'string') continue;
     if (seen.has(name)) continue;
     const field = fieldByName.get(name);
     if (!field) continue;
@@ -103,20 +132,36 @@ export function effectiveCardFields(type: EnumType): FieldDef[] {
   return fields;
 }
 
+/**
+ * 卡片尺寸：优先使用 `type.cardStyle.width / height`，缺省回退到
+ * 默认宽 216、高 38 + 字段数 × 22；非法 / 过小值 clamp 到 120..720 / 38..900。
+ * elementRect / 自动布局 / PNG 导出都通过这里拿尺寸，共享同一份几何。
+ */
 export function cardSize(type: EnumType): { w: number; h: number } {
+  const style = type && type.cardStyle;
+  const styleWidth = style ? finiteOverride(style.width) : null;
+  const styleHeight = style ? finiteOverride(style.height) : null;
+  const defaultHeight = CARD_HEAD_H + effectiveCardFields(type).length * CARD_ROW_H;
+  const width = styleWidth === null ? CARD_W : styleWidth;
+  const height = styleHeight === null ? defaultHeight : styleHeight;
   return {
-    w: CARD_W,
-    h: CARD_HEAD_H + effectiveCardFields(type).length * CARD_ROW_H,
+    w: Math.round(clampNumber(width, CARD_W_MIN, CARD_W_MAX)),
+    h: Math.round(clampNumber(height, CARD_H_MIN, CARD_H_MAX)),
   };
 }
 
 /** 表格当前可见的数据列（字段名）；第一列元素名列固定宽 168，不在这里计算。 */
 export function visibleTableColumns(table: TableState, type: EnumType | undefined): string[] {
-  const allowed = type ? new Set(type.fields.map((field) => field.name)) : null;
-  const hidden = new Set(table.hiddenColumns);
+  if (!table) return [];
+  const allowed = type && Array.isArray(type.fields)
+    ? new Set(type.fields.map((field) => field.name))
+    : null;
+  const hidden = new Set(Array.isArray(table.hiddenColumns) ? table.hiddenColumns : []);
   const seen = new Set<string>();
   const columns: string[] = [];
-  for (const name of table.columnOrder) {
+  const order = Array.isArray(table.columnOrder) ? table.columnOrder : [];
+  for (const name of order) {
+    if (typeof name !== 'string') continue;
     if (hidden.has(name) || seen.has(name)) continue;
     if (allowed && !allowed.has(name)) continue;
     seen.add(name);
@@ -127,10 +172,13 @@ export function visibleTableColumns(table: TableState, type: EnumType | undefine
 
 /** 表格当前可见的元素行名。 */
 export function visibleTableRows(table: TableState, type: EnumType | undefined): string[] {
-  const hidden = new Set(table.hiddenRows);
+  if (!table) return [];
+  const hidden = new Set(Array.isArray(table.hiddenRows) ? table.hiddenRows : []);
   const seen = new Set<string>();
   const rows: string[] = [];
-  for (const name of table.rowOrder) {
+  const order = Array.isArray(table.rowOrder) ? table.rowOrder : [];
+  for (const name of order) {
+    if (typeof name !== 'string') continue;
     if (hidden.has(name) || seen.has(name)) continue;
     if (type && !hasOwn(type.elements, name)) continue;
     seen.add(name);
@@ -140,20 +188,58 @@ export function visibleTableRows(table: TableState, type: EnumType | undefined):
 }
 
 /**
- * 单个数据列的目标宽度（px）：按字段类型取基础宽，并保证字段名表头可读。
+ * 单个数据列的目标宽度（px）：有覆盖值时优先使用（clamp 48..520），
+ * 否则按字段类型取基础宽，并保证字段名表头可读。
  * 未知 / 缺失字段用 `TABLE_COL_W` fallback；结果总是有限正整数，不会 NaN。
+ * 第二参 `override` 可选，保持旧调用 `tableColumnWidthForField(field)` 兼容。
  */
-export function tableColumnWidthForField(field: FieldDef | undefined): number {
+export function tableColumnWidthForField(
+  field: FieldDef | undefined,
+  override?: number,
+): number {
+  const overrideValue = finiteOverride(override);
+  if (overrideValue !== null) {
+    return Math.round(clampNumber(overrideValue, TABLE_COL_MIN_W, TABLE_COL_MAX_W));
+  }
   if (!field) return TABLE_COL_W;
   const base = TABLE_COL_WIDTH_BY_TYPE[field.type] ?? TABLE_COL_W;
   const name = typeof field.name === 'string' ? field.name : '';
   const nameChars = Array.from(name).length;
   const headerNeed = Math.min(
-    TABLE_COL_MAX_W,
+    TABLE_COL_HEADER_MAX_W,
     nameChars * TABLE_COL_HEADER_CHAR_W + TABLE_COL_HEADER_PAD_W,
   );
   const width = Math.max(base, headerNeed);
   return Number.isFinite(width) ? Math.round(width) : TABLE_COL_W;
+}
+
+/**
+ * 第一列（元素名）宽度：`table.firstColWidth` 覆盖后 clamp 80..420，默认 168。
+ */
+export function tableFirstColWidth(table: TableState | undefined): number {
+  const override = table ? finiteOverride(table.firstColWidth) : null;
+  if (override === null) return TABLE_FIRST_COL_W;
+  return Math.round(clampNumber(override, TABLE_FIRST_COL_MIN_W, TABLE_FIRST_COL_MAX_W));
+}
+
+/**
+ * 表格当前可见数据列的真实宽度（按可见列顺序）。
+ * 优先使用 `table.columnWidths[fieldName]`（clamp 48..520），否则按字段类型 / 表头计算。
+ */
+export function tableColumnWidths(table: TableState, type: EnumType | undefined): number[] {
+  const fieldByName = new Map<string, FieldDef>();
+  if (type && Array.isArray(type.fields)) {
+    for (const field of type.fields) {
+      if (!fieldByName.has(field.name)) fieldByName.set(field.name, field);
+    }
+  }
+  const overrides =
+    table && table.columnWidths && typeof table.columnWidths === 'object'
+      ? table.columnWidths
+      : {};
+  return visibleTableColumns(table, type).map((name) =>
+    tableColumnWidthForField(fieldByName.get(name), overrides[name]),
+  );
 }
 
 /** 表格当前可见数据列的真实宽度（按可见列顺序）。 */
@@ -161,25 +247,33 @@ export function visibleTableColumnWidths(
   table: TableState,
   type: EnumType | undefined,
 ): number[] {
-  const fieldByName = new Map<string, FieldDef>();
-  if (type) {
-    for (const field of type.fields) {
-      if (!fieldByName.has(field.name)) fieldByName.set(field.name, field);
-    }
-  }
-  return visibleTableColumns(table, type).map((name) =>
-    tableColumnWidthForField(fieldByName.get(name)),
-  );
+  return tableColumnWidths(table, type);
+}
+
+/**
+ * 表格当前可见数据行的高度（按可见行顺序）。
+ * 优先使用 `table.rowHeights[elementName]`（clamp 20..220），否则默认 32。
+ */
+export function tableRowHeights(table: TableState, type: EnumType | undefined): number[] {
+  const overrides =
+    table && table.rowHeights && typeof table.rowHeights === 'object'
+      ? table.rowHeights
+      : {};
+  return visibleTableRows(table, type).map((name) => {
+    const override = finiteOverride(overrides[name]);
+    if (override === null) return TABLE_ROW_H;
+    return Math.round(clampNumber(override, TABLE_ROW_MIN_H, TABLE_ROW_MAX_H));
+  });
 }
 
 /**
  * 可见数据列的左边界（世界坐标，相对表格左上角）。
- * 返回长度与可见列数一致；第一列数据列的 left 为 `TABLE_FIRST_COL_W`。
+ * 返回长度与可见列数一致；第一列数据列的 left 为 `tableFirstColWidth(table)`。
  */
 export function tableColumnLefts(table: TableState, type: EnumType | undefined): number[] {
-  const widths = visibleTableColumnWidths(table, type);
+  const widths = tableColumnWidths(table, type);
   const lefts: number[] = [];
-  let left = TABLE_FIRST_COL_W;
+  let left = tableFirstColWidth(table);
   for (const width of widths) {
     lefts.push(left);
     left += width;
@@ -191,13 +285,14 @@ export function tableSize(
   table: TableState,
   type: EnumType | undefined,
 ): { w: number; h: number } {
-  const widths = visibleTableColumnWidths(table, type);
-  let width = TABLE_FIRST_COL_W;
+  const widths = tableColumnWidths(table, type);
+  let width = tableFirstColWidth(table);
   for (const columnWidth of widths) width += columnWidth;
-  const rows = visibleTableRows(table, type).length;
+  let contentHeight = 0;
+  for (const rowHeight of tableRowHeights(table, type)) contentHeight += rowHeight;
   return {
-    w: width,
-    h: TABLE_HEAD_H + Math.min(TABLE_MAX_BODY_H, rows * TABLE_ROW_H),
+    w: Math.max(TABLE_FIRST_COL_MIN_W, Math.round(finiteOr(width, TABLE_FIRST_COL_W))),
+    h: Math.round(TABLE_HEAD_H + Math.min(TABLE_MAX_BODY_H, Math.max(0, contentHeight))),
   };
 }
 

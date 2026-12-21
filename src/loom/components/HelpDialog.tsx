@@ -1,5 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { Icon } from '../Icon';
+import { useT } from '../i18n';
+
+const STEP_ENUM =
+  '左栏常驻按钮最下面是「枚举」。点开后可以新建枚举类型、在类型里添加元素，并设置哪些类型的元素可以作为卡片显示在画布上。 点击当前类型顶部的齿轮，可以增加或调整字段：整数、小数、文本、开关、枚举、文件地址、数组和字典。';
+const STEP_CREATE =
+  '新建的元素默认隐藏在左栏列表里，点眼睛才会出现在当前页；右键画布空白处新建的卡片会直接放在右键的位置。 如果某个字段引用另一个可作卡片的枚举类型，两张卡片之间会自动出现引用箭头；右键从一张卡片拖到另一张，可以快速填写能对上的字段。';
+const STEP_TABLE =
+  '表格的列是字段、行是该类型的全部元素。拖动列标题 / 行标题可以排序，眼睛按钮可以隐藏行列，单元格可以直接修改元素字段（包括字典）。 选中一张或多张卡片后按 Ctrl+D / Ctrl+C / Ctrl+V，会像配方网络一样复制它们，并把副本接回原来共享的上下游引用。';
 
 const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: ['右键空白'], label: '打开新建菜单：新建卡片，或新建一张表格' },
@@ -22,6 +30,7 @@ const SHORTCUTS: { keys: string[]; label: string }[] = [
 ];
 
 export function HelpDialog({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -54,11 +63,19 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
           <div>
             <div className="panel-eyebrow">FIELD GUIDE</div>
             <h2 id="help-title" className="dialog-title">
-              快捷键与上手
+              {t('快捷键与上手')}
             </h2>
-            <p className="dialog-subtitle">枚举类型决定卡片与字段；引用关系决定箭头；表格把字段排成矩阵来批量编辑。</p>
+            <p className="dialog-subtitle">
+              {t('枚举类型决定卡片与字段；引用关系决定箭头；表格把字段排成矩阵来批量编辑。')}
+            </p>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭帮助" title="关闭">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            aria-label={t('关闭帮助')}
+            title={t('关闭')}
+          >
             <Icon name="close" size={18} />
           </button>
         </div>
@@ -68,44 +85,35 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
             <div className="help-step">
               <span className="help-step-no">01</span>
               <div>
-                <strong>在「枚举」里建立自己的数据分类</strong>
-                <p>
-                  左栏常驻按钮最下面是「枚举」。点开后可以新建枚举类型、在类型里添加元素，并设置哪些类型的元素可以作为卡片显示在画布上。
-                  点击当前类型顶部的齿轮，可以增加或调整字段：整数、小数、文本、开关、枚举、文件地址、数组和字典。
-                </p>
+                <strong>{t('在「枚举」里建立自己的数据分类')}</strong>
+                <p>{t(STEP_ENUM)}</p>
               </div>
             </div>
             <div className="help-step">
               <span className="help-step-no">02</span>
               <div>
-                <strong>右键空白处，放下一张卡片或一张表格</strong>
-                <p>
-                  新建的元素默认隐藏在左栏列表里，点眼睛才会出现在当前页；右键画布空白处新建的卡片会直接放在右键的位置。
-                  如果某个字段引用另一个可作卡片的枚举类型，两张卡片之间会自动出现引用箭头；右键从一张卡片拖到另一张，可以快速填写能对上的字段。
-                </p>
+                <strong>{t('右键空白处，放下一张卡片或一张表格')}</strong>
+                <p>{t(STEP_CREATE)}</p>
               </div>
             </div>
             <div className="help-step">
               <span className="help-step-no">03</span>
               <div>
-                <strong>表格与配方式的复制网络</strong>
-                <p>
-                  表格的列是字段、行是该类型的全部元素。拖动列标题 / 行标题可以排序，眼睛按钮可以隐藏行列，单元格可以直接修改元素字段（包括字典）。
-                  选中一张或多张卡片后按 Ctrl+D / Ctrl+C / Ctrl+V，会像配方网络一样复制它们，并把副本接回原来共享的上下游引用。
-                </p>
+                <strong>{t('表格与配方式的复制网络')}</strong>
+                <p>{t(STEP_TABLE)}</p>
               </div>
             </div>
           </div>
 
           <div className="help-grid-wrap">
-            <h3 className="help-subtitle">快捷键</h3>
+            <h3 className="help-subtitle">{t('快捷键')}</h3>
             <div className="shortcut-grid">
               {SHORTCUTS.map((item) => (
                 <div className="shortcut-row" key={item.label}>
-                  <span className="shortcut-label">{item.label}</span>
+                  <span className="shortcut-label">{t(item.label)}</span>
                   <span className="shortcut-keys">
                     {item.keys.map((key) => (
-                      <kbd key={key}>{key}</kbd>
+                      <kbd key={key}>{t(key)}</kbd>
                     ))}
                   </span>
                 </div>
@@ -116,7 +124,7 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
 
         <div className="help-foot">
           <button type="button" className="btn btn-primary" onClick={onClose}>
-            开始编织
+            {t('开始编织')}
             <Icon name="arrowRight" size={16} />
           </button>
         </div>

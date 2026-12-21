@@ -11,6 +11,7 @@ import type {
 } from '../types';
 import { dictValueSpec, formatFieldValue, scalarDefaultValue } from '../schema';
 import { Icon } from '../Icon';
+import { useT } from '../i18n';
 import { TableScalarCell } from './TableScalarCell';
 
 /**
@@ -82,6 +83,7 @@ function sameSpec(a: ScalarSpec, b: ScalarSpec): boolean {
 }
 
 export function TableDictCell({ doc, field, value, onChange }: TableDictCellProps) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [popoverPos, setPopoverPos] = useState<PopoverPosition | null>(null);
   const [rows, setRows] = useState<DictDraftRow[]>([]);
@@ -295,15 +297,15 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
   const commitEnumKey = (uid: string, rawKey: string): CommitResult => {
     const current = rowsRef.current;
     const row = current.find((item) => item.uid === uid);
-    if (!row) return { ok: false, error: '该键值行已不存在' };
+    if (!row) return { ok: false, error: t('该键值行已不存在') };
     const proposed = rawKey.trim();
-    if (proposed === '') return { ok: false, error: '字典键不能为空' };
+    if (proposed === '') return { ok: false, error: t('字典键不能为空') };
     if (proposed === row.committedKey) {
       applyRows(current.map((item) => (item.uid === uid ? { ...item, key: proposed } : item)));
       return { ok: true };
     }
     if (current.some((item) => item.uid !== uid && item.committedKey === proposed)) {
-      return { ok: false, error: `字典键「${proposed}」已存在` };
+      return { ok: false, error: t('字典键「{key}」已存在', { key: proposed }) };
     }
     const oldSpec = row.committedKey ? dictValueSpec(field, row.committedKey) : field.value;
     const newSpec = dictValueSpec(field, proposed);
@@ -346,10 +348,10 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
     const current = rowsRef.current;
     if (field.key.kind === 'string') {
       const used = new Set(current.map((item) => item.committedKey));
-      let name = '新键';
+      let name = t('新键');
       let suffix = 2;
       while (used.has(name)) {
-        name = `新键 ${suffix}`;
+        name = t('新键 {suffix}', { suffix });
         suffix += 1;
       }
       const row: DictDraftRow = {
@@ -475,7 +477,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
         type="button"
         className={`loom-table-dict-cell${open ? ' is-open' : ''}`}
         data-testid="table-dict-cell"
-        title={`${field.name}：点击编辑键值对`}
+        title={t('{field}：点击编辑键值对', { field: field.name })}
         onPointerDown={stopEvent}
         onClick={(event) => {
           event.stopPropagation();
@@ -512,13 +514,13 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                   {field.name}
                 </span>
                 <span className="loom-table-pop-sub">
-                  {rows.length} 项 {keyIsEnum ? '· 枚举键' : '· 文本键'}
+                  {t('{count} 项', { count: rows.length })} {keyIsEnum ? t('· 枚举键') : t('· 文本键')}
                 </span>
                 <button
                   type="button"
                   className="loom-table-pop-close"
-                  aria-label="关闭字典编辑"
-                  title="关闭（Esc）"
+                  aria-label={t('关闭字典编辑')}
+                  title={t('关闭（Esc）')}
                   onClick={(event) => {
                     event.stopPropagation();
                     closePopover(false);
@@ -530,7 +532,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
 
               <div ref={listRef} className="loom-table-dict-list">
                 {rows.length === 0 ? (
-                  <div className="loom-table-settings-empty">还没有键值对，点击下方「添加一项」。</div>
+                  <div className="loom-table-settings-empty">{t('还没有键值对，点击下方「添加一项」。')}</div>
                 ) : (
                   rows.map((row, index) => {
                     const valueSpec = effectiveValueSpec(row);
@@ -545,8 +547,8 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                         <button
                           type="button"
                           className="loom-table-dict-grip"
-                          aria-label="拖动排序"
-                          title="拖动排序"
+                          aria-label={t('拖动排序')}
+                          title={t('拖动排序')}
                           onPointerDown={(event) => startRowDrag(event, row.uid)}
                         />
                         <div className="loom-table-dict-key">
@@ -555,7 +557,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                               doc={doc}
                               spec={keyEnumSpec}
                               value={row.committedKey}
-                              placeholder="选择键…"
+                              placeholder={t('选择键…')}
                               onCommit={(nextKey) => commitEnumKey(row.uid, String(nextKey))}
                             />
                           ) : (
@@ -564,7 +566,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                               className="loom-table-input"
                               data-testid="table-dict-key-input"
                               value={row.key}
-                              placeholder="键"
+                              placeholder={t('键')}
                               spellCheck={false}
                               autoComplete="off"
                               onPointerDown={stopEvent}
@@ -597,7 +599,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                               onCommit={(nextValue) => commitRowValue(row.uid, nextValue)}
                             />
                           ) : (
-                            <span className="loom-table-dict-need-key">先选择键…</span>
+                            <span className="loom-table-dict-need-key">{t('先选择键…')}</span>
                           )}
                         </div>
                         <div className="loom-table-dict-order">
@@ -605,8 +607,8 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                             type="button"
                             className="loom-table-mini-btn"
                             data-testid="table-dict-up"
-                            aria-label="上移"
-                            title="上移"
+                            aria-label={t('上移')}
+                            title={t('上移')}
                             disabled={index === 0}
                             onClick={(event) => {
                               event.stopPropagation();
@@ -619,8 +621,8 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                             type="button"
                             className="loom-table-mini-btn"
                             data-testid="table-dict-down"
-                            aria-label="下移"
-                            title="下移"
+                            aria-label={t('下移')}
+                            title={t('下移')}
                             disabled={index === rows.length - 1}
                             onClick={(event) => {
                               event.stopPropagation();
@@ -634,8 +636,8 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                           type="button"
                           className="loom-table-mini-btn is-danger"
                           data-testid="table-dict-remove"
-                          aria-label="删除这项"
-                          title="删除这项"
+                          aria-label={t('删除这项')}
+                          title={t('删除这项')}
                           onClick={(event) => {
                             event.stopPropagation();
                             removeRow(row.uid);
@@ -660,7 +662,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                   }}
                 >
                   <Icon name="plus" size={12} />
-                  添加一项
+                  {t('添加一项')}
                 </button>
               </div>
             </div>,

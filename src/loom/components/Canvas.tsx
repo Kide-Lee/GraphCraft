@@ -35,6 +35,7 @@ import {
   type ArrowGeometry,
 } from '../geometry';
 import { getType, typeColor } from '../schema';
+import { useT } from '../i18n';
 import { CreateMenu } from './CreateMenu';
 import { ElementCard } from './ElementCard';
 import { ReferenceChooser } from './ReferenceChooser';
@@ -66,6 +67,13 @@ export interface CanvasProps {
   onDeleteTable(tableId: string): void;
   onChangeValue(typeName: string, elementName: string, fieldName: string, value: FieldValue): CommitResult;
   onRevealElement(ref: ElementRef): void;
+  /** 文件字段 / 本地图标解析的根目录。 */
+  projectDir?: string;
+  /** 打开某张表格列所属类型的设置面板（可定位字段）。 */
+  onOpenFieldSettings?(typeName: string, fieldName?: string): void;
+  onOpenTypeSettings?(typeName: string): void;
+  /** 表格横向加号「新增元素」：在指定行位置插入新元素。 */
+  onCreateTableRow?(tableId: string, insertIndex: number): void;
 }
 
 type PanDirection = 'up' | 'down' | 'left' | 'right';
@@ -250,7 +258,12 @@ export function Canvas({
   onDeleteTable,
   onChangeValue,
   onRevealElement,
+  projectDir = '',
+  onOpenFieldSettings,
+  onOpenTypeSettings,
+  onCreateTableRow,
 }: CanvasProps) {
+  const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
@@ -288,6 +301,10 @@ export function Canvas({
     onDeleteTable,
     onChangeValue,
     onRevealElement,
+    projectDir,
+    onOpenFieldSettings,
+    onOpenTypeSettings,
+    onCreateTableRow,
   });
   handlersRef.current = {
     onViewportChange,
@@ -306,6 +323,10 @@ export function Canvas({
     onDeleteTable,
     onChangeValue,
     onRevealElement,
+    projectDir,
+    onOpenFieldSettings,
+    onOpenTypeSettings,
+    onCreateTableRow,
   };
 
   const [panning, setPanning] = useState(false);
@@ -1004,7 +1025,7 @@ export function Canvas({
       writes = [];
     }
     if (!writes.length) {
-      showTip('没有可对应的枚举字段', clientX, clientY);
+      showTip(t('没有可对应的枚举字段'), clientX, clientY);
       return;
     }
     const preferred = writes.filter((write) => write.preferred);
@@ -1287,6 +1308,7 @@ export function Canvas({
               dragging={draggingCard && selectedKeys.has(key)}
               connectSource={connectSourceKey === key}
               connectTarget={connectTargetKey === key}
+              projectDir={projectDir}
               onPointerDown={(event) => handleCardPointerDown(event, ref)}
               onContextMenu={(event) => {
                 event.preventDefault();
@@ -1335,6 +1357,15 @@ export function Canvas({
                     handlersRef.current.onChangeValue(typeName, elementName, fieldName, value)
                   }
                   onRevealElement={(ref: ElementRef) => handlersRef.current.onRevealElement(ref)}
+                  onOpenFieldSettings={(typeName: string, fieldName?: string) =>
+                    handlersRef.current.onOpenFieldSettings?.(typeName, fieldName)
+                  }
+                  onOpenTypeSettings={(typeName: string) =>
+                    handlersRef.current.onOpenTypeSettings?.(typeName)
+                  }
+                  onCreateTableRow={(insertIndex: number) =>
+                    handlersRef.current.onCreateTableRow?.(table.id, insertIndex)
+                  }
                 />
               </Suspense>
             </div>

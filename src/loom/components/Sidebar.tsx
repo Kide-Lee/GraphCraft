@@ -10,7 +10,9 @@ import {
   typeColor,
 } from '../schema';
 import { isResourceElementInSubcategory } from '../resource';
-import type { CommitResult, ElementRef, LoomDoc } from '../types';
+import type { CommitResult, ElementRef, IconRef, LoomDoc } from '../types';
+import { useT } from '../i18n';
+import { IconDisplay, defaultLibraryIconForType } from './IconChoice';
 
 export interface SidebarSubcategory {
   key: string;
@@ -39,6 +41,8 @@ export interface SidebarProps {
   onRenameSubcategory?: (next: string) => CommitResult;
   /** 删除真实小类。 */
   onDeleteSubcategory?: () => void;
+  /** 工程目录（用于解析 file 来源的类型图标 / 元素图标）；缺省 ''。 */
+  projectDir?: string;
   onClose(): void;
 }
 
@@ -48,6 +52,8 @@ interface SidebarRow {
   summary: string;
   /** 名称 + 全部卡片字段摘要，供搜索匹配。 */
   searchText: string;
+  /** 元素自定义图标；缺省时沿用类型默认图标。 */
+  icon?: IconRef;
 }
 
 const ADD_LABELS: Record<string, string> = {
@@ -57,11 +63,14 @@ const ADD_LABELS: Record<string, string> = {
 };
 
 /** 底部添加按钮文字：主类型用固定文案，其它类型过长时退化为「添加元素」。 */
-function addButtonLabel(typeName: string): string {
+function addButtonLabel(
+  typeName: string,
+  t: (source: string, params?: Record<string, string | number>) => string,
+): string {
   const preset = ADD_LABELS[typeName];
-  if (preset) return preset;
+  if (preset) return t(preset);
   const label = `添加${typeName}`;
-  return label.length > 8 ? '添加元素' : label;
+  return label.length > 8 ? t('添加元素') : t('添加{type}', { type: typeName });
 }
 
 function typeIcon(typeName: string, card: boolean): IconName {
@@ -91,8 +100,11 @@ export function Sidebar({
   subcategory = null,
   onRenameSubcategory,
   onDeleteSubcategory,
+  projectDir = '',
   onClose,
 }: SidebarProps) {
+  const t = useT();
+  const noFieldsLabel = t('无字段');
   const [query, setQuery] = useState('');
   const [editingSub, setEditingSub] = useState(false);
   const [subDraft, setSubDraft] = useState('');
@@ -112,7 +124,9 @@ export function Sidebar({
   const type = getType(doc, typeName);
   const color = type ? typeColor(type.name, type.builtin) : 'var(--accent)';
   const icon = typeIcon(typeName, type?.card ?? false);
-  const addLabel = addButtonLabel(typeName);
+  const headerIcon: IconRef =
+    type?.icon ?? { source: 'library', value: defaultLibraryIconForType(typeName) };
+  const addLabel = addButtonLabel(typeName, t);
 
   const rows = useMemo<SidebarRow[]>(() => {
     if (!type) return [];
@@ -133,15 +147,16 @@ export function Sidebar({
       const summary = summaries.length
         ? summaries.slice(0, 2).join(' · ')
         : type.fields.length
-          ? `${type.fields.length} 个字段`
-          : '无字段';
+          ? t('{count} 个字段', { count: type.fields.length })
+          : noFieldsLabel;
       return {
         name,
         summary,
         searchText: `${name} ${summaries.join(' ')}`.toLocaleLowerCase(),
+        icon: element.icon,
       };
       });
-  }, [doc, type, typeName, subcategory]);
+  }, [doc, type, typeName, subcategory, t, noFieldsLabel]);
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const filteredRows = normalizedQuery
@@ -169,14 +184,14 @@ export function Sidebar({
       return;
     }
     if (!next) {
-      setSubError('小类名称不能为空');
+      setSubError(t('小类名称不能为空'));
       return;
     }
     const result = onRenameSubcategory(next);
     if (result.ok) {
       cancelSubRename();
     } else {
-      setSubError(result.error || '重命名小类失败');
+      setSubError(result.error || t('重命名小类失败'));
     }
   }
 
@@ -185,17 +200,19 @@ export function Sidebar({
       <div className="sidebar-scrim" aria-hidden="true" onClick={onClose} />
       <aside
         className="recipe-sidebar nav-sidebar"
-        aria-label={`${typeName}列表`}
+        aria-label={t('{type}列表', { type: typeName })}
         data-testid="sidebar"
         data-current-type={typeName}
       >
         <div className="sidebar-list-head">
           <span className="sidebar-head-type">
             <span
-              className="nav-type-dot"
-              style={{ background: color }}
+              className="sidebar-head-type-icon"
+              style={{ color }}
               aria-hidden="true"
-            />
+            >
+              <IconDisplay icon={headerIcon} size={16} projectDir={projectDir} />
+            </span>
             <span className="sidebar-head-name" title={typeName}>
               {typeName}
             </span>
@@ -212,7 +229,7 @@ export function Sidebar({
                     maxLength={40}
                     spellCheck={false}
                     data-testid="sidebar-subcategory-input"
-                    aria-label="小类名称"
+                    aria-label={t('小类名称')}
                     aria-invalid={subError ? true : undefined}
                     autoFocus
                     onChange={(event) => {
@@ -246,8 +263,8 @@ export function Sidebar({
                       type="button"
                       className="sidebar-action sidebar-subcategory-edit"
                       data-testid="sidebar-subcategory-edit"
-                      aria-label="重命名小类"
-                      title="重命名小类"
+                      aria-label={t('重命名小类')}
+                      title={t('重命名小类')}
                       onClick={beginSubRename}
                     >
                       <Icon name="edit" size={13} />
@@ -256,8 +273,8 @@ export function Sidebar({
                       type="button"
                       className="sidebar-action sidebar-action-delete sidebar-subcategory-delete"
                       data-testid="sidebar-subcategory-delete"
-                      aria-label="删除小类"
-                      title="删除小类（被元素引用时不能删除）"
+                      aria-label={t('删除小类')}
+                      title={t('删除小类（被元素引用时不能删除）')}
                       onClick={onDeleteSubcategory}
                     >
                       <Icon name="trash" size={13} />
@@ -266,14 +283,14 @@ export function Sidebar({
                 )}
               </>
             )}
-            <span className="sidebar-list-count">{total} 个</span>
+            <span className="sidebar-list-count">{t('{count} 个', { count: total })}</span>
           </span>
           <button
             type="button"
             className="sidebar-action sidebar-settings"
             data-testid="sidebar-settings"
-            aria-label="当前分类设置"
-            title="当前分类设置（字段与卡片）"
+            aria-label={t('当前分类设置')}
+            title={t('当前分类设置（字段与卡片）')}
             onClick={onOpenSettings}
           >
             <Icon name="gear" size={16} />
@@ -293,16 +310,16 @@ export function Sidebar({
               data-testid="sidebar-search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索元素…"
-              aria-label="搜索元素"
+              placeholder={t('搜索元素…')}
+              aria-label={t('搜索元素')}
               spellCheck={false}
             />
             {query && (
               <button
                 type="button"
                 className="search-clear"
-                aria-label="清空搜索"
-                title="清空搜索"
+                aria-label={t('清空搜索')}
+                title={t('清空搜索')}
                 onClick={() => setQuery('')}
               >
                 <Icon name="close" size={13} />
@@ -331,19 +348,28 @@ export function Sidebar({
                 <button
                   type="button"
                   className="sidebar-item-main"
-                  aria-label={`选择「${row.name}」`}
-                  title={row.summary === '无字段' ? row.name : `${row.name} · ${row.summary}`}
+                  aria-label={t('选择「{name}」', { name: row.name })}
+                  title={row.summary === noFieldsLabel ? row.name : `${row.name} · ${row.summary}`}
                   onClick={() => onSelect(ref)}
                 >
                   <span className="library-icon">
-                    <Icon name={icon} size={15} />
+                    {row.icon ? (
+                      <IconDisplay
+                        icon={row.icon}
+                        size={16}
+                        projectDir={projectDir}
+                        className="sidebar-element-icon"
+                      />
+                    ) : (
+                      <Icon name={icon} size={15} />
+                    )}
                   </span>
                   <span className="sidebar-item-text">
                     <span className="sidebar-item-title-row">
                       <span className="sidebar-item-title" title={row.name}>
                         {row.name}
                       </span>
-                      {hidden && <span className="sidebar-hidden-tag">未显示</span>}
+                      {hidden && <span className="sidebar-hidden-tag">{t('未显示')}</span>}
                     </span>
                     <span className="sidebar-item-sub">{row.summary}</span>
                   </span>
@@ -354,9 +380,13 @@ export function Sidebar({
                     type="button"
                     className={`sidebar-action${hidden ? ' is-hidden-on' : ''}`}
                     data-testid="sidebar-toggle-visible"
-                    aria-label={`${hidden ? '显示' : '隐藏'}「${row.name}」`}
+                    aria-label={
+                      hidden
+                        ? t('显示「{name}」', { name: row.name })
+                        : t('隐藏「{name}」', { name: row.name })
+                    }
                     aria-pressed={!hidden}
-                    title={hidden ? '在本页显示该元素' : '在本页隐藏该元素'}
+                    title={hidden ? t('在本页显示该元素') : t('在本页隐藏该元素')}
                     onClick={(event) => {
                       event.stopPropagation();
                       onToggleVisible(ref);
@@ -368,8 +398,8 @@ export function Sidebar({
                     type="button"
                     className="sidebar-action sidebar-action-delete"
                     data-testid="sidebar-delete"
-                    aria-label={`删除「${row.name}」`}
-                    title={`删除「${row.name}」`}
+                    aria-label={t('删除「{name}」', { name: row.name })}
+                    title={t('删除「{name}」', { name: row.name })}
                     onClick={(event) => {
                       event.stopPropagation();
                       onDelete(ref);
@@ -387,17 +417,17 @@ export function Sidebar({
               <Icon name={normalizedQuery ? 'search' : icon} size={22} />
               <strong>
                 {!type
-                  ? '枚举类型不存在'
+                  ? t('枚举类型不存在')
                   : normalizedQuery
-                    ? '没有找到匹配的元素'
-                    : '还没有元素'}
+                    ? t('没有找到匹配的元素')
+                    : t('还没有元素')}
               </strong>
               <span>
                 {!type
-                  ? '请从左侧重新选择枚举类型。'
+                  ? t('请从左侧重新选择枚举类型。')
                   : normalizedQuery
-                    ? '换个关键词，或直接添加一个新元素。'
-                    : `点击下方「${addLabel}」创建第一个元素。`}
+                    ? t('换个关键词，或直接添加一个新元素。')
+                    : t('点击下方「{label}」创建第一个元素。', { label: addLabel })}
               </span>
             </div>
           )}

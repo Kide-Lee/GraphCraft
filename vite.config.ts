@@ -20,7 +20,7 @@ function contentSecurityPolicy(): Plugin {
   ].join('; ');
 
   return {
-    name: 'recipe-loom:csp',
+    name: 'graphcraft:csp',
     transformIndexHtml: {
       order: 'pre',
       handler(): HtmlTagDescriptor[] {

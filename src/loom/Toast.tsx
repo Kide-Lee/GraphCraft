@@ -1,4 +1,5 @@
 import { Icon } from './Icon';
+import { useT } from './i18n';
 
 export interface ToastData {
   id: number;
@@ -9,6 +10,7 @@ export interface ToastData {
 }
 
 export function Toast({ toast, onDismiss }: { toast: ToastData; onDismiss: () => void }) {
+  const t = useT();
   const tone = toast.tone ?? 'info';
   const iconName = tone === 'error' ? 'info' : tone === 'success' ? 'check' : 'info';
   return (
@@ -22,7 +24,7 @@ export function Toast({ toast, onDismiss }: { toast: ToastData; onDismiss: () =>
           {toast.actionLabel}
         </button>
       )}
-      <button type="button" className="toast-close" onClick={onDismiss} aria-label="关闭提示">
+      <button type="button" className="toast-close" onClick={onDismiss} aria-label={t('关闭提示')}>
         <Icon name="close" size={14} />
       </button>
     </div>

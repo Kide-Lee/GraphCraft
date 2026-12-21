@@ -1,6 +1,7 @@
 import type { SheetMeta } from '../types';
 import { SheetTabs } from './SheetTabs';
 import { Icon } from '../Icon';
+import { useT } from '../i18n';
 
 interface BottomBarProps {
   sheets: SheetMeta[];
@@ -36,9 +37,10 @@ export function BottomBar({
   onFit,
   zoom,
 }: BottomBarProps) {
+  const t = useT();
   const zoomPercent = Math.round(zoom * 100);
   return (
-    <footer className="bottom-bar" aria-label="画布底栏">
+    <footer className="bottom-bar" aria-label={t('画布底栏')}>
       <div className="bottom-bar-left">
         <SheetTabs
           sheets={sheets}
@@ -52,13 +54,13 @@ export function BottomBar({
       </div>
 
       <div className="bottom-bar-right">
-        <div className="zoom-controls zoom-capsule" aria-label="页面缩放">
+        <div className="zoom-controls zoom-capsule" aria-label={t('页面缩放')}>
           <button
             type="button"
             className="dock-btn"
             onClick={onZoomOut}
-            aria-label="缩小画布"
-            title="缩小"
+            aria-label={t('缩小画布')}
+            title={t('缩小')}
           >
             <Icon name="minus" size={15} />
           </button>
@@ -66,8 +68,8 @@ export function BottomBar({
             type="button"
             className="zoom-readout"
             onClick={onResetZoom}
-            aria-label="恢复到 100%"
-            title="恢复到 100%（点击）"
+            aria-label={t('恢复到 100%')}
+            title={t('恢复到 100%（点击）')}
           >
             {zoomPercent}%
           </button>
@@ -75,16 +77,22 @@ export function BottomBar({
             type="button"
             className="dock-btn"
             onClick={onZoomIn}
-            aria-label="放大画布"
-            title="放大"
+            aria-label={t('放大画布')}
+            title={t('放大')}
           >
             <Icon name="plus" size={15} />
           </button>
         </div>
         <div className="zoom-capsule zoom-fit-capsule">
-          <button type="button" className="dock-fit" onClick={onFit} title="适应全部卡片（F）" aria-label="适应全部卡片">
+          <button
+            type="button"
+            className="dock-fit"
+            onClick={onFit}
+            title={t('适应全部卡片（F）')}
+            aria-label={t('适应全部卡片')}
+          >
             <Icon name="fit" size={15} />
-            <span>适应全部卡片</span>
+            <span>{t('适应全部卡片')}</span>
           </button>
         </div>
       </div>

@@ -11,22 +11,22 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const windowControls = Object.freeze({
   minimize() {
-    ipcRenderer.send('recipe-loom:window-minimize');
+    ipcRenderer.send('graphcraft:window-minimize');
   },
   toggleMaximize() {
-    ipcRenderer.send('recipe-loom:window-toggle-maximize');
+    ipcRenderer.send('graphcraft:window-toggle-maximize');
   },
   close() {
-    ipcRenderer.send('recipe-loom:window-close');
+    ipcRenderer.send('graphcraft:window-close');
   },
   isMaximized() {
-    return ipcRenderer.invoke('recipe-loom:window-is-maximized');
+    return ipcRenderer.invoke('graphcraft:window-is-maximized');
   },
   onMaximizedChange(listener) {
     if (typeof listener !== 'function') throw new TypeError('窗口状态回调必须是函数');
     const handler = (_event, maximized) => listener(maximized === true);
-    ipcRenderer.on('recipe-loom:window-state', handler);
-    return () => ipcRenderer.removeListener('recipe-loom:window-state', handler);
+    ipcRenderer.on('graphcraft:window-state', handler);
+    return () => ipcRenderer.removeListener('graphcraft:window-state', handler);
   },
 });
 
@@ -40,22 +40,22 @@ const windowControls = Object.freeze({
  */
 const files = Object.freeze({
   pickFile(options) {
-    return ipcRenderer.invoke('recipe-loom:pick-file', options && typeof options === 'object' ? options : {});
+    return ipcRenderer.invoke('graphcraft:pick-file', options && typeof options === 'object' ? options : {});
   },
   pickDirectory(options) {
     return ipcRenderer.invoke(
-      'recipe-loom:pick-directory',
+      'graphcraft:pick-directory',
       options && typeof options === 'object' ? options : {},
     );
   },
   statPath(target) {
-    return ipcRenderer.invoke('recipe-loom:path-stat', String(target ?? ''));
+    return ipcRenderer.invoke('graphcraft:path-stat', String(target ?? ''));
   },
   revealPath(target) {
-    return ipcRenderer.invoke('recipe-loom:reveal-path', String(target ?? ''));
+    return ipcRenderer.invoke('graphcraft:reveal-path', String(target ?? ''));
   },
   defaultProjectDir() {
-    return ipcRenderer.invoke('recipe-loom:default-project-dir');
+    return ipcRenderer.invoke('graphcraft:default-project-dir');
   },
 });
 
@@ -65,35 +65,35 @@ const api = {
   files,
   /** 打开一个 .json 工程：主进程弹原生选择器并读回文本与正斜杠路径。 */
   openProject() {
-    return ipcRenderer.invoke('recipe-loom:open-project');
+    return ipcRenderer.invoke('graphcraft:open-project');
   },
   /** 先选导出位置（返回一次性 token 与路径），渲染层可在写入前按新目录重定位文件地址。 */
   prepareExport(options) {
     if (!options || typeof options !== 'object') {
       return Promise.reject(new TypeError('导出参数无效'));
     }
-    return ipcRenderer.invoke('recipe-loom:prepare-export', {
+    return ipcRenderer.invoke('graphcraft:prepare-export', {
       kind: options.kind,
       suggestedName: options.suggestedName,
     });
   },
   /** 用 prepareExport 得到的 token 写入导出字节。 */
   writeExport(token, data) {
-    return ipcRenderer.invoke('recipe-loom:write-export', { token, data });
+    return ipcRenderer.invoke('graphcraft:write-export', { token, data });
   },
   saveExport(options) {
     if (!options || typeof options !== 'object') {
       return Promise.reject(new TypeError('导出参数无效'));
     }
-    return ipcRenderer.invoke('recipe-loom:save-export', {
+    return ipcRenderer.invoke('graphcraft:save-export', {
       kind: options.kind,
       suggestedName: options.suggestedName,
       data: options.data,
     });
   },
   toggleDevTools() {
-    ipcRenderer.send('recipe-loom:toggle-dev-tools');
+    ipcRenderer.send('graphcraft:toggle-dev-tools');
   },
 };
 
-contextBridge.exposeInMainWorld('recipeLoom', Object.freeze(api));
+contextBridge.exposeInMainWorld('graphCraft', Object.freeze(api));

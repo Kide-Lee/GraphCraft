@@ -1,5 +1,5 @@
 /**
- * 配方织机 v2 · 真实 Electron 端到端冒烟测试。
+ * GraphCraft v2 · 真实 Electron 端到端冒烟测试。
  *
  * 运行（先构建 dist）：
  *   export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
@@ -31,22 +31,10 @@ const assetsDir = path.join(tempRoot, 'assets');
 const exportJsonPath = path.join(tempRoot, 'export-v2.json');
 const exportPngPath = path.join(tempRoot, 'export-v2.png');
 const legacyFixture = path.join(root, 'tests', 'fixtures', 'v1-legacy.json');
-const numericFixture = path.join(root, 'tests', 'fixtures', 'v2-numeric-order.json');
-const numericExportPath = path.join(tempRoot, 'numeric-order-export.json');
-const numericNoOrderPath = path.join(tempRoot, 'numeric-order-no-editor-order.json');
 const screenshotsDir = path.join(root, 'docs', 'screenshots');
 
-/** 纯数字枚举夹具的稳定顺序（内置类型之后追加 "7" / "100"）。 */
-const NUMERIC_PROJECT_NAME = '数字顺序夹具';
-const NUMERIC_TYPE_ORDER = ['物品', '配方', '建筑', '物品类型', '配方类型', '建筑类型', '7', '100'];
-/** 枚举 Rail 只列非内置自定义类型。 */
-const NUMERIC_ENUM_ORDER = ['7', '100'];
 const BUILTIN_TYPE_NAMES = ['物品', '配方', '建筑', '物品类型', '配方类型', '建筑类型'];
 const RESOURCE_BIG_TYPES = ['物品', '配方', '建筑'];
-const NUMERIC_ELEMENT_ORDER = [
-  'b', '2', 'a', '1',
-  'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15', 'r16',
-];
 
 const results = [];
 const rendererErrors = [];
@@ -165,7 +153,7 @@ function fieldValue(file, typeName, elementName, fieldName) {
 function launchEnv() {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  env.RECIPE_LOOM_USER_DATA_DIR = userDataDir;
+  env.GRAPHCRAFT_USER_DATA_DIR = userDataDir;
   return env;
 }
 
@@ -212,7 +200,7 @@ async function installDialogStub() {
           return target ? { canceled: false, filePaths: [target] } : { canceled: true };
         }
         const title = String(options.title ?? '');
-        const target = title.includes('打开配方织机工程')
+        const target = title.includes('打开 GraphCraft 工程')
           ? globalThis.__qaDialog.openProjectPath
           : globalThis.__qaDialog.pickFilePath;
         return target ? { canceled: false, filePaths: [target] } : { canceled: true };
@@ -821,16 +809,6 @@ async function main() {
   fs.writeFileSync(path.join(assetsDir, 'chosen.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
   fs.mkdirSync(screenshotsDir, { recursive: true });
 
-  // 同一份数字顺序夹具去掉 editor.order，用于验证旧 v2 文件仍可打开（回退到对象键顺序）。
-  const numericFixtureRaw = JSON.parse(fs.readFileSync(numericFixture, 'utf8'));
-  const numericNoOrderRaw = JSON.parse(JSON.stringify(numericFixtureRaw));
-  delete numericNoOrderRaw.editor.order;
-  fs.writeFileSync(numericNoOrderPath, JSON.stringify(numericNoOrderRaw, null, 2));
-  // 解析回到内存后纯数字键会被引擎提前，故这里就是无 editor.order 时的回退顺序。
-  const noOrderTypeFallback = Object.keys(numericFixtureRaw.types);
-  const noOrderEnumFallback = noOrderTypeFallback.filter((name) => !BUILTIN_TYPE_NAMES.includes(name));
-  const noOrderElementFallback = Object.keys(numericFixtureRaw.types['100']);
-
   await launchApp('首次启动');
   await waitForAppReady();
 
@@ -848,15 +826,15 @@ async function main() {
       assert.deepEqual([startViewport.w, startViewport.h], [1440, 900]);
     });
     await check('首次启动显示空白画布与空状态提示', async () => {
-      assert.equal(await page.title(), '未命名工程 · 配方织机');
+      assert.equal(await page.title(), '未命名工程 · GraphCraft');
       assert.equal(await page.locator('[data-testid="element-card"]').count(), 0);
       assert.equal(await page.locator('[data-testid="loom-table"]').count(), 0);
       assert.ok((await page.locator('.empty-state').count()) >= 1, '空状态提示应存在');
       assert.equal(await page.locator('.project-name-text').textContent(), '未命名工程');
     });
     await check('preload 暴露受限桌面接口、渲染层没有 Node 权限，窗口控制齐全', async () => {
-      assert.equal(await page.evaluate(() => typeof window.recipeLoom?.files?.pickFile), 'function');
-      assert.equal(await page.evaluate(() => typeof window.recipeLoom?.openProject), 'function');
+      assert.equal(await page.evaluate(() => typeof window.graphCraft?.files?.pickFile), 'function');
+      assert.equal(await page.evaluate(() => typeof window.graphCraft?.openProject), 'function');
       assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
       assert.equal(await page.evaluate(() => typeof window.process), 'undefined');
       const labels = await page
@@ -1172,7 +1150,11 @@ async function main() {
       await textarea.fill(text);
       await textarea.blur();
       await waitForFile(
-        (file) => fieldValue(file, '测试枚举', customElementName, '长文本') === text,
+        (file) => {
+          const value = fieldValue(file, '测试枚举', customElementName, '长文本');
+          // 文本字段值按多语言映射保存（zh-CN / en-US）。
+          return value && typeof value === 'object' ? value['zh-CN'] === text : value === text;
+        },
         '长文本写入',
       );
       assert.ok((await field.locator('.loom-char-count').innerText()).includes('/ 80 字'));
@@ -1384,7 +1366,7 @@ async function main() {
     await loadExampleProject();
 
     await check('载入示例工程：27 张卡片、标题与画布可见', async () => {
-      assert.equal(await page.title(), '精密装配 · 示例 · 配方织机');
+      assert.equal(await page.title(), '精密装配 · 示例 · GraphCraft');
       assert.equal(await page.locator('.project-name-text').innerText(), '精密装配 · 示例');
       assert.equal(await page.locator('[data-testid="element-card"]').count(), 27);
       assert.ok((await page.locator('.empty-state').count()) === 0, '示例画布不应显示空状态');
@@ -1810,7 +1792,7 @@ async function main() {
         '打开后恢复导出时的文档',
       );
       assert.equal(file.name, '精密装配 · 示例');
-      assert.equal(await page.title(), '精密装配 · 示例 · 配方织机');
+      assert.equal(await page.title(), '精密装配 · 示例 · GraphCraft');
       await collapseSidebar();
       await card('配方', '铜矿开采').click();
       await page.keyboard.press('Control+d');
@@ -2068,7 +2050,7 @@ async function main() {
       await launchApp('重启后');
       await waitForAppReady();
       const file = await storedFile();
-      assert.equal(await page.title(), '精密装配 · 示例 · 配方织机');
+      assert.equal(await page.title(), '精密装配 · 示例 · GraphCraft');
       assert.equal(await page.locator('.project-name-text').innerText(), '精密装配 · 示例');
       assert.equal(await currentSheetName(), '配方图');
       const theme = await page.evaluate(() => document.documentElement.dataset.theme);
@@ -2199,185 +2181,7 @@ async function main() {
     });
   });
 
-  /* ── 14. 纯数字枚举类型名 / 元素名的稳定顺序 ───────────────── */
-  await section('纯数字枚举名称顺序', async () => {
-    await check('打开数字顺序夹具：类型顺序为 内置→7→100，元素 b,2,a,1 稳定', async () => {
-      await openProjectFromDialog(numericFixture, '打开数字顺序夹具');
-      assert.equal((await page.locator('.project-name-text').innerText()).trim(), NUMERIC_PROJECT_NAME);
-      assert.equal(await page.title(), `${NUMERIC_PROJECT_NAME} · 配方织机`);
-      assert.deepEqual(await railTypeNames(), NUMERIC_ENUM_ORDER, '枚举列表只列自定义类型："7" → "100"');
-      assert.ok(
-        (await railTypeNames()).every((name) => !BUILTIN_TYPE_NAMES.includes(name)),
-        '枚举列表应排除六个内置类型',
-      );
-      assert.equal(await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type'), '100');
-      assert.deepEqual(await sidebarNames(), NUMERIC_ELEMENT_ORDER, '左栏元素应保持 b,2,a,1 顺序');
-
-      const table = page.locator('[data-testid="loom-table"][data-table-type="100"]');
-      await table.waitFor({ timeout: 5000 });
-      const metrics = await readTableMetrics(table);
-      assert.deepEqual(metrics.headers.map((header) => header.col), ['数值']);
-      assert.equal(metrics.width, 264, 'integer 列基础宽 96，根宽应为 168 + 96 = 264');
-      assert.deepEqual(metrics.rowHeads, NUMERIC_ELEMENT_ORDER, '表格行应保持 b,2,a,1 顺序');
-
-      const file = await storedFile();
-      assert.equal(file.name, NUMERIC_PROJECT_NAME);
-      assert.equal(Object.keys(file.types['100']).length, NUMERIC_ELEMENT_ORDER.length);
-      assert.equal(fieldValue(file, '100', 'b', '数值'), 1);
-      assert.equal(fieldValue(file, '100', '1', '数值'), 4);
-    });
-
-    await check('检查器枚举候选按 b,2,a,1 顺序渲染', async () => {
-      await openEnumTypeFromRail('7');
-      assert.deepEqual(await sidebarNames(), ['x']);
-      await selectSidebarElement('7', 'x');
-      await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
-      const field = inspectorField('选择');
-      await field.waitFor({ timeout: 5000 });
-      assert.equal(await field.locator('[data-testid="field-enum-input"]').inputValue(), 'b');
-      await field.locator('[data-testid="field-enum-toggle"]').click();
-      const options = await field
-        .locator('[data-testid="field-enum-option"] .loom-combo-option-text')
-        .allTextContents();
-      assert.deepEqual(options, NUMERIC_ELEMENT_ORDER, '枚举候选应保持目标类型的元素顺序');
-      await field.locator('[data-testid="field-enum-input"]').press('Escape');
-      await page.waitForTimeout(120);
-    });
-
-    await check('导出 JSON：editor.order 保序、业务 types 不混入 order 字段', async () => {
-      await setDialogPaths({ savePath: numericExportPath });
-      await page.locator('[aria-label="导出"]').click();
-      await page.getByRole('menuitem', { name: /^JSON 文件$/ }).click();
-      await waitToast('JSON 文件已导出', '数字顺序工程 JSON 导出');
-      await waitFor(() => fs.existsSync(numericExportPath), '数字顺序导出文件写入磁盘');
-      const text = fs.readFileSync(numericExportPath, 'utf8');
-      const exported = JSON.parse(text);
-
-      assert.deepEqual(Object.keys(exported), ['name', 'types', 'editor'], '顶层键顺序应为 name→types→editor');
-      assert.ok(
-        text.indexOf('"name"') < text.indexOf('"types"') && text.indexOf('"types"') < text.indexOf('"editor"'),
-        '导出文本中 name 应位于 types 之前，editor 最后',
-      );
-      assert.equal(exported.name, NUMERIC_PROJECT_NAME);
-      assert.deepEqual(exported.editor.order.types, NUMERIC_TYPE_ORDER, 'editor.order.types 应保序');
-      const elementOrder = Object.fromEntries(
-        exported.editor.order.elements.map((entry) => [entry.type, entry.names]),
-      );
-      assert.deepEqual(elementOrder['100'], NUMERIC_ELEMENT_ORDER, 'editor.order.elements[type=100].names 应保序');
-      assert.deepEqual(elementOrder['7'], ['x']);
-
-      assert.ok(!Object.prototype.hasOwnProperty.call(exported.types, 'order'), '业务 types 不应有 order 字段');
-      assert.ok(!Object.prototype.hasOwnProperty.call(exported.types['100'], 'order'), '业务 types["100"] 不应有 order 字段');
-      assert.deepEqual(
-        Object.keys(exported.types['100']).sort(),
-        [...NUMERIC_ELEMENT_ORDER].sort(),
-        '业务 types["100"] 应只有元素键',
-      );
-      for (const values of Object.values(exported.types['100'])) {
-        assert.deepEqual(Object.keys(values), ['数值'], '元素值应只包含 schema 字段');
-      }
-      assert.deepEqual(exported.types['100']['b'], { 数值: 1 });
-      assert.deepEqual(exported.types['100']['1'], { 数值: 4 });
-      assert.deepEqual(exported.types['7']['x'], { 选择: 'b' });
-
-      const sheet = exported.editor.sheets.find((entry) => entry.name === '数字页');
-      assert.ok(sheet, '导出应包含「数字页」');
-      const table = sheet.tables.find((entry) => entry.enumType === '100');
-      assert.ok(table, '导出应包含 type=100 的表格元数据');
-      assert.deepEqual(table.columnOrder, ['数值']);
-      assert.deepEqual(table.rowOrder, NUMERIC_ELEMENT_ORDER);
-      assert.deepEqual(table.hiddenColumns, []);
-      assert.deepEqual(table.hiddenRows, []);
-    });
-
-    await check('重新打开导出文件后类型 / 元素 / 表格行顺序仍保持', async () => {
-      // 先制造一处导出后编辑，确保随后确实重新载入了磁盘文件而不是沿用内存状态。
-      await openEnumTypeFromRail('100');
-      const tempName = await addElementFromSidebar();
-      await renameSelectedElement('临时数字');
-      assert.ok(tempName.length > 0);
-      await waitForFile((file) => Boolean(file.types['100']?.['临时数字']), '导出后临时元素自动保存');
-
-      await setDialogPaths({ openProjectPath: numericExportPath });
-      await page.locator('[aria-label="打开"]').click();
-      const reopened = await waitForFile(
-        (file) =>
-          Boolean(file.types['100']?.['b']) &&
-          !file.types['100']?.['临时数字'] &&
-          Object.keys(file.types['100']).length === NUMERIC_ELEMENT_ORDER.length,
-        '重新打开导出文件恢复内容',
-        12000,
-      );
-      assert.equal(reopened.name, NUMERIC_PROJECT_NAME);
-      await waitFor(
-        async () => (await page.locator('.project-name-text').innerText()).trim() === NUMERIC_PROJECT_NAME,
-        '重开工程标题',
-      );
-      await waitFor(async () => (await currentSheetName()) === '数字页', '重开当前标签页');
-      assert.deepEqual(await railTypeNames(), NUMERIC_ENUM_ORDER);
-      await openEnumTypeFromRail('100');
-      assert.deepEqual(await sidebarNames(), NUMERIC_ELEMENT_ORDER);
-
-      const table = page.locator('[data-testid="loom-table"][data-table-type="100"]');
-      await table.waitFor({ timeout: 5000 });
-      assert.deepEqual((await readTableMetrics(table)).rowHeads, NUMERIC_ELEMENT_ORDER);
-      await collapseSidebar();
-    });
-
-    await check('16 行表格向下拖一行只移动一格并写回 rowOrder', async () => {
-      const table = page.locator('[data-testid="loom-table"][data-table-type="100"]');
-      await table.waitFor({ timeout: 5000 });
-      assert.equal(await table.locator('[data-testid="table-row-head"]').count(), NUMERIC_ELEMENT_ORDER.length);
-      assert.equal(await table.locator('[data-testid="table-scroll-track"]').count(), 1, '16 行应出现滚动指示条');
-      const body = table.locator('[data-testid="table-body"]');
-      const bodyBox = await body.boundingBox();
-      assert.ok(bodyBox && Math.abs(bodyBox.height - 448) < 1, `长表表体应截断为 448px，实际 ${bodyBox?.height}`);
-
-      const source = table.locator('[data-testid="table-row-head"][data-row="b"]');
-      const box = await source.boundingBox();
-      assert.ok(box, '首行 b 应可见');
-      const x = box.x + Math.min(60, box.width / 2);
-      const y = box.y + box.height / 2;
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      await page.mouse.move(x, y + 10, { steps: 4 });
-      await page.mouse.move(x, y + 32, { steps: 8 });
-      await page.mouse.up();
-      await page.waitForTimeout(350);
-
-      const expectedAfter = ['2', 'b', 'a', '1', ...NUMERIC_ELEMENT_ORDER.slice(4)];
-      const rowHeads = await table
-        .locator('[data-testid="table-row-head"]')
-        .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-row')));
-      assert.deepEqual(rowHeads, expectedAfter, '向下拖一行只应移动一格（长表滚动时不能跳格）');
-      assert.equal(rowHeads.indexOf('b'), 1);
-      await waitForFile(
-        (file) => JSON.stringify(tableFromFile(file, '数字页', '100')?.rowOrder) === JSON.stringify(expectedAfter),
-        '长表行拖拽写回 rowOrder',
-      );
-    });
-
-    await check('缺少 editor.order 的旧 v2 文件仍可打开且数据完整', async () => {
-      await openProjectFromDialog(numericNoOrderPath, '打开无 editor.order 的旧 v2 文件');
-      await waitFor(
-        async () => (await page.locator('.project-name-text').innerText()).trim() === NUMERIC_PROJECT_NAME,
-        '旧 v2 工程标题',
-      );
-      // 没有 editor.order 时回退到对象键顺序（JS 会把纯数字键提前）。
-      assert.deepEqual(await railTypeNames(), noOrderEnumFallback);
-      assert.deepEqual(await sidebarNames(), noOrderElementFallback);
-
-      const table = page.locator('[data-testid="loom-table"][data-table-type="100"]');
-      await table.waitFor({ timeout: 5000 });
-      assert.deepEqual((await readTableMetrics(table)).rowHeads, NUMERIC_ELEMENT_ORDER, '显式 rowOrder 应原样保留');
-      const file = await storedFile();
-      assert.equal(Object.keys(file.types).length, NUMERIC_TYPE_ORDER.length);
-      assert.equal(fieldValue(file, '100', 'a', '数值'), 3);
-      assert.equal(fieldValue(file, '100', 'r16', '数值'), 16);
-    });
-  });
-
-  /* ── 15. 900px 窄窗口：左栏 / 检查器 / Rail / 底栏 ─────────── */
+  /* ── 14. 900px 窄窗口：左栏 / 检查器 / Rail / 底栏 ─────────── */
   await section('900px 窄窗口基础检查', async () => {
     await check('左栏 + 检查器不遮 Rail，底栏标签与缩放读数仍可见', async () => {
       await app.evaluate(({ BrowserWindow }) => {
@@ -2387,7 +2191,8 @@ async function main() {
       const viewport = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
       assert.deepEqual([viewport.w, viewport.h], [900, 700]);
 
-      await sidebarItem('100', 'b').locator('.sidebar-item-main').click();
+      await openTypeFromRail('配方');
+      await sidebarItem('配方', '铁矿开采').locator('.sidebar-item-main').click();
       await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
       await page.waitForTimeout(250);
 
@@ -2467,9 +2272,11 @@ async function main() {
         `窄窗口检查器 sheet 层级应低于 Rail（Rail z=${zIndexes.rail}，检查器 z=${zIndexes.inspector}）`,
       );
 
-      await page.locator('[data-testid="rail-type"][data-enum-type="7"]').click();
+      await page.locator('[data-testid="rail-back"]').click();
+      await page.waitForTimeout(120);
+      await page.locator('[data-testid="rail-kind"][data-rail-kind="物品"]').click();
       await waitFor(
-        async () => (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '7',
+        async () => (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '物品',
         '窄窗口下点击 Rail 切换分类',
         5000,
       );
@@ -3130,7 +2937,7 @@ try {
 const failed = results.filter((result) => !result.ok);
 const passed = results.length - failed.length;
 console.log(`\n════════════════════════════════════════════════════════`);
-console.log(`配方织机 v2 E2E：${passed} 通过 / ${failed.length} 失败 / 共 ${results.length}`);
+console.log(`GraphCraft v2 E2E：${passed} 通过 / ${failed.length} 失败 / 共 ${results.length}`);
 console.log('════════════════════════════════════════════════════════');
 
 if (failed.length > 0) {

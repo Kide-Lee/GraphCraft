@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from 'react';
 import type { CommitResult, LoomDoc, StringSpec } from '../../types';
+import { useT } from '../../i18n';
 import { useCommitFeedback } from './shared';
 
 export interface StringFieldProps {
@@ -27,6 +28,7 @@ export function StringField({
   disabled = false,
   onCommit,
 }: StringFieldProps) {
+  const t = useT();
   const [draft, setDraft] = useState(value);
   const feedback = useCommitFeedback();
 
@@ -66,7 +68,7 @@ export function StringField({
   const counter = (
     <span className="loom-char-count" aria-hidden="true">
       {draft.length}
-      {maxLength !== undefined ? ` / ${maxLength}` : ''} 字
+      {maxLength !== undefined ? ` / ${maxLength}` : ''} {t('字')}
     </span>
   );
 
@@ -83,7 +85,7 @@ export function StringField({
           data-testid={anchorId}
           aria-label={ariaLabel}
           aria-invalid={feedback.error ? true : undefined}
-          placeholder="输入文本…"
+          placeholder={t('输入文本…')}
           onChange={(event) => handleChange(event.target.value)}
           onBlur={() => commit()}
           onKeyDown={(event) => {
@@ -117,7 +119,7 @@ export function StringField({
           data-testid={anchorId}
           aria-label={ariaLabel}
           aria-invalid={feedback.error ? true : undefined}
-          placeholder="输入文本…"
+          placeholder={t('输入文本…')}
           onChange={(event) => handleChange(event.target.value)}
           onBlur={() => commit()}
           onKeyDown={(event) => {

@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CommitResult, DictSpec, ElementRef, LoomDoc, ScalarSpec, ScalarValue } from '../../types';
 import { dictValueSpec, scalarDefaultValue } from '../../schema';
 import { Icon } from '../../Icon';
+import { useT } from '../../i18n';
 import { EnumCombo } from './EnumField';
 import { ScalarValueControl } from './ScalarValueControl';
 import { moveItem, useCommitFeedback, useRowReorder } from './shared';
@@ -33,6 +34,7 @@ interface StringKeyInputProps {
 
 /** 字符串字典键输入：本地草稿 + 失焦/Enter 提交 + 失败回退与行内错误。 */
 function StringKeyInput({ value, anchorId, ariaLabel, disabled = false, onCommit }: StringKeyInputProps) {
+  const t = useT();
   const [draft, setDraft] = useState(value);
   const feedback = useCommitFeedback();
 
@@ -65,7 +67,7 @@ function StringKeyInput({ value, anchorId, ariaLabel, disabled = false, onCommit
         maxLength={60}
         spellCheck={false}
         autoComplete="off"
-        placeholder="键名"
+        placeholder={t('键名')}
         disabled={disabled}
         data-testid={anchorId}
         aria-label={ariaLabel}
@@ -116,6 +118,7 @@ export function DictField({
   onCommit,
   onRevealElement,
 }: DictFieldProps) {
+  const t = useT();
   const feedback = useCommitFeedback();
   const [pendingKeyId, setPendingKeyId] = useState<number | null>(null);
   const pendingSeq = useRef(0);
@@ -148,16 +151,16 @@ export function DictField({
 
   const commitKey = (index: number, rawKey: string): CommitResult => {
     const current = entries[index];
-    if (!current) return { ok: false, error: '这一行已不存在' };
+    if (!current) return { ok: false, error: t('这一行已不存在') };
     const currentKey = current[0];
     const nextKey = rawKey.trim();
-    if (!nextKey) return { ok: false, error: '键不能为空' };
+    if (!nextKey) return { ok: false, error: t('键不能为空') };
     if (nextKey === currentKey) {
       feedback.clearError();
       return { ok: true };
     }
     if (Object.prototype.hasOwnProperty.call(value, nextKey)) {
-      return { ok: false, error: `字典里已有键「${nextKey}」` };
+      return { ok: false, error: t('字典里已有键「{key}」', { key: nextKey }) };
     }
     const oldSpec = dictValueSpec(spec, currentKey);
     const nextSpec = dictValueSpec(spec, nextKey);
@@ -175,7 +178,7 @@ export function DictField({
     const key = rawKey.trim();
     if (!key) return { ok: true };
     if (Object.prototype.hasOwnProperty.call(value, key)) {
-      return { ok: false, error: `字典里已有键「${key}」` };
+      return { ok: false, error: t('字典里已有键「{key}」', { key }) };
     }
     const nextSpec = dictValueSpec(spec, key);
     const nextEntries: DictEntry[] = [...entries, [key, scalarDefaultValue(nextSpec, doc)]];
@@ -222,11 +225,11 @@ export function DictField({
   return (
     <div className="loom-dict">
       <div className="loom-list-head">
-        <span className="loom-list-count">{entries.length} 项</span>
+        <span className="loom-list-count">{t('{count} 项', { count: entries.length })}</span>
       </div>
 
       {entries.length === 0 && pendingKeyId === null ? (
-        <div className="loom-empty-hint">还没有键值对，点「添加一项」。</div>
+        <div className="loom-empty-hint">{t('还没有键值对，点「添加一项」。')}</div>
       ) : (
         <div className="loom-list loom-dict-list" ref={listRef}>
           {entries.map(([key, item], index) => {
@@ -242,13 +245,13 @@ export function DictField({
                 data-index={index}
                 onPointerDown={(event) => beginDrag(index, event)}
               >
-                <span className="loom-drag-handle" title="按住拖动排序" aria-hidden="true" />
+                <span className="loom-drag-handle" title={t('按住拖动排序')} aria-hidden="true" />
                 <div className="loom-dict-key">
                   {spec.key.kind === 'string' ? (
                     <StringKeyInput
                       value={key}
                       anchorId={`${anchorId}-key-${index}`}
-                      ariaLabel={`第 ${index + 1} 个字典键`}
+                      ariaLabel={t('第 {index} 个字典键', { index: index + 1 })}
                       disabled={disabled}
                       onCommit={(nextKey) => commitKey(index, nextKey)}
                     />
@@ -258,7 +261,7 @@ export function DictField({
                       enumType={spec.key.enumType}
                       value={key}
                       anchorId={`${anchorId}-key-${index}`}
-                      ariaLabel={`第 ${index + 1} 个字典键`}
+                      ariaLabel={t('第 {index} 个字典键', { index: index + 1 })}
                       allowNew={spec.key.autoExtend}
                       compact
                       disabled={disabled}
@@ -275,7 +278,7 @@ export function DictField({
                     projectDir={projectDir}
                     projectSaved={projectSaved}
                     anchorId={`${anchorId}-value-${index}`}
-                    ariaLabel={`键「${key}」的值`}
+                    ariaLabel={t('键「{key}」的值', { key })}
                     compact
                     disabled={disabled}
                     onCommit={(nextValue) => commitRowValue(index, nextValue)}
@@ -288,8 +291,8 @@ export function DictField({
                   data-testid={`${anchorId}-remove-${index}`}
                   disabled={disabled}
                   onClick={() => removeRow(index)}
-                  aria-label={`删除键「${key}」`}
-                  title="删除这一项"
+                  aria-label={t('删除键「{key}」', { key })}
+                  title={t('删除这一项')}
                 >
                   <Icon name="close" size={13} />
                 </button>
@@ -307,23 +310,23 @@ export function DictField({
                   enumType={spec.key.enumType}
                   value=""
                   anchorId={`${anchorId}-new-key`}
-                  ariaLabel="新字典键"
+                   ariaLabel={t('新字典键')}
                   allowNew={spec.key.autoExtend}
                   compact
                   autoFocus
                   disabled={disabled}
-                  placeholder="选择或输入新键"
+                   placeholder={t('选择或输入新键')}
                   onCommit={commitPendingKey}
                   onRevealElement={onRevealElement}
                 />
               </div>
-              <div className="loom-dict-value loom-pending-value">选择键后加入</div>
+              <div className="loom-dict-value loom-pending-value">{t('选择键后加入')}</div>
               <button
                 type="button"
                 className="row-remove loom-row-remove"
                 onClick={() => setPendingKeyId(null)}
-                aria-label="取消新增这一项"
-                title="取消新增"
+                 aria-label={t('取消新增这一项')}
+                 title={t('取消新增')}
               >
                 <Icon name="close" size={13} />
               </button>
@@ -339,10 +342,10 @@ export function DictField({
           data-testid={`${anchorId}-add`}
           disabled={disabled}
           onClick={addRow}
-          title="添加一个键值对"
+          title={t('添加一个键值对')}
         >
           <Icon name="plus" size={13} strokeWidth={2.2} />
-          添加一项
+          {t('添加一项')}
         </button>
       </div>
 

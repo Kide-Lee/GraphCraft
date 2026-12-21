@@ -9,8 +9,10 @@ import type { ScalarSpec, ScalarValue } from '../../types';
 import { scalarDefaultValue } from '../../schema';
 import { toForwardSlashes } from '../../paths';
 import { Icon } from '../../Icon';
+import { useT } from '../../i18n';
 import { useSettingsContext } from './SettingsContext';
 import { NumberField, Switch } from './inputs';
+import { ColorInput } from './ColorControl';
 
 export interface ScalarValueControlProps {
   spec: ScalarSpec;
@@ -24,6 +26,7 @@ export interface ScalarValueControlProps {
 /** 按标量 spec 渲染单个标量值控件。 */
 export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, disabled }: ScalarValueControlProps) {
   const ctx = useSettingsContext();
+  const t = useT();
 
   switch (spec.type) {
     case 'integer':
@@ -93,7 +96,7 @@ export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, d
           aria-label={ariaLabel}
           disabled={disabled}
         >
-          <option value="">（空）</option>
+          <option value="">{t('（空）')}</option>
           {Object.keys(elements).map((name) => (
             <option key={name} value={name}>
               {name}
@@ -111,8 +114,22 @@ export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, d
           value={text}
           onChange={(event) => onChange(toForwardSlashes(event.target.value))}
           aria-label={ariaLabel}
-          placeholder="相对路径"
+          placeholder={t('相对路径')}
           spellCheck={false}
+          disabled={disabled}
+        />
+      );
+    }
+    case 'color': {
+      const text = typeof value === 'string' ? value : '';
+      return (
+        <ColorInput
+          value={text}
+          onChange={onChange}
+          testId={testId}
+          ariaLabel={ariaLabel}
+          placeholder="#rrggbb"
+          fallbackColor={text}
           disabled={disabled}
         />
       );
@@ -142,6 +159,7 @@ export function ScalarListEditor({
   emptyHint = '还没有默认值。',
 }: ScalarListEditorProps) {
   const ctx = useSettingsContext();
+  const t = useT();
   const move = (index: number, delta: number) => {
     const target = index + delta;
     if (target < 0 || target >= values.length) return;
@@ -157,7 +175,7 @@ export function ScalarListEditor({
   return (
     <div className="loom-settings-value-editor">
       <div className="loom-settings-value-list">
-        {values.length === 0 ? <div className="loom-settings-empty">{emptyHint}</div> : null}
+        {values.length === 0 ? <div className="loom-settings-empty">{t(emptyHint)}</div> : null}
         {values.map((value, index) => (
           <div className="loom-settings-value-row" key={index} data-testid={`${testIdBase}-row`}>
             <div className="loom-settings-value-control">
@@ -166,7 +184,7 @@ export function ScalarListEditor({
                 value={value}
                 onChange={(nextValue) => onChange(values.map((item, itemIndex) => (itemIndex === index ? nextValue : item)))}
                 testId={`${testIdBase}-value`}
-                ariaLabel={`第 ${index + 1} 项默认值`}
+                ariaLabel={t('第 {index} 项默认值', { index: index + 1 })}
               />
             </div>
             <button
@@ -176,8 +194,8 @@ export function ScalarListEditor({
               data-index={index}
               disabled={index === 0}
               onClick={() => move(index, -1)}
-              title="上移"
-              aria-label={`上移第 ${index + 1} 项`}
+              title={t('上移')}
+              aria-label={t('上移第 {index} 项', { index: index + 1 })}
             >
               <Icon name="arrowUp" size={14} />
             </button>
@@ -188,8 +206,8 @@ export function ScalarListEditor({
               data-index={index}
               disabled={index === values.length - 1}
               onClick={() => move(index, 1)}
-              title="下移"
-              aria-label={`下移第 ${index + 1} 项`}
+              title={t('下移')}
+              aria-label={t('下移第 {index} 项', { index: index + 1 })}
             >
               <Icon name="arrowDown" size={14} />
             </button>
@@ -199,8 +217,8 @@ export function ScalarListEditor({
               data-testid={`${testIdBase}-remove`}
               data-index={index}
               onClick={() => remove(index)}
-              title="删除这一项"
-              aria-label={`删除第 ${index + 1} 项`}
+              title={t('删除这一项')}
+              aria-label={t('删除第 {index} 项', { index: index + 1 })}
             >
               <Icon name="trash" size={14} />
             </button>
@@ -214,7 +232,7 @@ export function ScalarListEditor({
         onClick={() => onChange([...values, scalarDefaultValue(spec, ctx.doc)])}
       >
         <Icon name="plus" size={13} />
-        {addLabel}
+        {t(addLabel)}
       </button>
     </div>
   );

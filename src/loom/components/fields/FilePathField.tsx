@@ -12,6 +12,7 @@ import { useEffect, useState } from 'react';
 import type { CommitResult, FileSpec, LoomDoc, ScalarValue } from '../../types';
 import { extensionAllowed, isAbsolutePath, relativePath, resolveFileValue, toForwardSlashes } from '../../paths';
 import { Icon } from '../../Icon';
+import { useT } from '../../i18n';
 import { useCommitFeedback } from './shared';
 
 type FileStatus =
@@ -45,6 +46,7 @@ export function FilePathField({
   disabled = false,
   onCommit,
 }: FilePathFieldProps) {
+  const t = useT();
   const [draft, setDraft] = useState(value);
   const [status, setStatus] = useState<FileStatus>({ kind: 'idle' });
   const [busy, setBusy] = useState(false);
@@ -66,9 +68,9 @@ export function FilePathField({
       setStatus({ kind: 'idle' });
       return;
     }
-    const files = typeof window !== 'undefined' ? window.recipeLoom?.files : undefined;
+    const files = typeof window !== 'undefined' ? window.graphCraft?.files : undefined;
     if (!files) {
-      setStatus({ kind: 'error', message: '当前环境不支持文件检查' });
+      setStatus({ kind: 'error', message: t('当前环境不支持文件检查') });
       return;
     }
     let cancelled = false;
@@ -87,9 +89,10 @@ export function FilePathField({
         if (cancelled) return;
         setStatus({
           kind: 'error',
-          message: error instanceof Error && error.message ? error.message : '无法检查文件',
+          message: error instanceof Error && error.message ? error.message : t('无法检查文件'),
         });
       });
+    // 不把 t 放进依赖：无 Provider 时回退的 t 每次渲染都是新函数，会引发无限重查。
     return () => {
       cancelled = true;
     };
@@ -105,7 +108,7 @@ export function FilePathField({
       return true;
     }
     if (next !== '' && spec.allowedExtensions.length > 0 && !extensionAllowed(next, spec.allowedExtensions)) {
-      feedback.fail(`文件类型需为 ${spec.allowedExtensions.join(' / ')}`);
+      feedback.fail(t('文件类型需为 {types}', { types: spec.allowedExtensions.join(' / ') }));
       revert();
       return false;
     }
@@ -120,9 +123,9 @@ export function FilePathField({
 
   const pickFile = async () => {
     if (disabled || busy) return;
-    const files = typeof window !== 'undefined' ? window.recipeLoom?.files : undefined;
+    const files = typeof window !== 'undefined' ? window.graphCraft?.files : undefined;
     if (!files) {
-      feedback.fail('当前环境不支持文件选择');
+      feedback.fail(t('当前环境不支持文件选择'));
       return;
     }
     setBusy(true);
@@ -130,7 +133,9 @@ export function FilePathField({
       const extensions = spec.allowedExtensions
         .map((entry) => entry.trim().replace(/^\.+/, ''))
         .filter((entry) => entry.length > 0);
-      const options: { title?: string; extensions?: string[]; defaultPath?: string } = { title: '选择文件' };
+      const options: { title?: string; extensions?: string[]; defaultPath?: string } = {
+        title: t('选择文件'),
+      };
       if (extensions.length > 0) options.extensions = extensions;
       const defaultPath = committedAbs || root;
       if (defaultPath) options.defaultPath = defaultPath;
@@ -146,7 +151,9 @@ export function FilePathField({
         revert();
       }
     } catch (error) {
-      feedback.fail(error instanceof Error && error.message ? error.message : '选择文件失败');
+      feedback.fail(
+        error instanceof Error && error.message ? error.message : t('选择文件失败'),
+      );
     } finally {
       setBusy(false);
     }
@@ -154,14 +161,16 @@ export function FilePathField({
 
   const reveal = async () => {
     if (disabled) return;
-    const files = typeof window !== 'undefined' ? window.recipeLoom?.files : undefined;
+    const files = typeof window !== 'undefined' ? window.graphCraft?.files : undefined;
     if (!files) {
-      feedback.fail('当前环境不支持打开文件位置');
+      feedback.fail(t('当前环境不支持打开文件位置'));
       return;
     }
     if (!canReveal) {
       feedback.fail(
-        committedAbs === '' ? '先填写或选择文件路径' : '根目录未知，无法解析这个相对路径',
+        committedAbs === ''
+          ? t('先填写或选择文件路径')
+          : t('根目录未知，无法解析这个相对路径'),
       );
       return;
     }
@@ -170,23 +179,25 @@ export function FilePathField({
       if (result.ok) {
         feedback.clearError();
       } else {
-        feedback.fail(result.error || '无法打开所在目录');
+        feedback.fail(result.error || t('无法打开所在目录'));
       }
     } catch (error) {
-      feedback.fail(error instanceof Error && error.message ? error.message : '无法打开所在目录');
+      feedback.fail(
+        error instanceof Error && error.message ? error.message : t('无法打开所在目录'),
+      );
     }
   };
 
   const statusText = (() => {
     switch (status.kind) {
       case 'checking':
-        return '检查中…';
+        return t('检查中…');
       case 'exists':
-        return status.isDirectory ? '文件存在（是文件夹）' : '文件存在';
+        return status.isDirectory ? t('文件存在（是文件夹）') : t('文件存在');
       case 'missing':
-        return '文件不存在';
+        return t('文件不存在');
       case 'error':
-        return status.message || '无法检查文件';
+        return status.message || t('无法检查文件');
       default:
         return '';
     }
@@ -194,16 +205,16 @@ export function FilePathField({
 
   const notes: string[] = [];
   if (spec.rootMode === 'project' && !projectSaved) {
-    notes.push('项目尚未保存为 JSON，路径暂以文档目录为根');
+    notes.push(t('项目尚未保存为 JSON，路径暂以文档目录为根'));
   }
   if (customRootMissing) {
-    notes.push('未配置自定义根目录，路径将以绝对路径保存');
+    notes.push(t('未配置自定义根目录，路径将以绝对路径保存'));
   }
   if (spec.rootMode === 'project' && !hasRoot && projectSaved) {
-    notes.push('未取得项目文件目录，路径将以绝对路径保存');
+    notes.push(t('未取得项目文件目录，路径将以绝对路径保存'));
   }
   if (value !== '' && !hasRoot && !isAbsolutePath(value)) {
-    notes.push('根目录未知，暂无法解析这个相对路径');
+    notes.push(t('根目录未知，暂无法解析这个相对路径'));
   }
 
   return (
@@ -216,7 +227,7 @@ export function FilePathField({
           disabled={disabled}
           spellCheck={false}
           autoComplete="off"
-          placeholder="相对路径或绝对路径，例如 assets/icon.png"
+          placeholder={t('相对路径或绝对路径，例如 assets/icon.png')}
           data-testid={`${anchorId}-input`}
           aria-label={ariaLabel}
           aria-invalid={feedback.error ? true : undefined}
@@ -243,10 +254,10 @@ export function FilePathField({
           data-testid={`${anchorId}-pick`}
           disabled={disabled || busy}
           onClick={() => void pickFile()}
-          title="用系统文件选择器选择文件"
+          title={t('用系统文件选择器选择文件')}
         >
           <Icon name="folderOpen" size={13} />
-          {busy ? '选择中…' : '选择'}
+          {busy ? t('选择中…') : t('选择')}
         </button>
         <button
           type="button"
@@ -254,8 +265,8 @@ export function FilePathField({
           data-testid={`${anchorId}-reveal`}
           disabled={disabled || !canReveal}
           onClick={() => void reveal()}
-          aria-label="打开所在目录"
-          title={canReveal ? '打开所在目录' : '路径无法解析为绝对路径'}
+          aria-label={t('打开所在目录')}
+          title={canReveal ? t('打开所在目录') : t('路径无法解析为绝对路径')}
         >
           <Icon name="folder" size={14} />
         </button>
@@ -270,7 +281,7 @@ export function FilePathField({
         )}
         {value !== '' && (
           <span className="loom-file-root" title={committedAbs || value}>
-            根：{hasRoot ? root : '未设置'}
+            {t('根：')}{hasRoot ? root : t('未设置')}
           </span>
         )}
       </div>

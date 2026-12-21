@@ -11,6 +11,7 @@
 import { useEffect, useState } from 'react';
 import type { CommitResult, DecimalSpec, LoomDoc } from '../../types';
 import { snapDecimalValueToTicks } from '../../schema';
+import { useT } from '../../i18n';
 import {
   clampNumber,
   formatDecimalDisplay,
@@ -39,6 +40,7 @@ export function DecimalField({
   disabled = false,
   onCommit,
 }: DecimalFieldProps) {
+  const t = useT();
   const [draft, setDraft] = useState(() => formatNumberInput(value));
   const feedback = useCommitFeedback();
 
@@ -76,17 +78,17 @@ export function DecimalField({
     }
     const numeric = Number(text);
     if (!Number.isFinite(numeric)) {
-      feedback.fail('请输入有效数字');
+      feedback.fail(t('请输入有效数字'));
       revert();
       return false;
     }
     if (spec.min !== undefined && numeric < spec.min) {
-      feedback.fail(`不能小于 ${spec.min}`);
+      feedback.fail(t('不能小于 {min}', { min: spec.min }));
       revert();
       return false;
     }
     if (spec.max !== undefined && numeric > spec.max) {
-      feedback.fail(`不能大于 ${spec.max}`);
+      feedback.fail(t('不能大于 {max}', { max: spec.max }));
       revert();
       return false;
     }
@@ -123,8 +125,11 @@ export function DecimalField({
   return (
     <div className={`loom-decimal ${compact ? 'is-compact' : ''}`}>
       <div className="loom-decimal-head">
-        <span className="loom-decimal-value" title={`当前值 ${formatDecimalDisplay(value)}`}>
-          当前 {formatDecimalDisplay(value)}
+        <span
+          className="loom-decimal-value"
+          title={t('当前值 {value}', { value: formatDecimalDisplay(value) })}
+        >
+          {t('当前')} {formatDecimalDisplay(value)}
         </span>
         <input
           className="input loom-decimal-number"
@@ -172,7 +177,7 @@ export function DecimalField({
                 key={`${tick}-${index}`}
                 className="loom-slider-tick"
                 style={{ left: `${Math.max(0, Math.min(100, tickPercent))}%` }}
-                title={`刻度 ${formatDecimalDisplay(tick)}`}
+                title={t('刻度 {tick}', { tick: formatDecimalDisplay(tick) })}
               />
             );
           })}
@@ -186,7 +191,7 @@ export function DecimalField({
           value={sliderValue}
           disabled={disabled}
           data-testid={`${anchorId}-slider`}
-          aria-label={`${ariaLabel} 滑动条`}
+          aria-label={t('{label} 滑动条', { label: ariaLabel })}
           onChange={(event) => commitSlider(Number(event.target.value))}
         />
       </div>

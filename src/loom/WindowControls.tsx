@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useT } from './i18n';
 
 type WindowGlyphName = 'minimize' | 'maximize' | 'restore' | 'close';
 
@@ -31,10 +32,11 @@ function WindowGlyph({ name }: { name: WindowGlyphName }) {
 
 /** 自绘标题栏右侧的窗口按钮：最小化、最大化 / 还原、关闭。 */
 export function WindowControls() {
+  const t = useT();
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
-    const controls = window.recipeLoom.windowControls;
+    const controls = window.graphCraft.windowControls;
     let active = true;
     const unsubscribe = controls.onMaximizedChange((value) => {
       if (active) setMaximized(value);
@@ -51,20 +53,20 @@ export function WindowControls() {
     };
   }, []);
 
-  const controls = window.recipeLoom.windowControls;
+  const controls = window.graphCraft.windowControls;
 
   return (
     <div
       className="window-controls"
       role="group"
-      aria-label="窗口控制"
+      aria-label={t('窗口控制')}
       data-maximized={maximized ? 'true' : 'false'}
     >
       <button
         type="button"
         className="window-control"
-        aria-label="最小化"
-        title="最小化"
+        aria-label={t('最小化')}
+        title={t('最小化')}
         onClick={() => controls.minimize()}
       >
         <WindowGlyph name="minimize" />
@@ -72,8 +74,8 @@ export function WindowControls() {
       <button
         type="button"
         className="window-control"
-        aria-label={maximized ? '还原' : '最大化'}
-        title={maximized ? '还原' : '最大化'}
+        aria-label={maximized ? t('还原') : t('最大化')}
+        title={maximized ? t('还原') : t('最大化')}
         aria-pressed={maximized}
         onClick={() => controls.toggleMaximize()}
       >
@@ -82,8 +84,8 @@ export function WindowControls() {
       <button
         type="button"
         className="window-control window-control-close"
-        aria-label="关闭"
-        title="关闭"
+        aria-label={t('关闭')}
+        title={t('关闭')}
         onClick={() => controls.close()}
       >
         <WindowGlyph name="close" />

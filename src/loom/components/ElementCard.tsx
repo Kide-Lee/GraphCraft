@@ -6,6 +6,8 @@ import type {
 import type { EnumType, LoomDoc, Point } from '../types';
 import { cardSize, effectiveCardFields } from '../geometry';
 import { formatFieldValue, typeColor } from '../schema';
+import { IconDisplay, defaultLibraryIconForType } from './IconChoice';
+import { normalizeColor } from '../color';
 
 export interface ElementCardProps {
   doc: LoomDoc;
@@ -17,6 +19,7 @@ export interface ElementCardProps {
   dragging: boolean;
   connectSource: boolean;
   connectTarget: boolean;
+  projectDir?: string;
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void;
 }
@@ -38,6 +41,7 @@ export function ElementCard({
   dragging,
   connectSource,
   connectTarget,
+  projectDir = '',
   onPointerDown,
   onContextMenu,
 }: ElementCardProps) {
@@ -46,15 +50,20 @@ export function ElementCard({
 
   const fields = effectiveCardFields(type);
   const size = cardSize(type);
-  const color = typeColor(type.name, type.builtin);
+  const color = type.cardStyle?.color
+    ? normalizeColor(type.cardStyle.color, typeColor(type.name, type.builtin))
+    : typeColor(type.name, type.builtin);
   const x = Number.isFinite(position.x) ? position.x : 0;
   const y = Number.isFinite(position.y) ? position.y : 0;
+  const radius = type.cardStyle?.radius !== undefined ? Math.max(0, type.cardStyle.radius) : 12;
+  const icon = type.icon;
 
   const style = {
     width: size.w,
     height: size.h,
     transform: `translate(${x}px, ${y}px)`,
     '--type-color': color,
+    '--card-radius': `${radius}px`,
   } as CSSProperties;
 
   const classes = [
@@ -85,6 +94,16 @@ export function ElementCard({
     >
       <span className="loom-el-accent" aria-hidden="true" />
       <div className="loom-el-head">
+        <span className="loom-el-icon" aria-hidden="true">
+          {icon ? (
+            <IconDisplay icon={icon} size={15} projectDir={projectDir} />
+          ) : (
+            <IconDisplay
+              icon={{ source: 'library', value: defaultLibraryIconForType(type.name) }}
+              size={15}
+            />
+          )}
+        </span>
         <span className="loom-el-eyebrow">{type.name}</span>
         <span className="loom-el-name" title={name}>
           {name}

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ElementRef, Point, ReferenceWrite } from '../types';
 import { sameElementRef } from '../types';
+import { useT, type TranslateParams } from '../i18n';
 
 export interface ReferenceChooserProps {
   writes: ReferenceWrite[];
@@ -15,10 +16,13 @@ export interface ReferenceChooserProps {
 
 const EDGE_MARGIN = 8;
 
-function kindLabel(kind: ReferenceWrite['kind']): string {
-  if (kind === 'enum') return '枚举字段';
-  if (kind === 'dict-key') return '字典键';
-  return '数组项';
+function kindLabel(
+  kind: ReferenceWrite['kind'],
+  t: (source: string, params?: TranslateParams) => string,
+): string {
+  if (kind === 'enum') return t('枚举字段');
+  if (kind === 'dict-key') return t('字典键');
+  return t('数组项');
 }
 
 /**
@@ -34,6 +38,7 @@ export function ReferenceChooser({
   onPick,
   onClose,
 }: ReferenceChooserProps) {
+  const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -82,7 +87,7 @@ export function ReferenceChooser({
       data-testid="reference-chooser"
       data-loom-floating="reference-chooser"
       role="menu"
-      aria-label="选择引用写入"
+      aria-label={t('选择引用写入')}
       onPointerDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => {
@@ -90,7 +95,7 @@ export function ReferenceChooser({
         event.stopPropagation();
       }}
     >
-      <div className="loom-menu-caption">选择要写入的引用</div>
+      <div className="loom-menu-caption">{t('选择要写入的引用')}</div>
       {writes.map((write) => {
         const holderAtSource = sameElementRef(write.holder, source);
         const from = write.direction === 'out' ? write.holder : write.referenced;
@@ -106,15 +111,24 @@ export function ReferenceChooser({
             data-holder-name={write.holder.name}
             data-kind={write.kind}
             role="menuitem"
-            title={`在 ${write.holder.type}「${write.holder.name}」的字段「${write.field}」写入 ${write.referenced.type}「${write.referenced.name}」`}
+            title={t(
+              '在 {holderType}「{holderName}」的字段「{field}」写入 {referencedType}「{referencedName}」',
+              {
+                holderType: write.holder.type,
+                holderName: write.holder.name,
+                field: write.field,
+                referencedType: write.referenced.type,
+                referencedName: write.referenced.name,
+              },
+            )}
             onClick={() => onPick(write)}
           >
             <span className="loom-ref-top">
               <span className="loom-ref-field">{write.field}</span>
-              <span className="loom-ref-kind">{kindLabel(write.kind)}</span>
+              <span className="loom-ref-kind">{kindLabel(write.kind, t)}</span>
             </span>
             <span className="loom-ref-meta">
-              {holderAtSource ? '起点持有' : '终点持有'} · 箭头 {from.type}「{from.name}」→ {to.type}「
+              {t(holderAtSource ? '起点持有' : '终点持有')} {t('· 箭头')} {from.type}「{from.name}」→ {to.type}「
               {to.name}」
             </span>
           </button>

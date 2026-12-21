@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { EnumType, FieldType, TablePatch, TableState } from '../types';
 import { Icon } from '../Icon';
 import { orderedElementNames } from '../schema';
+import { useT } from '../i18n';
 
 /**
  * 表格表头「行列」设置弹层：列出全部列与行，可切换显隐、上下移动排序。
@@ -37,6 +38,7 @@ const FIELD_TYPE_LABEL: Record<FieldType, string> = {
   file: '文件',
   array: '列表',
   dict: '字典',
+  color: '颜色',
 };
 
 const stopEvent = (event: { stopPropagation(): void }): void => {
@@ -99,6 +101,7 @@ export function TableSettingsPopover({
   onClose,
   onChangeTable,
 }: TableSettingsPopoverProps) {
+  const t = useT();
   const popoverRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -211,17 +214,17 @@ export function TableSettingsPopover({
     >
       <div className="loom-table-dict-head">
         <span className="loom-table-pop-title" title={type.name}>
-          {type.name} · 行列
+          {type.name} {t('· 行列')}
         </span>
         <span className="loom-table-pop-sub">
-          {visibleColumnCount}/{columnOrder.length} 列 · {visibleRowCount}/{rowOrder.length} 行
+          {visibleColumnCount}/{columnOrder.length} {t('列')} · {visibleRowCount}/{rowOrder.length} {t('行')}
         </span>
         <button
           type="button"
           className="loom-table-pop-close"
           data-testid="table-settings-close"
-          aria-label="关闭行列设置"
-          title="关闭（Esc）"
+          aria-label={t('关闭行列设置')}
+          title={t('关闭（Esc）')}
           onClick={(event) => {
             event.stopPropagation();
             onClose();
@@ -232,13 +235,13 @@ export function TableSettingsPopover({
       </div>
 
       <div className="loom-table-settings-body">
-        <section className="loom-table-settings-section" aria-label="列显示与排序">
+        <section className="loom-table-settings-section" aria-label={t('列显示与排序')}>
           <div className="loom-table-settings-section-head">
-            <span>列</span>
-            <em>点眼睛显示 / 隐藏 · 上下箭头排序</em>
+            <span>{t('列')}</span>
+            <em>{t('点眼睛显示 / 隐藏 · 上下箭头排序')}</em>
           </div>
           {columnOrder.length === 0 ? (
-            <div className="loom-table-settings-empty">该枚举类型还没有字段</div>
+            <div className="loom-table-settings-empty">{t('该枚举类型还没有字段')}</div>
           ) : (
             <div className="loom-table-settings-list">
               {columnOrder.map((name, index) => {
@@ -258,8 +261,8 @@ export function TableSettingsPopover({
                       data-testid="table-settings-col-toggle"
                       data-col={name}
                       aria-pressed={!hidden}
-                      aria-label={hidden ? `显示列 ${name}` : `隐藏列 ${name}`}
-                      title={hidden ? '显示该列' : '隐藏该列'}
+                      aria-label={hidden ? t('显示列 {name}', { name }) : t('隐藏列 {name}', { name })}
+                      title={hidden ? t('显示该列') : t('隐藏该列')}
                       onClick={(event) => {
                         event.stopPropagation();
                         toggleColumn(name);
@@ -270,14 +273,14 @@ export function TableSettingsPopover({
                     <span className="loom-table-settings-name" title={name}>
                       {name}
                     </span>
-                    {fieldType ? <span className="loom-table-settings-tag">{FIELD_TYPE_LABEL[fieldType]}</span> : null}
+                    {fieldType ? <span className="loom-table-settings-tag">{t(FIELD_TYPE_LABEL[fieldType])}</span> : null}
                     <button
                       type="button"
                       className="loom-table-mini-btn"
                       data-testid="table-settings-col-up"
                       data-col={name}
-                      aria-label={`上移列 ${name}`}
-                      title="上移"
+                      aria-label={t('上移列 {name}', { name })}
+                      title={t('上移')}
                       disabled={index === 0}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -291,8 +294,8 @@ export function TableSettingsPopover({
                       className="loom-table-mini-btn"
                       data-testid="table-settings-col-down"
                       data-col={name}
-                      aria-label={`下移列 ${name}`}
-                      title="下移"
+                      aria-label={t('下移列 {name}', { name })}
+                      title={t('下移')}
                       disabled={index === columnOrder.length - 1}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -308,13 +311,13 @@ export function TableSettingsPopover({
           )}
         </section>
 
-        <section className="loom-table-settings-section" aria-label="行显示与排序">
+        <section className="loom-table-settings-section" aria-label={t('行显示与排序')}>
           <div className="loom-table-settings-section-head">
-            <span>行</span>
-            <em>点眼睛显示 / 隐藏 · 上下箭头排序</em>
+            <span>{t('行')}</span>
+            <em>{t('点眼睛显示 / 隐藏 · 上下箭头排序')}</em>
           </div>
           {rowOrder.length === 0 ? (
-            <div className="loom-table-settings-empty">该枚举类型还没有元素</div>
+            <div className="loom-table-settings-empty">{t('该枚举类型还没有元素')}</div>
           ) : (
             <div className="loom-table-settings-list">
               {rowOrder.map((name, index) => {
@@ -333,8 +336,8 @@ export function TableSettingsPopover({
                       data-testid="table-settings-row-toggle"
                       data-row={name}
                       aria-pressed={!hidden}
-                      aria-label={hidden ? `显示行 ${name}` : `隐藏行 ${name}`}
-                      title={hidden ? '显示该行' : '隐藏该行'}
+                      aria-label={hidden ? t('显示行 {name}', { name }) : t('隐藏行 {name}', { name })}
+                      title={hidden ? t('显示该行') : t('隐藏该行')}
                       onClick={(event) => {
                         event.stopPropagation();
                         toggleRow(name);
@@ -345,14 +348,14 @@ export function TableSettingsPopover({
                     <span className="loom-table-settings-name" title={name}>
                       {name}
                     </span>
-                    <span className="loom-table-settings-tag">{hidden ? '隐藏' : '显示'}</span>
+                    <span className="loom-table-settings-tag">{hidden ? t('隐藏') : t('显示')}</span>
                     <button
                       type="button"
                       className="loom-table-mini-btn"
                       data-testid="table-settings-row-up"
                       data-row={name}
-                      aria-label={`上移行 ${name}`}
-                      title="上移"
+                      aria-label={t('上移行 {name}', { name })}
+                      title={t('上移')}
                       disabled={index === 0}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -366,8 +369,8 @@ export function TableSettingsPopover({
                       className="loom-table-mini-btn"
                       data-testid="table-settings-row-down"
                       data-row={name}
-                      aria-label={`下移行 ${name}`}
-                      title="下移"
+                      aria-label={t('下移行 {name}', { name })}
+                      title={t('下移')}
                       disabled={index === rowOrder.length - 1}
                       onClick={(event) => {
                         event.stopPropagation();

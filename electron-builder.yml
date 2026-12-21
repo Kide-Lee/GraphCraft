@@ -1,5 +1,5 @@
-appId: com.recipeloom.app
-productName: Recipe Loom
+appId: com.graphcraft.app
+productName: GraphCraft
 copyright: Copyright © 2026 Kide-Lee
 
 directories:
@@ -18,7 +18,7 @@ files:
 asar: true
 # 渲染层已由 Vite 完整打包，主进程只用 Node.js 内置模块，没有需要重建的原生依赖。
 npmRebuild: false
-artifactName: Recipe-Loom-${version}-${os}-${arch}.${ext}
+artifactName: GraphCraft-${version}-${os}-${arch}.${ext}
 
 win:
   icon: build/icon.ico
@@ -33,8 +33,8 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: 配方织机
-  uninstallDisplayName: 配方织机
+  shortcutName: GraphCraft
+  uninstallDisplayName: GraphCraft
   runAfterFinish: true
   deleteAppDataOnUninstall: false
 
@@ -46,8 +46,8 @@ mac:
 
 linux:
   icon: build/icons
-  executableName: recipe-loom
+  executableName: graphcraft
   category: Graphics
-  synopsis: 配方织机 — 无边画布上的生产网
+  synopsis: GraphCraft — 无边画布上的生产网
   target:
     - AppImage

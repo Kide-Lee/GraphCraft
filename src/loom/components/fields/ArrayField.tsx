@@ -9,6 +9,7 @@
 import type { ArraySpec, CommitResult, ElementRef, LoomDoc, ScalarValue } from '../../types';
 import { scalarDefaultValue } from '../../schema';
 import { Icon } from '../../Icon';
+import { useT } from '../../i18n';
 import { ScalarValueControl } from './ScalarValueControl';
 import { moveItem, useCommitFeedback, useRowReorder } from './shared';
 
@@ -36,6 +37,7 @@ export function ArrayField({
   onCommit,
   onRevealElement,
 }: ArrayFieldProps) {
+  const t = useT();
   const feedback = useCommitFeedback();
 
   const runList = (next: ScalarValue[]): boolean => {
@@ -68,11 +70,11 @@ export function ArrayField({
   return (
     <div className="loom-array">
       <div className="loom-list-head">
-        <span className="loom-list-count">{value.length} 项</span>
+        <span className="loom-list-count">{t('{count} 项', { count: value.length })}</span>
       </div>
 
       {value.length === 0 ? (
-        <div className="loom-empty-hint">还没有条目，点「添加一项」。</div>
+        <div className="loom-empty-hint">{t('还没有条目，点「添加一项」。')}</div>
       ) : (
         <div className="loom-list" ref={listRef}>
           {value.map((item, index) => {
@@ -87,7 +89,7 @@ export function ArrayField({
                 data-index={index}
                 onPointerDown={(event) => beginDrag(index, event)}
               >
-                <span className="loom-drag-handle" title="按住拖动排序" aria-hidden="true" />
+                <span className="loom-drag-handle" title={t('按住拖动排序')} aria-hidden="true" />
                 <div className="loom-row-control">
                   <ScalarValueControl
                     spec={spec.element}
@@ -96,7 +98,7 @@ export function ArrayField({
                     projectDir={projectDir}
                     projectSaved={projectSaved}
                     anchorId={`${anchorId}-item-${index}`}
-                    ariaLabel={`第 ${index + 1} 项`}
+                    ariaLabel={t('第 {index} 项', { index: index + 1 })}
                     compact
                     disabled={disabled}
                     onCommit={(nextValue) => commitItem(index, nextValue)}
@@ -109,8 +111,8 @@ export function ArrayField({
                   data-testid={`${anchorId}-remove-${index}`}
                   disabled={disabled}
                   onClick={() => removeItem(index)}
-                  aria-label={`删除第 ${index + 1} 项`}
-                  title="删除这一项"
+                  aria-label={t('删除第 {index} 项', { index: index + 1 })}
+                  title={t('删除这一项')}
                 >
                   <Icon name="close" size={13} />
                 </button>
@@ -127,10 +129,14 @@ export function ArrayField({
           data-testid={`${anchorId}-add`}
           disabled={disabled}
           onClick={addItem}
-          title={`添加一项${spec.element.type === 'enum' ? '（默认值 / 空值）' : ''}`}
+          title={
+            spec.element.type === 'enum'
+              ? t('添加一项（默认值 / 空值）')
+              : t('添加一项')
+          }
         >
           <Icon name="plus" size={13} strokeWidth={2.2} />
-          添加一项
+          {t('添加一项')}
         </button>
       </div>
 

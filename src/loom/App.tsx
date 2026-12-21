@@ -5,6 +5,8 @@ import type {
   ElementPositionUpdate,
   ElementRef,
   EnumTypeMeta,
+  IconRef,
+  LocalizationConfig,
   FieldValue,
   ImportedProject,
   LoomDoc,
@@ -34,13 +36,17 @@ import {
   moveElements,
   moveTable,
   rebaseProjectFilePaths,
+  reorderElementsInType,
+  reorderTypes,
   removeSheet,
   renameElement,
   renameSheet,
   reorderSheets,
   setElementVisible,
+  setElementIcon,
   setFieldValue,
   suggestElementName,
+  updateLocalization,
   updateEnumType,
   updateTable,
 } from './document';
@@ -74,6 +80,7 @@ import { BottomBar } from './components/BottomBar';
 import { EmptyState } from './components/EmptyState';
 import { Toast, type ToastData } from './Toast';
 import { Icon } from './Icon';
+import { I18nProvider, translate, type TranslateParams } from './i18n';
 
 /**
  * 非首屏的大模块按需加载：检查器（8 种字段控件）、设置弹窗（字段配置）、
@@ -89,6 +96,11 @@ const EnumSettingsDialog = lazy(() =>
 const HelpDialog = lazy(() =>
   import('./components/HelpDialog').then((module) => ({ default: module.HelpDialog })),
 );
+const LanguageSettingsDialog = lazy(() =>
+  import('./components/LanguageSettingsDialog').then((module) => ({
+    default: module.LanguageSettingsDialog,
+  })),
+);
 
 interface ToastOptions {
   tone?: ToastData['tone'];
@@ -99,6 +111,8 @@ interface ToastOptions {
 interface SettingsState {
   mode: 'create' | 'edit';
   typeName?: string;
+  fieldName?: string;
+  defaultPrimary?: boolean;
 }
 
 const MAX_HISTORY = 100;
@@ -173,7 +187,8 @@ function canvasArea(sidebarOpen: boolean, panelVisible: boolean): Rect {
       : null;
   const panel =
     panelVisible && typeof document !== 'undefined'
-      ? document.querySelector('[data-testid="inspector"]')?.getBoundingClientRect()
+      ? (document.querySelector('[data-testid="inspector-dock"]') ??
+          document.querySelector('[data-testid="inspector"]'))?.getBoundingClientRect()
       : null;
 
   const top = (topbar && topbar.height > 0 ? topbar.bottom : 56) + 12;
@@ -242,7 +257,7 @@ function initialBoot(): { snapshot: EditorSnapshot; view: ViewState; projectPath
       return { snapshot: stored.snapshot, view: stored.view, projectPath: stored.projectPath };
     }
   } catch (error) {
-    console.warn('[recipe-loom] 读取本地存档失败，将从空白工程开始', error);
+    console.warn('[graphcraft] 读取本地存档失败，将从空白工程开始', error);
   }
   const blank = createBlankProject();
   return { snapshot: blank.snapshot, view: blank.view, projectPath: null };
@@ -261,6 +276,8 @@ export default function App() {
   const [railMode, setRailMode] = useState<RailMode>('resource');
   const [activeSubcategory, setActiveSubcategory] = useState<string>(RESOURCE_ALL_KEY);
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
+  const [languageSettingsOpen, setLanguageSettingsOpen] = useState(false);
+  const [editLanguage, setEditLanguage] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState<ToastData | null>(null);
   const [saveState, setSaveState] = useState<{ status: 'saved' | 'saving' | 'error'; at: number | null }>({
@@ -298,7 +315,8 @@ export default function App() {
     toastSeqRef.current += 1;
     const next: ToastData = {
       id: toastSeqRef.current,
-      message,
+      // 数据层错误消息以中文为 key；命中翻译表时跟随 UI 语言，未命中则原样显示。
+      message: t(message),
       tone: options.tone ?? 'info',
       actionLabel: options.actionLabel,
       onAction: options.onAction,
@@ -447,11 +465,11 @@ export default function App() {
     try {
       saveStoredProject(snapshotRef.current, viewRef.current, projectPathRef.current);
       setSaveState({ status: 'saved', at: Date.now() });
-      if (show) showToast('已保存到本机', { tone: 'success' });
+      if (show) showToast(t('已保存到本机'), { tone: 'success' });
     } catch (error) {
-      console.warn('[recipe-loom] 本地保存失败', error);
+      console.warn('[graphcraft] 本地保存失败', error);
       setSaveState({ status: 'error', at: Date.now() });
-      if (show) showToast('本地保存失败，请检查存储空间', { tone: 'error' });
+      if (show) showToast(t('本地保存失败，请检查存储空间'), { tone: 'error' });
     }
   }
 
@@ -561,7 +579,7 @@ export default function App() {
       commitSnapshot(next, { historyKey: options.historyKey });
       return { ok: true };
     } catch (error) {
-      const message = errorMessage(error);
+      const message = t(errorMessage(error));
       if (!options.silent) showToast(message, { tone: 'error' });
       return { ok: false, error: message };
     }
@@ -603,7 +621,7 @@ export default function App() {
 
   function handleNewBlank(): void {
     resetToProject(createBlankProject(), null, true);
-    showToast('已新建空白工程', { tone: 'success' });
+    showToast(t('已新建空白工程'), { tone: 'success' });
   }
 
   async function handleLoadSample(): Promise<void> {
@@ -619,9 +637,9 @@ export default function App() {
         },
       };
       resetToProject(project, null, true);
-      showToast('已载入示例工程', { tone: 'success' });
+      showToast(t('已载入示例工程'), { tone: 'success' });
     } catch (error) {
-      showToast(`载入示例失败：${errorMessage(error)}`, { tone: 'error' });
+      showToast(t('载入示例失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
     }
   }
 
@@ -641,13 +659,13 @@ export default function App() {
 
   async function handleOpen(): Promise<void> {
     try {
-      const opened = await window.recipeLoom.openProject();
+      const opened = await window.graphCraft.openProject();
       if (!opened) return;
       const imported = parseProjectText(opened.text);
       resetToProject(imported, opened.path, true);
-      showToast(`已打开「${imported.snapshot.doc.name}」`, { tone: 'success' });
+      showToast(t('已打开「{name}」', { name: imported.snapshot.doc.name }), { tone: 'success' });
     } catch (error) {
-      showToast(`打开失败：${errorMessage(error)}`, { tone: 'error' });
+      showToast(t('打开失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
     }
   }
 
@@ -655,7 +673,7 @@ export default function App() {
   async function handleExportJson(): Promise<void> {
     try {
       const current = snapshotRef.current;
-      const prepared = await window.recipeLoom.prepareExport({
+      const prepared = await window.graphCraft.prepareExport({
         kind: 'json',
         suggestedName: `${sanitizeFileName(current.doc.name)}.json`,
       });
@@ -664,7 +682,7 @@ export default function App() {
       let oldBase = projectPathRef.current ? dirnamePath(projectPathRef.current) : defaultDirRef.current;
       if (!oldBase) {
         try {
-          oldBase = await window.recipeLoom.files.defaultProjectDir();
+          oldBase = await window.graphCraft.files.defaultProjectDir();
           defaultDirRef.current = oldBase;
           setDefaultProjectDir(oldBase);
         } catch {
@@ -679,7 +697,7 @@ export default function App() {
       }
       const text = serializeProject(nextSnap, viewRef.current, true);
       const bytes = new TextEncoder().encode(text);
-      const written = await window.recipeLoom.writeExport(prepared.token, bytes);
+      const written = await window.graphCraft.writeExport(prepared.token, bytes);
       if (!written.saved) return;
       const rootChanged = Boolean(
         oldBase && newBase && normalizePath(oldBase) !== normalizePath(newBase),
@@ -694,10 +712,10 @@ export default function App() {
       }
       projectPathRef.current = prepared.filePath;
       setProjectPath(prepared.filePath);
-      showToast('JSON 文件已导出', { tone: 'success' });
+      showToast(t('JSON 文件已导出'), { tone: 'success' });
     } catch (error) {
-      console.warn('[recipe-loom] 导出 JSON 失败', error);
-      showToast(`导出失败：${errorMessage(error)}`, { tone: 'error' });
+      console.warn('[graphcraft] 导出 JSON 失败', error);
+      showToast(t('导出失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
     }
   }
 
@@ -710,23 +728,23 @@ export default function App() {
       // 也避免 prepareExport 留下的未使用 token。
       const { exportSheetToPng } = await import('./png');
       const blob = await exportSheetToPng(current.doc, sheet, theme);
-      const prepared = await window.recipeLoom.prepareExport({
+      const prepared = await window.graphCraft.prepareExport({
         kind: 'png',
         suggestedName: `${sanitizeFileName(current.doc.name)}.png`,
       });
       if (!prepared) return;
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const written = await window.recipeLoom.writeExport(prepared.token, bytes);
-      if (written.saved) showToast('PNG 高清图已导出', { tone: 'success' });
+      const written = await window.graphCraft.writeExport(prepared.token, bytes);
+      if (written.saved) showToast(t('PNG 高清图已导出'), { tone: 'success' });
     } catch (error) {
-      console.warn('[recipe-loom] 导出 PNG 失败', error);
-      showToast(`导出图片失败：${errorMessage(error)}`, { tone: 'error' });
+      console.warn('[graphcraft] 导出 PNG 失败', error);
+      showToast(t('导出图片失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
     }
   }
 
   /* ── 左侧栏 / 枚举设置 ──────────────────────────────────── */
   function handleRailPrimary(typeName: string): void {
-    if (!isResourceBigType(typeName)) return;
+    if (!isResourceBigType(snapshotRef.current.doc, typeName)) return;
     setRailMode('resource');
     setActiveSubcategory(RESOURCE_ALL_KEY);
     updateUI({ sidebarOpen: true, activeType: typeName });
@@ -736,8 +754,12 @@ export default function App() {
     const prev = snapshotRef.current;
     const active = prev.layout.ui.activeType;
     const reusable =
-      active && getType(prev.doc, active) && !isResourceBigType(active) ? active : null;
-    const fallback = reusable ?? prev.doc.types.find((type) => !type.builtin)?.name ?? null;
+      active && getType(prev.doc, active) && !isResourceBigType(prev.doc, active) ? active : null;
+    const fallback =
+      reusable ??
+      prev.doc.types.find((type) => !type.builtin && !type.primary)?.name ??
+      prev.doc.types.find((type) => !type.builtin)?.name ??
+      null;
     setRailMode('enum');
     setActiveSubcategory(RESOURCE_ALL_KEY);
     updateUI({
@@ -747,7 +769,7 @@ export default function App() {
   }
 
   function handleRailSelectType(typeName: string): void {
-    if (isResourceBigType(typeName)) return;
+    if (isResourceBigType(snapshotRef.current.doc, typeName)) return;
     setRailMode('enum');
     setActiveSubcategory(RESOURCE_ALL_KEY);
     updateUI({ sidebarOpen: true, activeType: typeName });
@@ -756,7 +778,7 @@ export default function App() {
   function handleRailSelectSubcategory(key: string): void {
     const prev = snapshotRef.current;
     const activeType = prev.layout.ui.activeType;
-    if (!isResourceBigType(activeType)) return;
+    if (!isResourceBigType(prev.doc, activeType)) return;
     setRailMode('resource');
     setActiveSubcategory(key);
     updateUI({ sidebarOpen: true, activeType });
@@ -765,7 +787,7 @@ export default function App() {
   function handleRailCreateSubcategory(): void {
     const snap = snapshotRef.current;
     const activeType = snap.layout.ui.activeType;
-    const classifier = resourceClassifierFor(activeType);
+    const classifier = resourceClassifierFor(snap.doc, activeType);
     if (!activeType || !classifier || !getType(snap.doc, classifier.enumTypeName)) return;
     try {
       const name = suggestElementName(snap.doc, classifier.enumTypeName, '新小类');
@@ -787,14 +809,14 @@ export default function App() {
   function handleRenameSubcategory(nextName: string): CommitResult {
     const snap = snapshotRef.current;
     const activeType = snap.layout.ui.activeType;
-    const classifier = resourceClassifierFor(activeType);
+    const classifier = resourceClassifierFor(snap.doc, activeType);
     if (
       !classifier ||
       !activeSubcategory ||
       activeSubcategory === RESOURCE_ALL_KEY ||
       activeSubcategory === '__none__'
     ) {
-      return { ok: false, error: '当前没有可重命名的小类' };
+      return { ok: false, error: t('当前没有可重命名的小类') };
     }
     const res = runMutation(
       (prev) =>
@@ -807,7 +829,7 @@ export default function App() {
 
   function handleDeleteSubcategory(): void {
     const snap = snapshotRef.current;
-    const classifier = resourceClassifierFor(snap.layout.ui.activeType);
+    const classifier = resourceClassifierFor(snap.doc, snap.layout.ui.activeType);
     if (
       !classifier ||
       !activeSubcategory ||
@@ -823,7 +845,7 @@ export default function App() {
     if (res.ok) {
       setActiveSubcategory(RESOURCE_ALL_KEY);
     } else {
-      showToast(res.error || '删除小类失败', { tone: 'error' });
+      showToast(res.error || t('删除小类失败'), { tone: 'error' });
     }
   }
 
@@ -834,12 +856,129 @@ export default function App() {
   }
 
   function handleOpenNewType(): void {
-    setSettingsState({ mode: 'create' });
+    setSettingsState({ mode: 'create', defaultPrimary: false });
+  }
+
+  function handleOpenNewPrimaryType(): void {
+    setSettingsState({ mode: 'create', defaultPrimary: true });
+  }
+
+  function handleOpenFieldSettings(typeName: string, fieldName?: string): void {
+    if (!getType(snapshotRef.current.doc, typeName)) return;
+    setSettingsState({ mode: 'edit', typeName, fieldName });
+  }
+
+  function handleOpenTypeSettings(typeName: string): void {
+    if (!getType(snapshotRef.current.doc, typeName)) return;
+    setSettingsState({ mode: 'edit', typeName });
+  }
+
+  function metaFromType(typeName: string, patch: Partial<EnumTypeMeta> = {}): EnumTypeMeta | null {
+    const type = getType(snapshotRef.current.doc, typeName);
+    if (!type) return null;
+    return {
+      name: type.name,
+      card: type.card,
+      primary: type.primary,
+      icon: type.icon,
+      cardStyle: type.cardStyle,
+      cardFields: [...type.cardFields],
+      fields: type.fields,
+      ...patch,
+    };
+  }
+
+  function handleRemovePrimary(typeName: string): void {
+    const meta = metaFromType(typeName, { primary: false });
+    if (!meta) return;
+    const res = runMutation((prev) => updateEnumType(prev, typeName, meta), { silent: true });
+    if (!res.ok) {
+      showToast(res.error || t('移除大类失败'), { tone: 'error' });
+      return;
+    }
+    setActiveSubcategory(RESOURCE_ALL_KEY);
+    const active = snapshotRef.current.layout.ui.activeType;
+    if (active === typeName) setRailMode('resource');
+  }
+
+  function handlePromotePrimary(typeName: string): void {
+    const meta = metaFromType(typeName, { primary: true });
+    if (!meta) return;
+    const res = runMutation((prev) => updateEnumType(prev, typeName, meta), { silent: true });
+    if (!res.ok) {
+      showToast(res.error || t('加入资源库失败'), { tone: 'error' });
+      return;
+    }
+    setRailMode('resource');
+    setActiveSubcategory(RESOURCE_ALL_KEY);
+    updateUI({ sidebarOpen: true, activeType: typeName });
+  }
+
+  function handleReorderPrimary(orderedNames: string[]): void {
+    runMutation((prev) => reorderTypes(prev, orderedNames));
+  }
+
+  function handleReorderSubcategories(orderedNames: string[]): void {
+    const snap = snapshotRef.current;
+    const activeType = snap.layout.ui.activeType;
+    const classifier = resourceClassifierFor(snap.doc, activeType);
+    if (!classifier) return;
+    runMutation((prev) => reorderElementsInType(prev, classifier.enumTypeName, orderedNames));
+  }
+
+  function handleApplyLocalization(next: LocalizationConfig): CommitResult {
+    const res = runMutation((prev) => updateLocalization(prev, next), { silent: true });
+    if (res.ok) {
+      const languages = snapshotRef.current.doc.localization?.languages ?? [];
+      const display = snapshotRef.current.doc.localization?.displayLanguage ?? languages[0] ?? 'zh-CN';
+      if (editLanguage && !languages.includes(editLanguage)) setEditLanguage(display);
+    }
+    return res;
+  }
+
+  function handleSetElementIcon(typeName: string, elementName: string, icon: IconRef | null): CommitResult {
+    return runMutation((prev) => setElementIcon(prev, typeName, elementName, icon));
+  }
+
+  function handleCreateTableRow(tableId: string, insertIndex: number): void {
+    const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    const sheet = sheetFor(snap, activeId);
+    const table = sheet.tables.find((item) => item.id === tableId);
+    if (!table) return;
+    const type = getType(snap.doc, table.enumType);
+    if (!type) return;
+    try {
+      const result = addElement(snap, table.enumType);
+      const ref = result.created?.[0] ?? newElementRef(snap, result.state, table.enumType);
+      if (!ref) throw new LoomError(t('无法创建新元素'));
+      let working = result.state;
+      const nextSheet = sheetFor(working, activeId);
+      const nextTable = nextSheet.tables.find((item) => item.id === tableId);
+      if (nextTable) {
+        const visible = nextTable.rowOrder.filter(
+          (name) => !nextTable.hiddenRows.includes(name) && Boolean(getType(working.doc, table.enumType)?.elements[name]),
+        );
+        const anchor = visible[Math.max(0, Math.min(insertIndex, visible.length))];
+        const order = nextTable.rowOrder.filter((name) => name !== ref.name);
+        let at = order.length;
+        if (anchor) {
+          const index = order.indexOf(anchor);
+          if (index >= 0) at = index;
+        }
+        order.splice(at, 0, ref.name);
+        const hiddenRows = nextTable.hiddenRows.filter((name) => name !== ref.name);
+        working = updateTable(working, activeId, tableId, { rowOrder: order, hiddenRows });
+      }
+      commitSnapshot(working);
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
   }
 
   function handleSettingsApply(meta: EnumTypeMeta): CommitResult {
     const settings = settingsRef.current;
-    if (!settings) return { ok: false, error: '设置窗口已关闭' };
+    if (!settings) return { ok: false, error: t('设置窗口已关闭') };
     const res = runMutation(
       (prev) => {
         const base =
@@ -859,7 +998,9 @@ export default function App() {
       setSettingsState(null);
       clearSelectionUI();
       const nextType = snapshotRef.current.doc.types.find((type) => type.name === meta.name);
-      if (nextType && !nextType.builtin) {
+      if (nextType && (nextType.primary || nextType.builtin)) {
+        setRailMode('resource');
+      } else if (nextType && !nextType.builtin) {
         setRailMode('enum');
       } else {
         setRailMode('resource');
@@ -872,10 +1013,37 @@ export default function App() {
   function handleSettingsDelete(): CommitResult {
     const settings = settingsRef.current;
     if (!settings || settings.mode !== 'edit' || !settings.typeName) {
-      return { ok: false, error: '没有可删除的类型' };
+      return { ok: false, error: t('没有可删除的类型') };
     }
     const target = settings.typeName;
-    const res = runMutation((prev) => deleteEnumType(prev, target), { silent: true });
+    const beforeType = getType(snapshotRef.current.doc, target);
+    const categoryField = beforeType?.fields.find((field) => field.name === '类型' && field.type === 'enum');
+    const autoClassifierName =
+      beforeType?.primary && categoryField && categoryField.type === 'enum'
+        ? categoryField.enumType
+        : null;
+    const res = runMutation(
+      (prev) => {
+        let next = deleteEnumType(prev, target).state;
+        if (autoClassifierName && autoClassifierName === `${target}类型`) {
+          const classifier = getType(next.doc, autoClassifierName);
+          if (
+            classifier &&
+            !classifier.builtin &&
+            !classifier.primary &&
+            orderedElementNames(classifier).length === 0
+          ) {
+            try {
+              next = deleteEnumType(next, autoClassifierName).state;
+            } catch {
+              // 分类枚举被其它字段引用时保留，避免误删仍在使用中的数据。
+            }
+          }
+        }
+        return next;
+      },
+      { silent: true },
+    );
     if (res.ok) {
       setSettingsState(null);
       clearSelectionUI();
@@ -884,7 +1052,7 @@ export default function App() {
         sidebarOpen: true,
       });
       const nextType = snapshotRef.current.doc.types[0];
-      setRailMode(nextType && !nextType.builtin ? 'enum' : 'resource');
+      setRailMode(nextType && !nextType.builtin && !nextType.primary ? 'enum' : 'resource');
       setActiveSubcategory(RESOURCE_ALL_KEY);
     }
     return res;
@@ -1021,7 +1189,7 @@ export default function App() {
     const type = getType(snap.doc, ref.type);
     if (!type) return;
     if (!type.card) {
-      showToast(`「${ref.type}」未允许作为卡片显示，可在左栏齿轮里开启`, { tone: 'info' });
+        showToast(t('「{type}」未允许作为卡片显示，可在左栏齿轮里开启', { type: ref.type }), { tone: 'info' });
       return;
     }
     const activeId = currentActiveSheetId();
@@ -1058,7 +1226,7 @@ export default function App() {
       const result = addElement(snap, typeName);
       const ref = result.created?.[0] ?? newElementRef(snap, result.state, typeName);
       let working = result.state;
-      const classifier = resourceClassifierFor(typeName);
+      const classifier = resourceClassifierFor(snap.doc, typeName);
       if (
         ref &&
         classifier &&
@@ -1072,7 +1240,7 @@ export default function App() {
       if (ref) {
         replaceSelection([ref], []);
         if (type.card) {
-          showToast(`已添加「${ref.name}」，默认隐藏；点左侧眼睛显示到画布`, { tone: 'info' });
+          showToast(t('已添加「{name}」，默认隐藏；点左侧眼睛显示到画布', { name: ref.name }), { tone: 'info' });
         }
       }
     } catch (error) {
@@ -1114,8 +1282,8 @@ export default function App() {
       const details = remaining.map((ref) => {
         const count = countReferences(working.doc, ref.type, ref.name);
         return count > 0
-          ? `「${ref.name}」仍被 ${count} 处引用，先移除引用再删除`
-          : `「${ref.name}」无法删除`;
+          ? t('「{name}」仍被 {count} 处引用，先移除引用再删除', { name: ref.name, count })
+          : t('「{name}」无法删除', { name: ref.name });
       });
       showToast(details[0] ?? [...errors][0] ?? '删除失败', { tone: 'error' });
     }
@@ -1169,8 +1337,8 @@ export default function App() {
       const details = remaining.map((ref) => {
         const count = countReferences(working.doc, ref.type, ref.name);
         return count > 0
-          ? `「${ref.name}」仍被 ${count} 处引用，先移除引用再删除`
-          : `「${ref.name}」无法删除`;
+          ? t('「{name}」仍被 {count} 处引用，先移除引用再删除', { name: ref.name, count })
+          : t('「{name}」无法删除', { name: ref.name });
       });
       showToast(details[0] ?? [...errors][0] ?? '删除失败', { tone: 'error' });
     } else if (errors.size > 0) {
@@ -1182,7 +1350,7 @@ export default function App() {
   function copySelection(): boolean {
     if (!selectionRef.current.length) return false;
     clipboardRef.current = selectionRef.current.map((ref) => ({ ...ref }));
-    showToast(`已复制 ${clipboardRef.current.length} 张卡片`, { tone: 'info' });
+    showToast(t('已复制 {count} 张卡片', { count: clipboardRef.current.length }), { tone: 'info' });
     return true;
   }
 
@@ -1191,7 +1359,7 @@ export default function App() {
     const activeId = currentActiveSheetId();
     const valid = typeOfSelection(snap, refs);
     if (!valid.length) {
-      showToast('没有可创建副本的卡片', { tone: 'info' });
+      showToast(t('没有可创建副本的卡片'), { tone: 'info' });
       return false;
     }
     const sheet = sheetFor(snap, activeId);
@@ -1285,14 +1453,14 @@ export default function App() {
     const snap = snapshotRef.current;
     const type = getType(snap.doc, typeName);
     if (!type || !type.card) {
-      showToast('该枚举类型未允许作为卡片显示', { tone: 'error' });
+      showToast(t('该枚举类型未允许作为卡片显示'), { tone: 'error' });
       return;
     }
     const activeId = currentActiveSheetId();
     try {
       const result = addElement(snap, typeName);
       const ref = result.created?.[0] ?? newElementRef(snap, result.state, typeName);
-      if (!ref) throw new LoomError('无法创建新元素');
+      if (!ref) throw new LoomError(t('无法创建新元素'));
       const next = setElementVisible(result.state, activeId, ref, true, {
         x: Math.round(world.x),
         y: Math.round(world.y),
@@ -1322,7 +1490,7 @@ export default function App() {
     const snap = snapshotRef.current;
     const type = snap.doc.types.find((entry) => entry.card);
     if (!type) {
-      showToast('请先在左栏齿轮设置里，允许至少一种枚举类型作为卡片显示', { tone: 'info' });
+      showToast(t('请先在左栏齿轮设置里，允许至少一种枚举类型作为卡片显示'), { tone: 'info' });
       return;
     }
     const activeId = currentActiveSheetId();
@@ -1338,7 +1506,7 @@ export default function App() {
       for (const name of orderedElementNames(type)) refs.push({ type: type.name, name });
     }
     if (!refs.length) {
-      showToast('还没有元素可以显示', { tone: 'info' });
+      showToast(t('还没有元素可以显示'), { tone: 'info' });
       return;
     }
     const activeId = currentActiveSheetId();
@@ -1353,7 +1521,7 @@ export default function App() {
     const positions = autoLayoutSheet(snap.doc, sheet);
     const entries = Object.entries(positions);
     if (!entries.length) {
-      showToast('当前页没有可整理的卡片', { tone: 'info' });
+      showToast(t('当前页没有可整理的卡片'), { tone: 'info' });
       return;
     }
     const merged: Record<string, Record<string, Point>> = { ...sheet.positions };
@@ -1538,7 +1706,7 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     try {
-      window.recipeLoom.files
+      window.graphCraft.files
         .defaultProjectDir()
         .then((dir) => {
           if (!alive) return;
@@ -1561,7 +1729,7 @@ export default function App() {
         saveStoredProject(snapshot, view, projectPath);
         setSaveState({ status: 'saved', at: Date.now() });
       } catch (error) {
-        console.warn('[recipe-loom] 自动保存失败', error);
+        console.warn('[graphcraft] 自动保存失败', error);
         setSaveState({ status: 'error', at: Date.now() });
       }
     }, 420);
@@ -1585,9 +1753,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const name = snapshot.doc.name.trim() || '未命名工程';
-    document.title = `${name} · 配方织机`;
-  }, [snapshot.doc.name]);
+    const name = snapshot.doc.name.trim() || t('未命名工程');
+    document.title = `${name} · GraphCraft`;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot.doc.name, snapshot.doc.localization?.displayLanguage]);
 
   // 视图与快照里的标签页保持同步（撤销 / 重做也可能增删标签页）。
   useEffect(() => {
@@ -1652,7 +1821,7 @@ export default function App() {
   useEffect(() => {
     const typeName = snapshot.layout.ui.activeType;
     if (!typeName) return;
-    if (isResourceBigType(typeName)) {
+    if (isResourceBigType(snapshot.doc, typeName)) {
       setRailMode('resource');
       const subs = resourceSubcategories(snapshot.doc, typeName);
       if (!subs.some((entry) => entry.key === activeSubcategory)) {
@@ -1665,20 +1834,35 @@ export default function App() {
   }, [snapshot.doc, snapshot.layout.ui.activeType, activeSubcategory]);
 
   /* ── 派生状态 ────────────────────────────────────────────── */
+  const localization = snapshot.doc.localization;
+  const dataLanguages = localization?.languages?.length ? localization.languages : ['zh-CN', 'en-US'];
+  const displayLanguage = localization?.displayLanguage || dataLanguages[0];
+  const activeEditLanguage =
+    editLanguage && dataLanguages.includes(editLanguage) ? editLanguage : displayLanguage;
+  const showReferencePanel = activeEditLanguage !== displayLanguage;
+  const uiLocale = (() => {
+    const code = (displayLanguage || '').toLowerCase();
+    if (code.startsWith('zh')) return 'zh-CN' as const;
+    if (code.startsWith('ja')) return 'ja-JP' as const;
+    if (code.startsWith('en')) return 'en-US' as const;
+    if (code.startsWith('es')) return 'es-ES' as const;
+    return 'en-US' as const;
+  })();
+  const t = (source: string, params?: TranslateParams) => translate(uiLocale, source, params);
   const activeSheet = sheetFor(snapshot, view.activeSheetId);
   const activeId = activeSheet.id;
   const activeTypeCandidate = snapshot.layout.ui.activeType;
   const activeType =
     activeTypeCandidate && getType(snapshot.doc, activeTypeCandidate) ? activeTypeCandidate : null;
   const sidebarOpen = snapshot.layout.ui.sidebarOpen && Boolean(activeType);
-  const activeIsResource = isResourceBigType(activeType);
+  const activeIsResource = isResourceBigType(snapshot.doc, activeType);
   const resourceSubs =
     activeIsResource && activeType ? resourceSubcategories(snapshot.doc, activeType) : [];
   const activeSubEntry = activeIsResource
     ? resourceSubs.find((entry) => entry.key === activeSubcategory) ?? resourceSubs[0]
     : null;
   const activeSubKey = activeSubEntry?.key ?? RESOURCE_ALL_KEY;
-  const activeClassifier = resourceClassifierFor(activeType);
+  const activeClassifier = resourceClassifierFor(snapshot.doc, activeType);
   const sidebarSubcategory =
     activeIsResource && activeSubEntry && activeClassifier
       ? {
@@ -1696,8 +1880,8 @@ export default function App() {
     primaryRef && primaryType && isVisibleOnSheet(activeSheet, primaryRef),
   );
   const selectionSummary = [
-    selection.length > 0 ? `${selection.length} 张卡片` : null,
-    selectedTableIds.length > 0 ? `${selectedTableIds.length} 张表格` : null,
+    selection.length > 0 ? t('{count} 张卡片', { count: selection.length }) : null,
+    selectedTableIds.length > 0 ? t('{count} 张表格', { count: selectedTableIds.length }) : null,
   ]
     .filter(Boolean)
     .join('、');
@@ -1710,9 +1894,13 @@ export default function App() {
   const allHidden = !hasVisibleContent && docHasCardElements;
   const projectDir = projectPath ? dirnamePath(projectPath) : defaultProjectDir;
   const projectSaved = projectPath !== null;
-
   return (
-    <div className={`app ${sidebarOpen ? 'sidebar-open' : ''} ${panelVisible ? 'has-panel' : ''}`}>
+    <I18nProvider displayLanguage={displayLanguage}>
+    <div
+      className={`app ${sidebarOpen ? 'sidebar-open' : ''} ${panelVisible ? 'has-panel' : ''} ${
+        showReferencePanel ? 'has-reference-panel' : ''
+      }`}
+    >
       <TopBar
         fileName={snapshot.doc.name}
         saveStatus={saveState.status}
@@ -1734,7 +1922,8 @@ export default function App() {
         onNewBlank={handleNewBlank}
         onLoadSample={handleLoadSample}
         onOpenHelp={() => setHelpOpen(true)}
-        onToggleDevTools={() => window.recipeLoom.toggleDevTools()}
+        onOpenLanguageSettings={() => setLanguageSettingsOpen(true)}
+        onToggleDevTools={() => window.graphCraft.toggleDevTools()}
       />
 
       <Canvas
@@ -1759,6 +1948,10 @@ export default function App() {
         onDeleteTable={handleDeleteTable}
         onChangeValue={handleChangeValue}
         onRevealElement={handleSelectFromTable}
+        projectDir={projectDir}
+        onOpenFieldSettings={handleOpenFieldSettings}
+        onOpenTypeSettings={handleOpenTypeSettings}
+        onCreateTableRow={handleCreateTableRow}
       />
 
       <Rail
@@ -1773,12 +1966,19 @@ export default function App() {
         onSelectSubcategory={handleRailSelectSubcategory}
         onCreateSubcategory={handleRailCreateSubcategory}
         onNewType={handleOpenNewType}
+        onNewPrimaryType={handleOpenNewPrimaryType}
+        onPromotePrimary={handlePromotePrimary}
+        projectDir={projectDir}
+        onReorderPrimary={handleReorderPrimary}
+        onRemovePrimary={handleRemovePrimary}
+        onReorderSubcategories={handleReorderSubcategories}
         onCollapse={handleRailCollapse}
       />
 
       {sidebarOpen && activeType && (
         <Sidebar
           doc={snapshot.doc}
+          projectDir={projectDir}
           typeName={activeType}
           visible={visibleSet}
           selected={primaryRef}
@@ -1821,20 +2021,20 @@ export default function App() {
       {!panelVisible && selectedTableIds.length === 0 && hasVisibleContent && (
         <div className="canvas-hint">
           <span>
-            <kbd>右键空白</kbd> 新建
+            <kbd>{t('右键空白')}</kbd> {t('新建')}
           </span>
           <i />
           <span>
-            <kbd>右键拖拽</kbd> 连引用
+            <kbd>{t('右键拖拽')}</kbd> {t('连引用')}
           </span>
           <i />
-          <span>滚轮缩放</span>
+          <span>{t('滚轮缩放')}</span>
         </div>
       )}
 
       {selection.length + selectedTableIds.length >= 2 && (
         <div className="multi-action-bar" role="toolbar" aria-label="多选操作">
-          <span className="multi-action-count">已选 {selectionSummary}</span>
+          <span className="multi-action-count">{t('已选 {summary}', { summary: selectionSummary })}</span>
           {selection.length > 0 && (
             <button
               type="button"
@@ -1843,7 +2043,7 @@ export default function App() {
               onClick={() => duplicateRefs(selection)}
             >
               <Icon name="copy" size={14} />
-              创建副本
+              {t('创建副本')}
             </button>
           )}
           <button
@@ -1853,14 +2053,14 @@ export default function App() {
             onClick={handleDeleteSelection}
           >
             <Icon name="trash" size={14} />
-            删除所选
+            {t('删除所选')}
           </button>
           <button
             type="button"
             className="icon-btn"
             onClick={clearSelectionUI}
-            aria-label="取消多选"
-            title="取消多选（Esc）"
+            aria-label={t('取消多选')}
+            title={t('取消多选（Esc）')}
           >
             <Icon name="close" size={15} />
           </button>
@@ -1869,19 +2069,44 @@ export default function App() {
 
       {panelVisible && primaryRef && (
         <Suspense fallback={null}>
-          <Inspector
-            doc={snapshot.doc}
-            element={primaryRef}
-            visible={primaryVisible}
-            projectDir={projectDir}
-            projectSaved={projectSaved}
-            onChangeValue={handleChangeValue}
-            onRename={handleRenameElement}
-            onToggleVisible={() => handleToggleVisible(primaryRef)}
-            onDelete={() => deleteRefs([primaryRef])}
-            onRevealElement={handleRevealElement}
-            onClose={clearSelectionUI}
-          />
+          <div
+            className={`inspector-dock${showReferencePanel ? ' is-dual' : ''}`}
+            data-testid="inspector-dock"
+          >
+            {showReferencePanel && (
+              <Inspector
+                doc={snapshot.doc}
+                element={primaryRef}
+                visible={primaryVisible}
+                projectDir={projectDir}
+                projectSaved={projectSaved}
+                language={displayLanguage}
+                reference
+                onChangeValue={handleChangeValue}
+                onRename={handleRenameElement}
+                onToggleVisible={() => handleToggleVisible(primaryRef)}
+                onDelete={() => deleteRefs([primaryRef])}
+                onRevealElement={handleRevealElement}
+                onClose={clearSelectionUI}
+              />
+            )}
+            <Inspector
+              doc={snapshot.doc}
+              element={primaryRef}
+              visible={primaryVisible}
+              projectDir={projectDir}
+              projectSaved={projectSaved}
+              language={activeEditLanguage}
+              onLanguageChange={(language) => setEditLanguage(language)}
+              onChangeValue={handleChangeValue}
+              onRename={handleRenameElement}
+              onToggleVisible={() => handleToggleVisible(primaryRef)}
+              onDelete={() => deleteRefs([primaryRef])}
+              onRevealElement={handleRevealElement}
+              onClose={clearSelectionUI}
+              onSetElementIcon={handleSetElementIcon}
+            />
+          </div>
         </Suspense>
       )}
 
@@ -1892,6 +2117,8 @@ export default function App() {
             mode={settingsState.mode}
             typeName={settingsState.typeName}
             projectDir={projectDir}
+            initialFieldName={settingsState.fieldName}
+            defaultPrimary={settingsState.defaultPrimary}
             onApply={handleSettingsApply}
             onDelete={settingsState.mode === 'edit' ? handleSettingsDelete : undefined}
             onClose={() => setSettingsState(null)}
@@ -1905,7 +2132,18 @@ export default function App() {
         </Suspense>
       )}
 
+      {languageSettingsOpen && (
+        <Suspense fallback={null}>
+          <LanguageSettingsDialog
+            doc={snapshot.doc}
+            onApply={handleApplyLocalization}
+            onClose={() => setLanguageSettingsOpen(false)}
+          />
+        </Suspense>
+      )}
+
       {toast && <Toast toast={toast} onDismiss={() => setToast(null)} />}
     </div>
+    </I18nProvider>
   );
 }

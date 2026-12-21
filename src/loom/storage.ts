@@ -55,7 +55,7 @@ export function loadStoredProject(): LoadedStoredProject | null {
   try {
     record = JSON.parse(raw);
   } catch {
-    console.warn('[recipe-loom] 本地存档不是有效 JSON，已忽略');
+    console.warn('[graphcraft] 本地存档不是有效 JSON，已忽略');
     return null;
   }
   if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
@@ -66,7 +66,7 @@ export function loadStoredProject(): LoadedStoredProject | null {
   try {
     imported = parseProject(payload.file);
   } catch (error) {
-    console.warn('[recipe-loom] 本地存档无法解析，已忽略', error);
+    console.warn('[graphcraft] 本地存档无法解析，已忽略', error);
     return null;
   }
   const savedAt =
@@ -95,7 +95,7 @@ export function saveStoredProject(
   try {
     area.setItem(STORAGE_KEY, JSON.stringify(record));
   } catch (error) {
-    console.warn('[recipe-loom] 写入本地存档失败', error);
+    console.warn('[graphcraft] 写入本地存档失败', error);
   }
 }
 

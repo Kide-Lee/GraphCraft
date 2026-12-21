@@ -16,6 +16,7 @@ import {
   type EditorSnapshot,
   type EnumType,
   type FieldDef,
+  type IconRef,
   type ImportedProject,
   type LayoutState,
   type LoomDoc,
@@ -29,7 +30,10 @@ import {
   type Viewport,
 } from './types';
 import {
+  isNumericDisplayName,
   normalizeFieldValue,
+  normalizeIconRef,
+  normalizeLocalization,
   orderedElementNames,
 } from './schema';
 import { createBlankEditorSnapshot, reconcileDoc, reconcileEditor, uid } from './document';
@@ -44,6 +48,23 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function clonePlainValue<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((item) => clonePlainValue(item)) as unknown as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = clonePlainValue(item);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function serializeIcon(icon: unknown): Record<string, unknown> | null {
+  const normalized = normalizeIconRef(icon);
+  return normalized ? { source: normalized.source, value: normalized.value } : null;
 }
 
 /* ── 导出 ─────────────────────────────────────────────────── */
@@ -95,6 +116,12 @@ function serializeScalarSpec(spec: ScalarSpec): Record<string, unknown> {
         allowedExtensions: [...spec.allowedExtensions],
         default: spec.default,
       };
+    case 'color':
+      return {
+        type: 'color',
+        default: spec.default,
+        swatches: [...spec.swatches],
+      };
     default:
       return { type: 'string', multiline: false, default: '' };
   }
@@ -107,6 +134,7 @@ function serializeField(field: FieldDef): Record<string, unknown> {
     base.type = 'array';
     base.element = serializeScalarSpec(spec.element);
     base.default = spec.default.slice();
+    if (field.localized === true) base.localized = true;
     return base;
   }
   if (field.type === 'dict') {
@@ -135,12 +163,14 @@ function serializeField(field: FieldDef): Record<string, unknown> {
     }
     base.valueByKey = valueByKey;
     base.default = { ...spec.default };
+    if (field.localized === true) base.localized = true;
     return base;
   }
   const scalar = serializeScalarSpec(field as ScalarSpec);
   // name 必须在最前；type 紧随其后，其余配置按各类型顺序。
   const ordered: Record<string, unknown> = { name: field.name };
   for (const [key, value] of Object.entries(scalar)) ordered[key] = value;
+  if (field.type === 'string' || field.localized === true) ordered.localized = true;
   return ordered;
 }
 
@@ -173,16 +203,28 @@ function serializeSheet(sheet: SheetMeta, view: ViewState): Record<string, unkno
       positions[typeName] = typePositions;
     }
   }
-  const tables = (Array.isArray(sheet.tables) ? sheet.tables : []).map((table) => ({
-    id: table.id,
-    enumType: table.enumType,
-    columnOrder: Array.isArray(table.columnOrder) ? table.columnOrder.slice() : [],
-    hiddenColumns: Array.isArray(table.hiddenColumns) ? table.hiddenColumns.slice() : [],
-    rowOrder: Array.isArray(table.rowOrder) ? table.rowOrder.slice() : [],
-    hiddenRows: Array.isArray(table.hiddenRows) ? table.hiddenRows.slice() : [],
-    x: finiteNumber(table.x) ?? 0,
-    y: finiteNumber(table.y) ?? 0,
-  }));
+  const tables = (Array.isArray(sheet.tables) ? sheet.tables : []).map((table) => {
+    const out: Record<string, unknown> = {
+      id: table.id,
+      enumType: table.enumType,
+      columnOrder: Array.isArray(table.columnOrder) ? table.columnOrder.slice() : [],
+      hiddenColumns: Array.isArray(table.hiddenColumns) ? table.hiddenColumns.slice() : [],
+      rowOrder: Array.isArray(table.rowOrder) ? table.rowOrder.slice() : [],
+      hiddenRows: Array.isArray(table.hiddenRows) ? table.hiddenRows.slice() : [],
+      x: finiteNumber(table.x) ?? 0,
+      y: finiteNumber(table.y) ?? 0,
+    };
+    if (table.columnWidths && Object.keys(table.columnWidths).length > 0) {
+      out.columnWidths = { ...table.columnWidths };
+    }
+    if (table.rowHeights && Object.keys(table.rowHeights).length > 0) {
+      out.rowHeights = { ...table.rowHeights };
+    }
+    if (finiteNumber(table.firstColWidth) !== undefined) {
+      out.firstColWidth = finiteNumber(table.firstColWidth);
+    }
+    return out;
+  });
   return {
     id: sheet.id,
     name: sheet.name,
@@ -200,6 +242,7 @@ function serializeSheet(sheet: SheetMeta, view: ViewState): Record<string, unkno
 export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record<string, unknown> {
   const doc = snapshot.doc;
   const typesOut: Record<string, Record<string, Record<string, unknown>>> = {};
+  const elementIcons: { type: string; name: string; icon: IconRef }[] = [];
   for (const type of doc.types) {
     const elementsOut: Record<string, Record<string, unknown>> = {};
     for (const elementName of orderedElementNames(type)) {
@@ -209,25 +252,32 @@ export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record
       for (const field of type.fields) {
         const raw = element.values?.[field.name];
         const normalized = normalizeFieldValue(field, raw, doc);
-        valuesOut[field.name] = Array.isArray(normalized)
-          ? normalized.slice()
-          : isPlainObject(normalized)
-            ? { ...(normalized as Record<string, ScalarValue>) }
-            : normalized;
+        valuesOut[field.name] = clonePlainValue(normalized);
       }
       elementsOut[elementName] = valuesOut;
+      const icon = normalizeIconRef(element.icon);
+      if (icon) elementIcons.push({ type: type.name, name: elementName, icon });
     }
     typesOut[type.name] = elementsOut;
   }
 
   const schemaOut: Record<string, Record<string, unknown>> = {};
   for (const type of doc.types) {
-    schemaOut[type.name] = {
+    const icon = normalizeIconRef(type.icon);
+    const schemaType: Record<string, unknown> = {
       builtin: Boolean(type.builtin),
       card: Boolean(type.card),
+      primary: Boolean(type.primary),
       cardFields: Array.isArray(type.cardFields) ? type.cardFields.slice() : [],
       fields: type.fields.map((field) => serializeField(field)),
     };
+    // 图标：有图标输出对象；内置类型被显式清除图标时输出 null（与旧文件「缺省补默认图标」区分）。
+    if (icon) schemaType.icon = { source: icon.source, value: icon.value };
+    else if (type.builtin) schemaType.icon = null;
+    if (type.cardStyle && Object.keys(type.cardStyle).length > 0) {
+      schemaType.cardStyle = clonePlainValue(type.cardStyle);
+    }
+    schemaOut[type.name] = schemaType;
   }
 
   const sheets = snapshot.layout.sheets;
@@ -252,6 +302,8 @@ export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record
     version: PROJECT_VERSION,
     schema: schemaOut,
     order: orderOut,
+    localization: normalizeLocalization(doc.localization),
+    ...(elementIcons.length > 0 ? { elementIcons } : {}),
     sheets: sheetsOut,
     activeSheetId,
     ui: {
@@ -280,7 +332,7 @@ function sanitizeViewport(raw: unknown): Viewport {
 }
 
 function badProject(detail: string): never {
-  throw new LoomError(`不是配方织机 v2 工程文件：${detail}`);
+  throw new LoomError(`不是 GraphCraft v2 工程文件：${detail}`);
 }
 
 /**
@@ -366,6 +418,17 @@ export function parseProject(raw: unknown): ImportedProject {
   }
 
   const rawTypes: EnumType[] = [];
+  // 元素图标保存在 editor.elementIcons（业务数据与编辑器元数据分离）。
+  const elementIconByKey = new Map<string, IconRef>();
+  if (Array.isArray(editorRaw.elementIcons)) {
+    for (const entry of editorRaw.elementIcons) {
+      if (!isPlainObject(entry)) continue;
+      if (typeof entry.type !== 'string' || typeof entry.name !== 'string') continue;
+      const icon = normalizeIconRef(entry.icon);
+      if (!icon) continue;
+      elementIconByKey.set(`${entry.type}\u0000${entry.name}`, icon);
+    }
+  }
   for (const typeName of orderedTypeNames) {
     const meta = schemaRaw[typeName];
     if (!isPlainObject(meta)) badProject(`类型「${typeName}」的字段定义格式不正确`);
@@ -373,11 +436,15 @@ export function parseProject(raw: unknown): ImportedProject {
     const rawElements = isPlainObject(rawElementsValue) ? rawElementsValue : {};
     // 导出格式里元素的字段值是直接的对象（没有外层 values）；reconcileDoc 接受内部结构，
     // 因此这里先包一层。
-    const wrappedElements: Record<string, { values: Record<string, unknown> }> = {};
+    const wrappedElements: Record<string, { values: Record<string, unknown>; icon?: IconRef }> = {};
     for (const [elementName, rawValues] of Object.entries(rawElements)) {
-      wrappedElements[elementName] = { values: isPlainObject(rawValues) ? rawValues : {} };
+      const icon = elementIconByKey.get(`${typeName}\u0000${elementName}`);
+      wrappedElements[elementName] = {
+        values: isPlainObject(rawValues) ? rawValues : {},
+        ...(icon ? { icon } : {}),
+      };
     }
-    rawTypes.push({
+    const rawType: Record<string, unknown> = {
       name: typeName,
       builtin: meta.builtin === true,
       card: meta.card === true,
@@ -387,13 +454,30 @@ export function parseProject(raw: unknown): ImportedProject {
       fields: Array.isArray(meta.fields) ? (meta.fields as unknown as FieldDef[]) : [],
       elements: wrappedElements as unknown as EnumType['elements'],
       elementOrder: (elementOrderByType.get(typeName) ?? []).slice(),
-    });
+    };
+    if (typeof meta.primary === 'boolean') rawType.primary = meta.primary;
+    if (Object.prototype.hasOwnProperty.call(meta, 'icon')) rawType.icon = meta.icon;
+    if (isPlainObject(meta.cardStyle)) rawType.cardStyle = meta.cardStyle;
+    rawTypes.push(rawType as unknown as EnumType);
   }
 
   const rawDoc = {
     name: typeof record.name === 'string' ? record.name : '未命名工程',
     types: rawTypes,
+    localization: normalizeLocalization(editorRaw.localization),
   } as LoomDoc;
+  // 枚举类型名 / 字段名必须是语义名称，不接受纯整数或小数。
+  for (const type of rawTypes) {
+    if (isNumericDisplayName(type.name)) {
+      badProject(`枚举类型名称「${type.name}」不能是纯数字（整数或小数）`);
+    }
+    for (const field of Array.isArray(type.fields) ? type.fields : []) {
+      const fieldName = field && typeof field.name === 'string' ? field.name : '';
+      if (fieldName && isNumericDisplayName(fieldName)) {
+        badProject(`枚举类型「${type.name}」的字段名称「${fieldName}」不能是纯数字（整数或小数）`);
+      }
+    }
+  }
   const doc = reconcileDoc(rawDoc);
 
   // 标签页：先给每页补一个稳定 id，便于把 viewport 与最终页面对应。

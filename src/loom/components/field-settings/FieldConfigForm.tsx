@@ -20,15 +20,16 @@ import type {
 import {
   copyScalarSpec,
   dictValueSpec,
-  makeDefaultField,
   normalizeScalarValue,
   scalarDefaultValue,
 } from '../../schema';
 import { Icon } from '../../Icon';
+import { useT } from '../../i18n';
 import { ScalarSpecForm } from './ScalarSpecForm';
 import { ScalarListEditor, ScalarValueControl } from './DefaultValueEditor';
 import { Segmented, SettingsField, Switch } from './inputs';
 import { SCALAR_TYPE_LABELS, SCALAR_TYPE_OPTIONS } from './labels';
+import { makeDefaultFieldSafe } from './ColorControl';
 import {
   dictRowsToRecord,
   nextRowId,
@@ -45,10 +46,11 @@ export interface FieldConfigFormProps {
 
 /** 由 schema.makeDefaultField 得到某标量类型的默认 spec（去掉 name / required）。 */
 function makeScalarSpec(doc: LoomDoc, ownerName: string, type: ScalarType): ScalarSpec {
-  const field = makeDefaultField('__loom_scalar__', type, doc, ownerName);
+  const field = makeDefaultFieldSafe('__loom_scalar__', type, doc, ownerName);
   const record = { ...(field as unknown as Record<string, unknown>) };
   delete record.name;
   delete record.required;
+  delete record.localized;
   return record as unknown as ScalarSpec;
 }
 
@@ -66,6 +68,7 @@ export function FieldConfigForm({ field, locked, onChange }: FieldConfigFormProp
   const handleScalarChange = (next: ScalarSpec) => {
     const nextDef = { ...next, name: def.name } as FieldDef;
     if (def.required) nextDef.required = true;
+    if (def.localized === true) nextDef.localized = true;
     onChange({ ...field, def: nextDef });
   };
   return (
@@ -82,6 +85,7 @@ export function FieldConfigForm({ field, locked, onChange }: FieldConfigFormProp
 /* ── 数组 ─────────────────────────────────────────────────── */
 
 function ArrayConfig({ field, onChange }: { field: DraftField; onChange(next: DraftField): void }) {
+  const t = useT();
   const ctx = useSettingsContext();
   const def = field.def as FieldDef & ArraySpec;
   const spec: ArraySpec = def;
@@ -105,25 +109,27 @@ function ArrayConfig({ field, onChange }: { field: DraftField; onChange(next: Dr
   return (
     <div className="loom-settings-subblock">
       <div className="loom-settings-grid">
-        <SettingsField label="数组元素类型">
+        <SettingsField label={t('数组元素类型')}>
           <select
             className="input"
             data-testid="config-array-element-type"
             value={spec.element.type}
             onChange={(event) => handleElementType(event.target.value as ScalarType)}
-            aria-label="数组元素类型"
+            aria-label={t('数组元素类型')}
           >
             {SCALAR_TYPE_OPTIONS.map((type) => (
               <option key={type} value={type}>
-                {SCALAR_TYPE_LABELS[type]}
+                {t(SCALAR_TYPE_LABELS[type])}
               </option>
             ))}
           </select>
         </SettingsField>
       </div>
-      <p className="loom-settings-help">改变元素类型会重置元素配置与数组默认值。</p>
+      <p className="loom-settings-help">{t('改变元素类型会重置元素配置与数组默认值。')}</p>
 
-      <div className="loom-settings-subtitle">元素配置（新项默认值：{SCALAR_TYPE_LABELS[spec.element.type]}）</div>
+      <div className="loom-settings-subtitle">
+        {t('元素配置（新项默认值：{type}）', { type: t(SCALAR_TYPE_LABELS[spec.element.type]) })}
+      </div>
       <ScalarSpecForm
         spec={spec.element}
         onChange={handleElementSpec}
@@ -131,7 +137,7 @@ function ArrayConfig({ field, onChange }: { field: DraftField; onChange(next: Dr
         defaultLabel="新项默认值"
       />
 
-      <div className="loom-settings-subtitle">数组默认值</div>
+      <div className="loom-settings-subtitle">{t('数组默认值')}</div>
       <ScalarListEditor
         spec={spec.element}
         values={spec.default}
@@ -146,6 +152,7 @@ function ArrayConfig({ field, onChange }: { field: DraftField; onChange(next: Dr
 /* ── 字典 ─────────────────────────────────────────────────── */
 
 function DictConfig({ field, onChange }: { field: DraftField; onChange(next: DraftField): void }) {
+  const t = useT();
   const ctx = useSettingsContext();
   const def = field.def as FieldDef & DictSpec;
   const spec: DictSpec = def;
@@ -291,10 +298,10 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
     }
     const used = new Set(rows.map((row) => row.key));
     let index = 1;
-    let nextKey = `键 ${index}`;
+    let nextKey = t('键 {index}', { index });
     while (used.has(nextKey)) {
       index += 1;
-      nextKey = `键 ${index}`;
+      nextKey = t('键 {index}', { index });
     }
     commit(spec, [...rows, { id: nextRowId(), key: nextKey, value: scalarDefaultValue(spec.value, ctx.doc) }]);
   };
@@ -314,29 +321,29 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
   return (
     <div className="loom-settings-subblock">
       <div className="loom-settings-grid">
-        <SettingsField label="字典键类型">
+        <SettingsField label={t('字典键类型')}>
           <Segmented<'string' | 'enum'>
             value={spec.key.kind}
             onChange={(kind) => setKeyKind(kind)}
-            ariaLabel="字典键类型"
+            ariaLabel={t('字典键类型')}
             testId="config-dict-key-kind"
             options={[
-              { value: 'string', label: '字符串', testId: 'config-dict-key-string' },
-              { value: 'enum', label: '枚举', testId: 'config-dict-key-enum' },
+              { value: 'string', label: t('字符串'), testId: 'config-dict-key-string' },
+              { value: 'enum', label: t('枚举'), testId: 'config-dict-key-enum' },
             ]}
           />
         </SettingsField>
-        <SettingsField label="字典值类型">
+        <SettingsField label={t('字典值类型')}>
           <select
             className="input"
             data-testid="config-dict-value-type"
             value={spec.value.type}
             onChange={(event) => changeValueType(event.target.value as ScalarType)}
-            aria-label="字典值类型"
+            aria-label={t('字典值类型')}
           >
             {SCALAR_TYPE_OPTIONS.map((type) => (
               <option key={type} value={type}>
-                {SCALAR_TYPE_LABELS[type]}
+                {t(SCALAR_TYPE_LABELS[type])}
               </option>
             ))}
           </select>
@@ -346,15 +353,15 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
       {keyIsEnum ? (
         <>
           <div className="loom-settings-grid">
-            <SettingsField label="键目标枚举类型">
+            <SettingsField label={t('键目标枚举类型')}>
               <select
                 className="input"
                 data-testid="config-dict-key-enum-target"
                 value={keyTargetDisplay}
                 onChange={(event) => changeKeyTarget(event.target.value)}
-                aria-label="字典键目标枚举类型"
+                aria-label={t('字典键目标枚举类型')}
               >
-                {keyTargetDisplay === '' ? <option value="">（请选择）</option> : null}
+                {keyTargetDisplay === '' ? <option value="">{t('（请选择）')}</option> : null}
                 {keyTargetOptions.map((name) => (
                   <option key={name} value={name}>
                     {name}
@@ -368,23 +375,25 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
               checked={(spec.key as Extract<DictKeySpec, { kind: 'enum' }>).autoExtend}
               onChange={(autoExtend) => updateEnumKey({ autoExtend })}
               testId="config-dict-key-auto-extend"
-              label="字典键自动扩展"
+              label={t('字典键自动扩展')}
             />
-            <span className="loom-settings-hint">输入未知键时自动创建目标元素</span>
+            <span className="loom-settings-hint">{t('输入未知键时自动创建目标元素')}</span>
           </div>
           <div className="loom-settings-inline-row">
             <Switch
               checked={(spec.key as Extract<DictKeySpec, { kind: 'enum' }>).allowCycle}
               onChange={(allowCycle) => updateEnumKey({ allowCycle })}
               testId="config-dict-key-allow-cycle"
-              label="字典键允许成环"
+              label={t('字典键允许成环')}
             />
-            <span className="loom-settings-hint">允许通过字典键形成逻辑引用环</span>
+            <span className="loom-settings-hint">{t('允许通过字典键形成逻辑引用环')}</span>
           </div>
         </>
       ) : null}
 
-      <div className="loom-settings-subtitle">值类型配置（{SCALAR_TYPE_LABELS[spec.value.type]}）</div>
+      <div className="loom-settings-subtitle">
+        {t('值类型配置（{type}）', { type: t(SCALAR_TYPE_LABELS[spec.value.type]) })}
+      </div>
       <ScalarSpecForm
         spec={spec.value}
         onChange={handleValueSpecChange}
@@ -394,9 +403,9 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
 
       {keyIsEnum ? (
         <>
-          <div className="loom-settings-subtitle">按元素覆盖值类型</div>
+          <div className="loom-settings-subtitle">{t('按元素覆盖值类型')}</div>
           {keyElementNames.length === 0 ? (
-            <div className="loom-settings-empty">目标枚举还没有元素；添加元素后可以为每个元素单独选择值类型。</div>
+            <div className="loom-settings-empty">{t('目标枚举还没有元素；添加元素后可以为每个元素单独选择值类型。')}</div>
           ) : (
             <div className="loom-settings-override-list">
               {keyElementNames.map((name, index) => {
@@ -421,16 +430,16 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
                           data-key={name}
                           value={override.type}
                           onChange={(event) => changeOverrideType(name, event.target.value as ScalarType)}
-                          aria-label={`${name} 的覆盖值类型`}
+                          aria-label={t('{name} 的覆盖值类型', { name })}
                         >
                           {SCALAR_TYPE_OPTIONS.map((type) => (
                             <option key={type} value={type}>
-                              {SCALAR_TYPE_LABELS[type]}
+                              {t(SCALAR_TYPE_LABELS[type])}
                             </option>
                           ))}
                         </select>
                       ) : (
-                        <span className="loom-settings-hint">使用默认值类型</span>
+                        <span className="loom-settings-hint">{t('使用默认值类型')}</span>
                       )}
                     </div>
                     {override ? (
@@ -451,9 +460,9 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
         </>
       ) : null}
 
-      <div className="loom-settings-subtitle">字典默认值</div>
+      <div className="loom-settings-subtitle">{t('字典默认值')}</div>
       <div className="loom-settings-value-list">
-        {rows.length === 0 ? <div className="loom-settings-empty">还没有默认键值对。</div> : null}
+        {rows.length === 0 ? <div className="loom-settings-empty">{t('还没有默认键值对。')}</div> : null}
         {rows.map((row, index) => {
           const valueSpec = dictValueSpec(spec, row.key);
           return (
@@ -465,15 +474,15 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
                   data-row-index={index}
                   value={row.key}
                   onChange={(event) => updateRowKey(row.id, event.target.value)}
-                  aria-label={`第 ${index + 1} 个默认键`}
+                  aria-label={t('第 {index} 个默认键', { index: index + 1 })}
                 >
                   {row.key === '' ? (
                     <option value="" disabled>
-                      （选择元素）
+                      {t('（选择元素）')}
                     </option>
                   ) : null}
                   {row.key !== '' && !keyElementNames.includes(row.key) ? (
-                    <option value={row.key}>{row.key}（无效）</option>
+                    <option value={row.key}>{row.key}{t('（无效）')}</option>
                   ) : null}
                   {keyElementNames.map((name) => (
                     <option
@@ -492,8 +501,8 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
                   data-row-index={index}
                   value={row.key}
                   onChange={(event) => updateRowKey(row.id, event.target.value)}
-                  aria-label={`第 ${index + 1} 个默认键`}
-                  placeholder="键"
+                  aria-label={t('第 {index} 个默认键', { index: index + 1 })}
+                  placeholder={t('键')}
                   spellCheck={false}
                 />
               )}
@@ -503,7 +512,7 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
                   value={row.value}
                   onChange={(next) => updateRowValue(row.id, next)}
                   testId="dict-default-value"
-                  ariaLabel={`键 ${row.key || index + 1} 的默认值`}
+                  ariaLabel={t('键 {key} 的默认值', { key: row.key || index + 1 })}
                 />
               </div>
               <button
@@ -511,8 +520,8 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
                 className="loom-settings-icon-btn"
                 data-testid="dict-default-remove"
                 onClick={() => removeRow(row.id)}
-                title="删除这个默认键值对"
-                aria-label={`删除第 ${index + 1} 个默认键值对`}
+                title={t('删除这个默认键值对')}
+                aria-label={t('删除第 {index} 个默认键值对', { index: index + 1 })}
               >
                 <Icon name="trash" size={14} />
               </button>
@@ -528,10 +537,10 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
         disabled={keyIsEnum && (keyElementNames.length === 0 || !unusedElement)}
       >
         <Icon name="plus" size={13} />
-        添加一项
+        {t('添加一项')}
       </button>
       {keyIsEnum && keyElementNames.length > 0 && !unusedElement ? (
-        <span className="loom-settings-hint">目标枚举的全部元素都已有默认项。</span>
+        <span className="loom-settings-hint">{t('目标枚举的全部元素都已有默认项。')}</span>
       ) : null}
     </div>
   );

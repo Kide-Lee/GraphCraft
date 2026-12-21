@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import { createPortal } from 'react-dom';
 import type {
   BooleanSpec,
+  ColorSpec,
   CommitResult,
   DecimalSpec,
   EnumSpec,
@@ -13,7 +14,9 @@ import type {
   StringSpec,
 } from '../types';
 import { getType, orderedElementNames } from '../schema';
+import { normalizeColor } from '../color';
 import { Icon } from '../Icon';
+import { useT } from '../i18n';
 
 /**
  * 表格 / 字典行内共用的「紧凑标量单元格」。
@@ -102,6 +105,17 @@ export function TableScalarCell(props: TableScalarCellProps) {
       />
     );
   }
+  if (spec.type === 'color') {
+    return (
+      <ColorCell
+        doc={props.doc}
+        spec={spec}
+        value={props.value}
+        onCommit={props.onCommit}
+        placeholder={props.placeholder}
+      />
+    );
+  }
   return (
     <TextCell
       doc={props.doc}
@@ -113,9 +127,115 @@ export function TableScalarCell(props: TableScalarCellProps) {
   );
 }
 
+/* ── 颜色（字典值等内联场景） ───────────────────────────────── */
+
+const COLOR_DRAFT_PATTERN =
+  /^#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+function ColorCell({ spec, value, onCommit, placeholder }: BaseCellProps & { spec: ColorSpec }) {
+  const t = useT();
+  const committed = normalizeColor(
+    typeof value === 'string' && value ? value : spec.default,
+    spec.default,
+  );
+  const [draft, setDraft] = useState(committed);
+  const [focused, setFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const suppressBlurRef = useRef(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(committed);
+  }, [committed, focused]);
+
+  const commitDraft = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!COLOR_DRAFT_PATTERN.test(trimmed)) {
+      setDraft(committed);
+      return false;
+    }
+    const next = normalizeColor(trimmed, committed);
+    if (next === committed) {
+      setDraft(committed);
+      return true;
+    }
+    const result = onCommit(next);
+    if (!result.ok) {
+      setDraft(committed);
+      return false;
+    }
+    setDraft(next);
+    return true;
+  };
+
+  const handleChange = (raw: string): void => {
+    setDraft(raw);
+    const trimmed = raw.trim();
+    if (!COLOR_DRAFT_PATTERN.test(trimmed)) return;
+    const next = normalizeColor(trimmed, committed);
+    if (next === committed) return;
+    const result = onCommit(next);
+    if (!result.ok) setDraft(committed);
+  };
+
+  const handleBlur = (): void => {
+    if (suppressBlurRef.current) {
+      suppressBlurRef.current = false;
+      setFocused(false);
+      return;
+    }
+    commitDraft(draft);
+    setFocused(false);
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (commitDraft(draft)) {
+        suppressBlurRef.current = true;
+        inputRef.current?.blur();
+        setFocused(false);
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setDraft(committed);
+      suppressBlurRef.current = true;
+      inputRef.current?.blur();
+      setFocused(false);
+    }
+  };
+
+  return (
+    <span className="loom-table-color-cell">
+      <span
+        className="loom-table-color-swatch"
+        aria-hidden="true"
+        style={{ background: committed }}
+      />
+      <input
+        ref={inputRef}
+        type="text"
+        className="loom-table-input"
+        data-testid="table-scalar-input"
+        value={draft}
+        placeholder={placeholder ?? '#ffffff'}
+        spellCheck={false}
+        autoComplete="off"
+        aria-label={t('颜色')}
+        onFocus={() => setFocused(true)}
+        onBlur={handleBlur}
+        onChange={(event) => handleChange(event.target.value)}
+        onKeyDown={handleKeyDown}
+        onPointerDown={stopEvent}
+      />
+    </span>
+  );
+}
+
 /* ── 整数 / 小数 ─────────────────────────────────────────────── */
 
 function NumericCell({ spec, value, onCommit, placeholder }: BaseCellProps & { spec: IntegerSpec | DecimalSpec }) {
+  const t = useT();
   const [draft, setDraft] = useState(() => numberText(value));
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -193,7 +313,7 @@ function NumericCell({ spec, value, onCommit, placeholder }: BaseCellProps & { s
       placeholder={placeholder ?? '—'}
       spellCheck={false}
       autoComplete="off"
-      aria-label="数值"
+      aria-label={t('数值')}
       onFocus={() => setFocused(true)}
       onBlur={handleBlur}
       onChange={(event) => handleChange(event.target.value)}
@@ -206,6 +326,7 @@ function NumericCell({ spec, value, onCommit, placeholder }: BaseCellProps & { s
 /* ── 字符串 / 文件路径 ─────────────────────────────────────── */
 
 function TextCell({ spec, value, onCommit, placeholder }: BaseCellProps & { spec: StringSpec | FileSpec }) {
+  const t = useT();
   const [draft, setDraft] = useState(() => textOf(value));
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -288,7 +409,7 @@ function TextCell({ spec, value, onCommit, placeholder }: BaseCellProps & { spec
       spellCheck={false}
       autoComplete="off"
       maxLength={spec.type === 'string' ? spec.maxLength : undefined}
-      aria-label={spec.type === 'file' ? '文件路径' : '文本'}
+      aria-label={spec.type === 'file' ? t('文件路径') : t('文本')}
       onFocus={() => setFocused(true)}
       onBlur={handleBlur}
       onChange={(event) => handleChange(event.target.value)}
@@ -301,14 +422,15 @@ function TextCell({ spec, value, onCommit, placeholder }: BaseCellProps & { spec
 /* ── 布尔 ───────────────────────────────────────────────────── */
 
 function BooleanCell({ spec, value, onCommit }: BaseCellProps & { spec: BooleanSpec }) {
+  const t = useT();
   const checked = value === true;
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={checked ? '是，点击切换为否' : '否，点击切换为是'}
-      title={checked ? '是' : '否'}
+      aria-label={checked ? t('是，点击切换为否') : t('否，点击切换为是')}
+      title={checked ? t('是') : t('否')}
       className="loom-table-switch"
       data-testid="table-switch"
       data-spec={spec.type}
@@ -332,6 +454,7 @@ interface MenuPosition {
 const ENUM_OPTION_LIMIT = 200;
 
 function EnumCell({ doc, spec, value, onCommit, placeholder }: BaseCellProps & { spec: EnumSpec }) {
+  const t = useT();
   const currentText = textOf(value);
   const [draft, setDraft] = useState(currentText);
   const [focused, setFocused] = useState(false);
@@ -490,11 +613,11 @@ function EnumCell({ doc, spec, value, onCommit, placeholder }: BaseCellProps & {
         role="combobox"
         aria-expanded={open}
         aria-autocomplete="list"
-        aria-label="枚举值"
+        aria-label={t('枚举值')}
         className="loom-table-input"
         data-testid="table-enum-input"
         value={draft}
-        placeholder={placeholder ?? '未分类'}
+        placeholder={placeholder ?? t('未分类')}
         spellCheck={false}
         autoComplete="off"
         onFocus={handleFocus}
@@ -522,7 +645,11 @@ function EnumCell({ doc, spec, value, onCommit, placeholder }: BaseCellProps & {
             >
               {options.length === 0 ? (
                 <div className="loom-table-enum-empty">
-                  {!target ? '目标枚举不存在' : allNames.length === 0 ? '该枚举还没有元素' : '没有匹配的元素'}
+                  {!target
+                    ? t('目标枚举不存在')
+                    : allNames.length === 0
+                      ? t('该枚举还没有元素')
+                      : t('没有匹配的元素')}
                 </div>
               ) : (
                 options.map((name, index) => (
@@ -549,7 +676,9 @@ function EnumCell({ doc, spec, value, onCommit, placeholder }: BaseCellProps & {
                 ))
               )}
               {filtered.length > options.length ? (
-                <div className="loom-table-enum-more">还有 {filtered.length - options.length} 项，继续输入筛选</div>
+                <div className="loom-table-enum-more">
+                  {t('还有')} {filtered.length - options.length} {t('项，继续输入筛选')}
+                </div>
               ) : null}
             </div>,
             document.body,

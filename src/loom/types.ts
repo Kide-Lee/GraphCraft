@@ -1,5 +1,5 @@
 /**
- * 配方织机 v2 · 通用枚举 JSON 编辑器的数据模型。
+ * GraphCraft v2 · 通用枚举 JSON 编辑器的数据模型。
  *
  * 核心思想：
  * - 整个文档由若干「枚举类型」组成，每个枚举类型有一组「字段定义」和一组成员（元素）。
@@ -15,12 +15,36 @@
 
 /* ── 标量字段配置 ─────────────────────────────────────────── */
 
-export type ScalarType = 'integer' | 'decimal' | 'string' | 'boolean' | 'enum' | 'file';
+export type ScalarType = 'integer' | 'decimal' | 'string' | 'boolean' | 'enum' | 'file' | 'color';
 export type FieldType = ScalarType | 'array' | 'dict';
 
 export type ScalarValue = number | string | boolean;
-/** 顶层字段值：标量、标量数组（array 字段）或键值表（dict 字段）。 */
-export type FieldValue = ScalarValue | ScalarValue[] | Record<string, ScalarValue>;
+/**
+ * 多语言字段值：显示语言代码 → 该语言下的字段值。
+ * 文本字段默认多语言；其它字段可通过 `localized` 可选启用。
+ */
+export interface LocalizedValue {
+  [languageCode: string]: FieldValue;
+}
+/**
+ * 顶层字段值：标量、标量数组（array 字段）、键值表（dict 字段）或多语言值。
+ */
+export type FieldValue = ScalarValue | ScalarValue[] | Record<string, ScalarValue> | LocalizedValue;
+
+/* ── 多语言 ───────────────────────────────────────────────── */
+
+/** 数据语言代码使用 BCP-47 风格字符串，例如 zh-CN / en-US / ja-JP。 */
+export type LanguageCode = string;
+
+export interface LocalizationConfig {
+  /** 项目启用的数据语言（有序）；至少包含一种。 */
+  languages: LanguageCode[];
+  /**
+   * 显示语言：软件 UI 与文本字段默认显示的语言。
+   * UI 仅内置中 / 日 / 英 / 西班牙四种翻译，其它语言回退到英语。
+   */
+  displayLanguage: LanguageCode;
+}
 
 /**
  * 引用在画布上的箭头方向：
@@ -94,7 +118,22 @@ export interface FileSpec {
   default: string;
 }
 
-export type ScalarSpec = IntegerSpec | DecimalSpec | StringSpec | BooleanSpec | EnumSpec | FileSpec;
+export interface ColorSpec {
+  type: 'color';
+  /** 默认颜色，规范化为 #rrggbb 或 #rrggbbaa。 */
+  default: string;
+  /** 参考颜色（调色盘预设）。 */
+  swatches: string[];
+}
+
+export type ScalarSpec =
+  | IntegerSpec
+  | DecimalSpec
+  | StringSpec
+  | BooleanSpec
+  | EnumSpec
+  | FileSpec
+  | ColorSpec;
 
 export interface ArraySpec {
   type: 'array';
@@ -138,6 +177,13 @@ export interface FieldDefBase {
    * 其类型配置（范围、默认值、自动扩展等）仍可调整。
    */
   required?: boolean;
+  /**
+   * 是否支持多语言值。
+   * - 文本（string）字段恒为 true；
+   * - 其它字段类型可在设置里可选开启。
+   * 启用后字段值存放为 `LocalizedValue`（语言代码 → 值）。
+   */
+  localized?: boolean;
 }
 
 export type FieldDef = FieldDefBase & FieldSpec;
@@ -147,6 +193,33 @@ export type FieldDef = FieldDefBase & FieldSpec;
 export interface LoomElement {
   /** 字段名 → 字段值。只包含当前 schema 中存在的字段。 */
   values: Record<string, FieldValue>;
+  /** 元素图标；来源可以是内置图标库或本地文件。 */
+  icon?: IconRef;
+}
+
+/* ── 图标 / 卡片样式 ─────────────────────────────────────── */
+
+/**
+ * 图标引用。
+ * - `library`：内置开源图标库（Lucide）中的图标名；
+ * - `file`：本地图标文件地址，行为与文件地址字段一致（相对项目文件目录或绝对路径）。
+ */
+export interface IconRef {
+  source: 'library' | 'file';
+  /** 图标库图标名，或本地文件路径（统一正斜杠）。 */
+  value: string;
+}
+
+/** 枚举类型作为卡片显示时的外观设置。 */
+export interface CardStyle {
+  /** 卡片宽度（px）；不填使用默认 216。 */
+  width?: number;
+  /** 卡片高度（px）；不填按卡片字段数量自动计算。 */
+  height?: number;
+  /** 圆角（px），默认 12。 */
+  radius?: number;
+  /** 卡片主色；不填使用类型颜色。 */
+  color?: string;
 }
 
 export interface EnumType {
@@ -160,6 +233,12 @@ export interface EnumType {
   cardFields: string[];
   /** 字段定义（有序，决定检查器与表格列顺序）。 */
   fields: FieldDef[];
+  /** 是否显示在资源库一级菜单（左栏常驻大类）。 */
+  primary: boolean;
+  /** 枚举类型 / 一级菜单图标。 */
+  icon?: IconRef;
+  /** 作为画布卡片时的样式。 */
+  cardStyle?: CardStyle;
   /**
    * 元素名称 → 元素。
    * 注意：对象键的枚举顺序不可靠（纯数字名称会被提前），遍历元素一律用 `elementOrder`。
@@ -184,6 +263,10 @@ export interface FieldRenameHint {
 export interface EnumTypeMeta {
   name: string;
   card: boolean;
+  /** 是否在资源库一级菜单中显示；勾选后自动启用「类型」枚举字段。 */
+  primary: boolean;
+  icon?: IconRef;
+  cardStyle?: CardStyle;
   cardFields: string[];
   fields: FieldDef[];
   /**
@@ -199,6 +282,8 @@ export interface LoomDoc {
   name: string;
   /** 有序；顺序决定导出 JSON 的 types 键顺序和左栏类型顺序。 */
   types: EnumType[];
+  /** 多语言设置；旧工程缺省时由 reconcileDoc 补齐。 */
+  localization: LocalizationConfig;
 }
 
 /* ── 画布 / 标签页 / 编辑器元数据 ─────────────────────────── */
@@ -239,12 +324,29 @@ export interface TableState {
   /** 全部元素名称的顺序（包含已隐藏的行）。 */
   rowOrder: string[];
   hiddenRows: string[];
+  /** 每个数据列的宽度覆盖（字段名 → px）；不填按字段类型自适应。 */
+  columnWidths?: Record<string, number>;
+  /** 每个可见行的高度覆盖（元素名 → px）；不填使用默认 32。 */
+  rowHeights?: Record<string, number>;
+  /** 第一列（元素名）宽度覆盖；不填使用默认 168。 */
+  firstColWidth?: number;
   x: number;
   y: number;
 }
 
 export type TablePatch = Partial<
-  Pick<TableState, 'x' | 'y' | 'columnOrder' | 'hiddenColumns' | 'rowOrder' | 'hiddenRows'>
+  Pick<
+    TableState,
+    | 'x'
+    | 'y'
+    | 'columnOrder'
+    | 'hiddenColumns'
+    | 'rowOrder'
+    | 'hiddenRows'
+    | 'columnWidths'
+    | 'rowHeights'
+    | 'firstColWidth'
+  >
 >;
 
 /** 一个标签页（工作表）里与业务数据无关的视图状态。 */

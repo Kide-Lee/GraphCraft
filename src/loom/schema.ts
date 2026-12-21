@@ -10,6 +10,8 @@ import {
   LoomError,
   type ArraySpec,
   type BooleanSpec,
+  type CardStyle,
+  type ColorSpec,
   type DecimalSpec,
   type DictKeySpec,
   type DictSpec,
@@ -18,17 +20,22 @@ import {
   type EnumType,
   type EnumTypeMeta,
   type FieldDef,
+  type FieldValue,
   type FieldType,
   type FileSpec,
+  type IconRef,
   type IntegerSpec,
+  type LocalizationConfig,
   type LoomDoc,
   type LoomElement,
+  type LocalizedValue,
   type ScalarSpec,
   type ScalarType,
   type ScalarValue,
   type StringSpec,
 } from './types';
 import { isAbsolutePath, normalizePath, toForwardSlashes } from './paths';
+import { normalizeColor } from './color';
 
 /* ── 内置名称常量 ─────────────────────────────────────────── */
 
@@ -64,8 +71,204 @@ export const BUILTIN_ITEM_TYPE: string[] = [ITEM_TYPE, ITEM_KIND_TYPE];
 export const BUILTIN_RECIPE_TYPE: string[] = [RECIPE_TYPE, RECIPE_KIND_TYPE];
 export const BUILTIN_BUILDING_TYPE: string[] = [BUILDING_TYPE, BUILDING_KIND_TYPE];
 
-export const FIELD_TYPES: FieldType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'array', 'dict'];
-export const SCALAR_TYPES: ScalarType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file'];
+export const FIELD_TYPES: FieldType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'array', 'dict'];
+export const SCALAR_TYPES: ScalarType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color'];
+
+/** 图标库 / 卡片样式 / 表格尺寸的默认与限制常量（设置弹窗、表格拖拽与 core 清洗共用）。 */
+export const CARD_STYLE_LIMITS = {
+  width: { min: 120, max: 800 },
+  height: { min: 40, max: 800 },
+  radius: { min: 0, max: 64 },
+} as const;
+
+export const TABLE_SIZE_LIMITS = {
+  columnWidth: { min: 48, max: 520 },
+  rowHeight: { min: 20, max: 220 },
+  firstColWidth: { min: 80, max: 420 },
+} as const;
+
+/** 内置类型默认图标（Lucide 图标库名称）。 */
+const BUILTIN_TYPE_ICON_VALUES: Record<string, string> = {
+  [ITEM_TYPE]: 'box',
+  [RECIPE_TYPE]: 'book',
+  [BUILDING_TYPE]: 'factory',
+  [ITEM_KIND_TYPE]: 'layers',
+  [RECIPE_KIND_TYPE]: 'layers',
+  [BUILDING_KIND_TYPE]: 'layers',
+};
+
+/** 内置类型默认卡片图标（每次返回全新对象）。 */
+export function builtinTypeIcon(typeName: string): IconRef | undefined {
+  const value = BUILTIN_TYPE_ICON_VALUES[typeName];
+  if (!value) return undefined;
+  return { source: 'library', value };
+}
+
+/* ── 多语言 ───────────────────────────────────────────────── */
+
+export const DEFAULT_LOCALIZATION: LocalizationConfig = {
+  languages: ['zh-CN', 'en-US'],
+  displayLanguage: 'zh-CN',
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function clonePlainValue<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((item) => clonePlainValue(item)) as unknown as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      setRecordKey(out, key, clonePlainValue(item));
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function cleanLanguageCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, 32);
+}
+
+/** 把任意原始多语言配置规范化为合法结构（至少 1 个语言；display 必须存在于语言列表）。 */
+export function normalizeLocalization(raw: unknown): LocalizationConfig {
+  const source = isPlainObject(raw) ? raw : {};
+  const languages: string[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(source.languages)) {
+    for (const item of source.languages) {
+      const code = cleanLanguageCode(item);
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      languages.push(code);
+    }
+  }
+  if (languages.length === 0) {
+    for (const code of DEFAULT_LOCALIZATION.languages) {
+      if (seen.has(code)) continue;
+      seen.add(code);
+      languages.push(code);
+    }
+  }
+  let display = cleanLanguageCode(source.displayLanguage);
+  if (display && !seen.has(display)) {
+    seen.add(display);
+    languages.push(display);
+  }
+  if (!display) display = languages[0];
+  return { languages, displayLanguage: display };
+}
+
+/** 文档启用的数据语言列表（按顺序，至少 1 个）。 */
+export function fieldLanguageCodes(doc: LoomDoc | null | undefined): string[] {
+  const raw = doc && typeof doc === 'object' ? (doc as { localization?: unknown }).localization : undefined;
+  return normalizeLocalization(raw).languages;
+}
+
+/** 文本字段恒为多语言；其它字段仅在显式设置 localized=true 时多语言。 */
+export function isLocalizedField(field: Pick<FieldDef, 'type' | 'localized'> | null | undefined): boolean {
+  if (!field) return false;
+  return field.type === 'string' || field.localized === true;
+}
+
+const LANGUAGE_CODE_PATTERN = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
+
+function isLanguageLikeKey(key: string, languages: string[]): boolean {
+  if (!key) return false;
+  if (languages.includes(key)) return true;
+  return LANGUAGE_CODE_PATTERN.test(key);
+}
+
+/**
+ * 判断原始值是否像一个「语言代码 → 值」的映射。
+ * 用于兼容旧工程的纯值：旧纯值不是语言映射，读取时迁移到显示语言。
+ */
+export function isLocalizedValue(raw: unknown, doc: LoomDoc): boolean {
+  if (!isPlainObject(raw)) return false;
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return false;
+  const languages = fieldLanguageCodes(doc);
+  return keys.every((key) => isLanguageLikeKey(key, languages));
+}
+
+/**
+ * 按字段类型判断原始值是否为多语言映射：
+ * 标量字段的语言值是标量，array 字段是数组，dict 字段是键值表。
+ */
+export function isLocalizedFieldValue(
+  field: FieldDef,
+  raw: unknown,
+  doc: LoomDoc,
+): raw is Record<string, unknown> {
+  if (!isPlainObject(raw)) return false;
+  const languages = fieldLanguageCodes(doc);
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return true;
+  if (!keys.every((key) => isLanguageLikeKey(key, languages))) return false;
+  if (field.type === 'dict') return keys.every((key) => isPlainObject(raw[key]));
+  if (field.type === 'array') return keys.every((key) => Array.isArray(raw[key]));
+  return keys.every((key) => !isPlainObject(raw[key]) && !Array.isArray(raw[key]));
+}
+
+/** 给字段补齐多语言标记：string 字段恒为 localized=true。 */
+export function ensureFieldLocalized(field: FieldDef): FieldDef {
+  if (field.type === 'string') {
+    if (field.localized === true) return field;
+    return { ...field, localized: true };
+  }
+  return field;
+}
+
+/* ── 图标 / 卡片样式 ─────────────────────────────────────── */
+
+const COLOR_TEXT_PATTERN = /^#?(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const RGB_TEXT_PATTERN =
+  /^rgba?\(\s*[\d.]+\s*[, ]\s*[\d.]+\s*[, ]\s*[\d.]+(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/i;
+
+/** 颜色文本是否可以解析（#rgb / #rgba / #rrggbb / #rrggbbaa / rgb() / rgba()）。 */
+export function isValidColorString(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const text = raw.trim();
+  if (!text) return false;
+  return COLOR_TEXT_PATTERN.test(text) || RGB_TEXT_PATTERN.test(text);
+}
+
+/** 清洗图标引用；非法返回 undefined。 */
+export function normalizeIconRef(raw: unknown): IconRef | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const source = raw.source === 'library' || raw.source === 'file' ? raw.source : null;
+  if (!source) return undefined;
+  if (typeof raw.value !== 'string') return undefined;
+  let value = raw.value.trim();
+  if (!value || CONTROL_CHAR_PATTERN.test(value) || value.length > 200) return undefined;
+  if (source === 'file') value = normalizePath(toForwardSlashes(value));
+  if (!value) return undefined;
+  return { source, value };
+}
+
+/** 清洗卡片样式：数值 clamp 到合理范围，非法颜色丢弃；空对象返回 undefined。 */
+export function normalizeCardStyle(raw: unknown): CardStyle | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: CardStyle = {};
+  const width = isFiniteNumber(raw.width) ? raw.width : undefined;
+  if (width !== undefined) {
+    out.width = clampNumber(width, CARD_STYLE_LIMITS.width.min, CARD_STYLE_LIMITS.width.max);
+  }
+  const height = isFiniteNumber(raw.height) ? raw.height : undefined;
+  if (height !== undefined) {
+    out.height = clampNumber(height, CARD_STYLE_LIMITS.height.min, CARD_STYLE_LIMITS.height.max);
+  }
+  const radius = isFiniteNumber(raw.radius) ? raw.radius : undefined;
+  if (radius !== undefined) {
+    out.radius = clampNumber(radius, CARD_STYLE_LIMITS.radius.min, CARD_STYLE_LIMITS.radius.max);
+  }
+  if (typeof raw.color === 'string' && raw.color.trim() && isValidColorString(raw.color)) {
+    out.color = normalizeColor(raw.color, '#ffffff');
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 /** 自定义枚举类型的调色板；内置类型有稳定配色。 */
 export const TYPE_COLORS: string[] = [
@@ -199,6 +402,22 @@ function defaultFileSpec(): FileSpec {
   return { type: 'file', rootMode: 'project', rootPath: '', allowedExtensions: [], default: '' };
 }
 
+/** 常用参考色（调色盘）。 */
+export const DEFAULT_COLOR_SWATCHES: string[] = [
+  '#ffffff',
+  '#0b0d12',
+  '#7dd3fc',
+  '#ffb454',
+  '#c8f36b',
+  '#b49bff',
+  '#ff8a7a',
+  '#6fe3c1',
+];
+
+function defaultColorSpec(): ColorSpec {
+  return { type: 'color', default: '#ffffff', swatches: [...DEFAULT_COLOR_SWATCHES] };
+}
+
 function clonableScalarSpec(spec: ScalarSpec): ScalarSpec {
   switch (spec.type) {
     case 'integer':
@@ -213,6 +432,8 @@ function clonableScalarSpec(spec: ScalarSpec): ScalarSpec {
       return { ...spec };
     case 'file':
       return { ...spec, allowedExtensions: [...spec.allowedExtensions] };
+    case 'color':
+      return { ...spec, swatches: [...spec.swatches] };
     default:
       return { ...(spec as unknown as Record<string, unknown>) } as unknown as ScalarSpec;
   }
@@ -315,12 +536,21 @@ export function createBlankDoc(): LoomDoc {
     name,
     builtin: true,
     card: PRIMARY_TYPE_NAMES.includes(name),
+    primary: PRIMARY_TYPE_NAMES.includes(name),
+    icon: builtinTypeIcon(name),
     cardFields: builtinCardFieldsFor(name),
-    fields: builtinFieldsFor(name),
+    fields: builtinFieldsFor(name).map((field) => ensureFieldLocalized(field)),
     elements: {},
     elementOrder: [],
   }));
-  return { name: '未命名工程', types };
+  return {
+    name: '未命名工程',
+    types,
+    localization: {
+      languages: [...DEFAULT_LOCALIZATION.languages],
+      displayLanguage: DEFAULT_LOCALIZATION.displayLanguage,
+    },
+  };
 }
 
 /* ── 基础查询 ─────────────────────────────────────────────── */
@@ -434,6 +664,8 @@ export function scalarDefaultValue(spec: ScalarSpec, doc: LoomDoc): ScalarValue 
       return normalizeScalarValue(spec, spec.default, doc);
     case 'file':
       return normalizeScalarValue(spec, spec.default, doc);
+    case 'color':
+      return normalizeScalarValue(spec, spec.default, doc);
     default:
       return '';
   }
@@ -501,6 +733,11 @@ export function normalizeScalarValue(spec: ScalarSpec, raw: unknown, doc: LoomDo
       if (typeof value !== 'string' || !value) return '';
       return normalizePath(toForwardSlashes(value));
     }
+    case 'color': {
+      const fallback = normalizeColor(spec.default, '#ffffff');
+      if (typeof raw !== 'string' || !raw.trim()) return fallback;
+      return normalizeColor(raw.trim(), fallback);
+    }
     default:
       return '';
   }
@@ -525,10 +762,13 @@ function normalizeDictValue(field: DictSpec, raw: unknown, doc: LoomDoc): Record
   return result;
 }
 
-/** 把任意原始值规范化为字段值（含数组 / 字典清洗）。 */
-export function normalizeFieldValue(field: FieldDef, raw: unknown, doc: LoomDoc): ScalarValue | ScalarValue[] | Record<string, ScalarValue> {
+function normalizePlainFieldValue(
+  field: FieldDef,
+  raw: unknown,
+  doc: LoomDoc,
+): ScalarValue | ScalarValue[] | Record<string, ScalarValue> {
   if (field.type === 'array') {
-    if (!Array.isArray(raw)) return fieldDefaultValue(field, doc) as ScalarValue[];
+    if (!Array.isArray(raw)) return plainFieldDefaultValue(field, doc) as ScalarValue[];
     return raw.map((item) => normalizeScalarValue(field.element, item, doc));
   }
   if (field.type === 'dict') {
@@ -537,16 +777,145 @@ export function normalizeFieldValue(field: FieldDef, raw: unknown, doc: LoomDoc)
   return normalizeScalarValue(field, raw, doc);
 }
 
-/** 字段默认值；数组 / 字典默认值也会逐项规范化。 */
-export function fieldDefaultValue(field: FieldDef, doc: LoomDoc): ScalarValue | ScalarValue[] | Record<string, ScalarValue> {
+function plainFieldDefaultValue(
+  field: FieldDef,
+  doc: LoomDoc,
+): ScalarValue | ScalarValue[] | Record<string, ScalarValue> {
   if (field.type === 'array') {
     const list = Array.isArray(field.default) ? field.default : [];
     return list.map((item) => normalizeScalarValue(field.element, item, doc));
   }
   if (field.type === 'dict') {
-    return normalizeDictValue(field, field.default, doc);
+    return normalizeDictValue(field, isPlainObject(field.default) ? field.default : {}, doc);
   }
   return scalarDefaultValue(field, doc);
+}
+
+function localizedDefaultMap(field: FieldDef, doc: LoomDoc): LocalizedValue {
+  const languages = fieldLanguageCodes(doc);
+  const map: LocalizedValue = {};
+  for (const language of languages) {
+    setRecordKey(map, language, clonePlainValue(plainFieldDefaultValue(field, doc)));
+  }
+  return map;
+}
+
+function normalizeLocalizedFieldMap(field: FieldDef, raw: unknown, doc: LoomDoc): LocalizedValue {
+  const localization = normalizeLocalization(doc?.localization);
+  const languages = localization.languages;
+  let source: Record<string, unknown>;
+  if (isLocalizedFieldValue(field, raw, doc)) {
+    source = raw;
+  } else if (raw === undefined || raw === null) {
+    source = {};
+  } else {
+    // 旧工程的纯值自动迁移为显示语言的值。
+    source = { [localization.displayLanguage]: raw };
+  }
+  const out: LocalizedValue = {};
+  for (const language of languages) {
+    if (hasOwnKey(source, language) && source[language] !== undefined) {
+      setRecordKey(out, language, normalizePlainFieldValue(field, source[language], doc));
+    } else {
+      setRecordKey(out, language, clonePlainValue(plainFieldDefaultValue(field, doc)));
+    }
+  }
+  return out;
+}
+
+/** 把任意原始值规范化为字段值（含多语言 / 数组 / 字典清洗）。 */
+export function normalizeFieldValue(field: FieldDef, raw: unknown, doc: LoomDoc): FieldValue {
+  if (isLocalizedField(field)) return normalizeLocalizedFieldMap(field, raw, doc);
+  return normalizePlainFieldValue(field, raw, doc);
+}
+
+/** 字段默认值；多语言字段返回所有已启用语言的默认值映射。 */
+export function fieldDefaultValue(field: FieldDef, doc: LoomDoc): FieldValue {
+  if (isLocalizedField(field)) return localizedDefaultMap(field, doc);
+  return plainFieldDefaultValue(field, doc);
+}
+
+/**
+ * 多语言字段的完整语言映射（按 doc.localization.languages 规范化）；
+ * 缺失的语言使用字段默认值。非多语言字段返回仅含显示语言的单键映射。
+ */
+export function localizedValueMap(field: FieldDef, raw: unknown, doc: LoomDoc): LocalizedValue {
+  const localization = normalizeLocalization(doc?.localization);
+  if (!isLocalizedField(field)) {
+    const out: LocalizedValue = {};
+    setRecordKey(out, localization.displayLanguage, normalizePlainFieldValue(field, raw, doc));
+    return out;
+  }
+  return normalizeLocalizedFieldMap(field, raw, doc);
+}
+
+/**
+ * 读取多语言字段在指定语言下的值。
+ * 回退顺序：请求语言（缺省为 displayLanguage）→ displayLanguage → 第一个配置语言 →
+ * 任意已有语言 → 字段默认值。非多语言字段直接规范化原值。
+ */
+export function localizedValueFor(field: FieldDef, raw: unknown, doc: LoomDoc, language?: string): FieldValue {
+  const localization = normalizeLocalization(doc?.localization);
+  if (!isLocalizedField(field)) return normalizePlainFieldValue(field, raw, doc);
+  const requested = typeof language === 'string' && language.trim() ? language.trim() : localization.displayLanguage;
+  if (raw === undefined || raw === null) return clonePlainValue(plainFieldDefaultValue(field, doc));
+  if (isLocalizedFieldValue(field, raw, doc)) {
+    const source = raw;
+    const candidates: string[] = [];
+    const pushCandidate = (code: string): void => {
+      if (code && !candidates.includes(code)) candidates.push(code);
+    };
+    pushCandidate(requested);
+    pushCandidate(localization.displayLanguage);
+    pushCandidate(localization.languages[0] ?? '');
+    for (const key of Object.keys(source)) pushCandidate(key);
+    for (const code of candidates) {
+      if (hasOwnKey(source, code) && source[code] !== undefined && source[code] !== null) {
+        return normalizePlainFieldValue(field, source[code], doc);
+      }
+    }
+    return clonePlainValue(plainFieldDefaultValue(field, doc));
+  }
+  // 旧纯值：视为显示语言的值。
+  return normalizePlainFieldValue(field, raw, doc);
+}
+
+/**
+ * 把多语言字段在指定语言下的值写回完整语言映射。
+ * 保留其它已启用语言的旧值，缺失的语言补默认值；旧纯值先迁移到显示语言。
+ */
+export function withLocalizedValue(
+  field: FieldDef,
+  raw: unknown,
+  doc: LoomDoc,
+  language: string,
+  value: unknown,
+): LocalizedValue {
+  const localization = normalizeLocalization(doc?.localization);
+  const languages = localization.languages;
+  const requested = cleanLanguageCode(language) || localization.displayLanguage;
+  let source: Record<string, unknown>;
+  if (isLocalizedFieldValue(field, raw, doc)) {
+    source = raw;
+  } else if (raw === undefined || raw === null) {
+    source = {};
+  } else {
+    source = { [localization.displayLanguage]: raw };
+  }
+  const out: LocalizedValue = {};
+  for (const code of languages) {
+    if (code === requested) {
+      setRecordKey(out, code, normalizePlainFieldValue(field, value, doc));
+    } else if (hasOwnKey(source, code) && source[code] !== undefined && source[code] !== null) {
+      setRecordKey(out, code, normalizePlainFieldValue(field, source[code], doc));
+    } else {
+      setRecordKey(out, code, clonePlainValue(plainFieldDefaultValue(field, doc)));
+    }
+  }
+  if (!languages.includes(requested)) {
+    setRecordKey(out, requested, normalizePlainFieldValue(field, value, doc));
+  }
+  return out;
 }
 
 function formatDecimal(value: number): string {
@@ -579,6 +948,11 @@ export function formatScalarValue(spec: ScalarSpec, value: ScalarValue, doc: Loo
     }
     case 'file':
       return typeof value === 'string' && value ? toForwardSlashes(value) : '';
+    case 'color': {
+      const fallback = normalizeColor(spec.default, '#ffffff');
+      if (typeof value !== 'string' || !value.trim()) return fallback;
+      return normalizeColor(value.trim(), fallback);
+    }
     default:
       return '';
   }
@@ -592,8 +966,7 @@ function formatDictEntry(field: DictSpec, key: string, value: ScalarValue, doc: 
   return `${key} ${text}`;
 }
 
-/** 字段的人类可读文本（卡片 / 表格摘要）。 */
-export function formatFieldValue(field: FieldDef, value: unknown, doc: LoomDoc): string {
+function formatPlainFieldValue(field: FieldDef, value: unknown, doc: LoomDoc): string {
   if (field.type === 'array') {
     if (!Array.isArray(value) || value.length === 0) return '';
     return value
@@ -609,6 +982,18 @@ export function formatFieldValue(field: FieldDef, value: unknown, doc: LoomDoc):
       .join('、');
   }
   return formatScalarValue(field, value as ScalarValue, doc);
+}
+
+/**
+ * 字段的人类可读文本（卡片 / 表格摘要）。
+ * 多语言字段按 `language`（缺省为显示语言）取值后格式化。
+ */
+export function formatFieldValue(field: FieldDef, value: unknown, doc: LoomDoc, language?: string): string {
+  if (isLocalizedField(field)) {
+    const resolved = localizedValueFor(field, value, doc, language);
+    return formatPlainFieldValue(field, resolved, doc);
+  }
+  return formatPlainFieldValue(field, value, doc);
 }
 
 /* ── 默认字段 ─────────────────────────────────────────────── */
@@ -629,13 +1014,15 @@ export function makeDefaultField(name: string, type: FieldType, doc: LoomDoc, ow
     case 'decimal':
       return { ...defaultDecimalSpec(), name };
     case 'string':
-      return { ...defaultStringSpec(), name };
+      return { ...defaultStringSpec(), name, localized: true };
     case 'boolean':
       return { ...defaultBooleanSpec(), name };
     case 'enum':
       return { ...defaultEnumSpec(defaultEnumTarget(doc, ownerTypeName)), name };
     case 'file':
       return { ...defaultFileSpec(), name };
+    case 'color':
+      return { ...defaultColorSpec(), name };
     case 'array':
       return {
         type: 'array',
@@ -672,6 +1059,24 @@ function checkDisplayName(rawName: string, label: string, maxLength: number): st
   return null;
 }
 
+/**
+ * 名称是否为纯整数 / 小数字面量（例如 "100"、"1.5"、"-2"、"1e3"）。
+ * 枚举类型名与字段名会作为 JSON 对象键与代码标识使用，禁止纯数字，
+ * 避免语义混淆与 JS 对象键序问题。
+ */
+export function isNumericDisplayName(rawName: string): boolean {
+  const name = typeof rawName === 'string' ? rawName.trim() : '';
+  if (!name) return false;
+  return Number.isFinite(Number(name));
+}
+
+function checkNonNumericName(rawName: string, label: string): string | null {
+  if (isNumericDisplayName(rawName)) {
+    return `${label}名称不能是纯数字（整数或小数）`;
+  }
+  return null;
+}
+
 /** 元素名称校验；`editingName` 为正在改名的旧名称（重名检查时排除自身）。 */
 export function validateElementName(
   doc: LoomDoc,
@@ -695,6 +1100,8 @@ export function validateFieldName(typeOrFields: EnumType | FieldDef[], rawName: 
   const fields = Array.isArray(typeOrFields) ? typeOrFields : typeOrFields.fields;
   const basic = checkDisplayName(rawName, '字段', 60);
   if (basic) return basic;
+  const numericError = checkNonNumericName(rawName, '字段');
+  if (numericError) return numericError;
   const name = rawName.trim();
   if (fields.some((field) => field.name === name && field.name !== editingName)) {
     return `同一枚举类型下已有字段「${name}」`;
@@ -789,6 +1196,12 @@ function checkScalarDefault(
     }
     case 'file': {
       if (typeof raw !== 'string') fail(`${label}的默认值必须是路径文本`);
+      return;
+    }
+    case 'color': {
+      if (typeof raw !== 'string' || !isValidColorString(raw)) {
+        fail(`${label}的默认值必须是合法颜色（例如 #ffffff）`);
+      }
       return;
     }
     default:
@@ -897,6 +1310,18 @@ function validateScalarSpecConfig(
       if (typeof spec.default !== 'string') fail(`${label}的默认值必须是路径文本`);
       return;
     }
+    case 'color': {
+      if (typeof spec.default !== 'string' || !isValidColorString(spec.default)) {
+        fail(`${label}的默认颜色格式不合法，请使用 #rrggbb 或 #rrggbbaa`);
+      }
+      if (!Array.isArray(spec.swatches)) fail(`${label}的参考颜色列表不合法`);
+      for (const swatch of spec.swatches) {
+        if (typeof swatch !== 'string' || !isValidColorString(swatch)) {
+          fail(`${label}的参考颜色「${String(swatch)}」格式不合法，请使用 #rrggbb 或 #rrggbbaa`);
+        }
+      }
+      return;
+    }
     default:
       fail(`${label}的类型不合法`);
   }
@@ -917,6 +1342,7 @@ function validateFieldDef(
     case 'boolean':
     case 'enum':
     case 'file':
+    case 'color':
       validateScalarSpecConfig(field, doc, label, context);
       return;
     case 'array': {
@@ -989,6 +1415,35 @@ function validateFieldDef(
   }
 }
 
+function validateIconConfig(raw: unknown, label: string): void {
+  if (raw === undefined || raw === null) return;
+  if (!isPlainObject(raw)) fail(`${label}配置不合法`);
+  if (raw.source !== 'library' && raw.source !== 'file') {
+    fail(`${label}的来源只能是图标库或本地文件`);
+  }
+  if (typeof raw.value !== 'string' || !raw.value.trim()) fail(`${label}不能为空`);
+  if (CONTROL_CHAR_PATTERN.test(raw.value)) fail(`${label}不能包含控制字符`);
+  if (raw.value.trim().length > 200) fail(`${label}内容过长`);
+}
+
+function validateCardStyleConfig(raw: unknown): void {
+  if (raw === undefined || raw === null) return;
+  if (!isPlainObject(raw)) fail('卡片样式配置不合法');
+  const checkRange = (value: unknown, min: number, max: number, label: string): void => {
+    if (value === undefined || value === null) return;
+    if (!isFiniteNumber(value)) fail(`${label}需要填写有效数字`);
+    if (value < min || value > max) fail(`${label}需要在 ${min} 到 ${max} 之间`);
+  };
+  checkRange(raw.width, CARD_STYLE_LIMITS.width.min, CARD_STYLE_LIMITS.width.max, '卡片宽度');
+  checkRange(raw.height, CARD_STYLE_LIMITS.height.min, CARD_STYLE_LIMITS.height.max, '卡片高度');
+  checkRange(raw.radius, CARD_STYLE_LIMITS.radius.min, CARD_STYLE_LIMITS.radius.max, '卡片圆角');
+  if (raw.color !== undefined && raw.color !== null && raw.color !== '') {
+    if (!isValidColorString(raw.color)) {
+      fail('卡片主色格式不合法，请使用 #rrggbb 或 #rrggbbaa');
+    }
+  }
+}
+
 /**
  * 校验一个枚举类型的完整配置（不含元素值与 builtin 标记）。
  * 非法时抛带中文原因的 LoomError；成功时返回 void。
@@ -997,6 +1452,8 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
   if (!meta || typeof meta !== 'object') fail('枚举类型配置不合法');
   const basic = checkDisplayName(String(meta.name ?? ''), '枚举类型', 60);
   if (basic) fail(basic);
+  const numericTypeError = checkNonNumericName(String(meta.name ?? ''), '枚举类型');
+  if (numericTypeError) fail(numericTypeError);
   const name = meta.name.trim();
 
   const editingType = editingTypeName !== null ? getType(doc, editingTypeName) : undefined;
@@ -1005,6 +1462,9 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
     fail(`已有同名枚举类型「${name}」`);
   }
   if (typeof meta.card !== 'boolean') fail('枚举类型的卡片显示开关必须是布尔值');
+  if (typeof meta.primary !== 'boolean') fail('枚举类型的「在一级菜单中显示」开关必须是布尔值');
+  validateIconConfig(meta.icon, '类型图标');
+  validateCardStyleConfig(meta.cardStyle);
   if (!Array.isArray(meta.fields)) fail('枚举类型的字段列表不合法');
   if (!Array.isArray(meta.cardFields)) fail('枚举类型的卡片显示字段列表不合法');
 
@@ -1013,10 +1473,15 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
     if (!field || typeof field !== 'object') fail('字段配置不合法');
     const basicField = checkDisplayName(String(field.name ?? ''), '字段', 60);
     if (basicField) fail(basicField);
+    const numericFieldError = checkNonNumericName(String(field.name ?? ''), '字段');
+    if (numericFieldError) fail(numericFieldError);
     const fieldName = field.name.trim();
     if (seen.has(fieldName)) fail(`同一枚举类型下已有字段「${fieldName}」`);
     seen.add(fieldName);
     if (!FIELD_TYPES.includes(field.type)) fail(`字段「${fieldName}」的类型不合法`);
+    if (field.localized !== undefined && typeof field.localized !== 'boolean') {
+      fail(`字段「${fieldName}」的多语言开关必须是布尔值`);
+    }
     validateFieldDef(field, doc, name, editingTypeName);
   }
 
@@ -1091,8 +1556,10 @@ export function createBuiltinType(typeName: string): EnumType | null {
     name: typeName,
     builtin: true,
     card: PRIMARY_TYPE_NAMES.includes(typeName),
+    primary: PRIMARY_TYPE_NAMES.includes(typeName),
+    icon: builtinTypeIcon(typeName),
     cardFields: builtinCardFieldsFor(typeName),
-    fields: builtinFieldsFor(typeName),
+    fields: builtinFieldsFor(typeName).map((field) => ensureFieldLocalized(field)),
     elements: {},
     elementOrder: [],
   };

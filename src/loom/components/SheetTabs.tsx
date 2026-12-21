@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { SheetMeta } from '../types';
 import { useLiftReorder } from '../useLiftReorder';
 import { Icon } from '../Icon';
+import { useT } from '../i18n';
 
 interface SheetTabsProps {
   sheets: SheetMeta[];
@@ -27,6 +28,7 @@ export function SheetTabs({
   onRemove,
   onReorder,
 }: SheetTabsProps) {
+  const t = useT();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const [overflowing, setOverflowing] = useState(false);
@@ -143,7 +145,13 @@ export function SheetTabs({
   }, [activeSheetId, sheets.length, overflowing]);
 
   const addButton = (
-    <button type="button" className="sheet-tab-add" onClick={onAdd} aria-label="新建标签页" title="新建标签页">
+    <button
+      type="button"
+      className="sheet-tab-add"
+      onClick={onAdd}
+      aria-label={t('新建标签页')}
+      title={t('新建标签页')}
+    >
       <Icon name="plus" size={14} />
     </button>
   );
@@ -154,7 +162,7 @@ export function SheetTabs({
       data-sheet-tabs-overflow={overflowing ? 'true' : 'false'}
       ref={shellRef}
     >
-      <div className="sheet-tabs" role="tablist" aria-label="画布页" ref={scrollerRef}>
+      <div className="sheet-tabs" role="tablist" aria-label={t('画布页')} ref={scrollerRef}>
         {orderedSheets.map((sheet) => {
           const active = sheet.id === activeSheetId;
           const lifted = drag?.id === sheet.id;
@@ -187,7 +195,7 @@ export function SheetTabs({
                     }
                   }}
                   onFocus={(event) => event.currentTarget.select()}
-                  aria-label="标签页名称"
+                  aria-label={t('标签页名称')}
                   maxLength={40}
                 />
               ) : (
@@ -201,7 +209,7 @@ export function SheetTabs({
                     onSwitch(sheet.id);
                   }}
                   onDoubleClick={() => beginRename(sheet)}
-                  title={`${sheet.name} · 双击重命名`}
+                  title={t('{name} · 双击重命名', { name: sheet.name })}
                 >
                   {sheet.name}
                 </button>
@@ -211,8 +219,8 @@ export function SheetTabs({
                   type="button"
                   className="sheet-tab-close"
                   onClick={() => onRemove(sheet.id)}
-                  aria-label={`关闭标签页「${sheet.name}」`}
-                  title="关闭这一页"
+                  aria-label={t('关闭标签页「{name}」', { name: sheet.name })}
+                  title={t('关闭这一页')}
                 >
                   <Icon name="close" size={11} />
                 </button>

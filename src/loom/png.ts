@@ -21,9 +21,7 @@ import { elementRefKey } from './types';
 import {
   CARD_HEAD_H,
   CARD_ROW_H,
-  TABLE_FIRST_COL_W,
   TABLE_HEAD_H,
-  TABLE_ROW_H,
   cardSize,
   computeArrowGeometry,
   effectiveCardFields,
@@ -31,8 +29,10 @@ import {
   sheetArrows,
   sheetBounds,
   tableColumnLefts,
+  tableColumnWidths,
+  tableFirstColWidth,
   tableRect,
-  visibleTableColumnWidths,
+  tableRowHeights,
   visibleTableColumns,
   visibleTableRows,
   type ArrowGeometry,
@@ -294,12 +294,47 @@ function formatScalar(spec: ScalarSpec, raw: unknown): string {
       const parts = normalized.split('/');
       return parts[parts.length - 1] || normalized;
     }
+    case 'color':
+      return typeof raw === 'string' && raw.length > 0 ? raw : '—';
     default:
       return '—';
   }
 }
 
-function formatFieldValue(field: FieldDef, value: FieldValue | undefined): string {
+/**
+ * 本地解析多语言值（不依赖 schema.ts）：显示语言 → 项目第一个语言 → 任意已有语言。
+ * 非多语言字段原样返回；对坏数据保持防御。
+ */
+function displayValue(
+  field: FieldDef,
+  value: FieldValue | undefined,
+  language: string | undefined,
+  fallbackLanguages: string[] | undefined,
+): FieldValue | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const localized = field.type === 'string' || field.localized === true;
+  if (!localized) return value;
+  const record = value as Record<string, unknown>;
+  const candidates = [
+    language,
+    ...(Array.isArray(fallbackLanguages) ? fallbackLanguages : []),
+    ...Object.keys(record),
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || !candidate) continue;
+    if (!hasOwn(record, candidate)) continue;
+    return record[candidate] as FieldValue;
+  }
+  return undefined;
+}
+
+function formatFieldValue(
+  field: FieldDef,
+  value: FieldValue | undefined,
+  language?: string,
+  fallbackLanguages?: string[],
+): string {
+  value = displayValue(field, value, language, fallbackLanguages);
   if (value === undefined || value === null) return '—';
   if (field.type === 'array') {
     if (!Array.isArray(value) || value.length === 0) return '—';
@@ -331,12 +366,19 @@ function drawCard(
   values: Record<string, FieldValue>,
   palette: PngPalette,
   theme: 'light' | 'dark',
+  language: string | undefined,
+  languages: string[] | undefined,
 ): void {
   const size = cardSize(type);
   const fields = effectiveCardFields(type);
-  const accent = typeAccent(type.name);
+  const style = type.cardStyle;
+  const accent =
+    style && typeof style.color === 'string' && /^#?[0-9a-f]{6,8}$/i.test(style.color.trim())
+      ? (style.color.trim().startsWith('#') ? style.color.trim() : `#${style.color.trim()}`)
+      : typeAccent(type.name);
   const barColor = accentBar(accent, theme);
-  const radius = 12;
+  const rawRadius = style ? Number(style.radius) : NaN;
+  const radius = Number.isFinite(rawRadius) ? Math.max(0, Math.min(64, rawRadius)) : 12;
 
   ctx.save();
   ctx.shadowColor = palette.cardShadow;
@@ -382,7 +424,7 @@ function drawCard(
     }
     const baseline = rowTop + 15;
     drawText(ctx, field.name, x + 14, baseline, font(500, 10.5), palette.fieldLabel, 'left', 82);
-    const valueText = formatFieldValue(field, values[field.name]);
+    const valueText = formatFieldValue(field, values[field.name], language, languages);
     drawText(
       ctx,
       valueText,
@@ -410,16 +452,24 @@ function drawTable(
   type: EnumType | undefined,
   palette: PngPalette,
   theme: 'light' | 'dark',
+  language: string | undefined,
+  languages: string[] | undefined,
 ): void {
   const rect = tableRect(table, type);
   if (rect.w <= 0 || rect.h <= 0) return;
   const columns = visibleTableColumns(table, type);
-  const columnWidths = visibleTableColumnWidths(table, type);
+  const columnWidths = tableColumnWidths(table, type);
   const columnLefts = tableColumnLefts(table, type);
+  const firstColWidth = tableFirstColWidth(table);
   const rows = visibleTableRows(table, type);
-  const bodyHeight = Math.max(0, rect.h - TABLE_HEAD_H);
-  const rowCapacity = Math.max(0, Math.floor(bodyHeight / TABLE_ROW_H));
-  const drawnRows = Math.min(rows.length, rowCapacity);
+  const rowHeights = tableRowHeights(table, type);
+  const rowTops: number[] = [];
+  let contentHeight = 0;
+  for (let row = 0; row < rows.length; row += 1) {
+    rowTops.push(contentHeight);
+    contentHeight += rowHeights[row] ?? 0;
+  }
+  const drawnRows = rows.length;
   const accent = accentBar(typeAccent(table.enumType), theme);
   const radius = 10;
 
@@ -440,7 +490,7 @@ function drawTable(
   ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
   // 第一列（元素名）底色
   ctx.fillStyle = palette.tableFirstCol;
-  ctx.fillRect(rect.x, rect.y + TABLE_HEAD_H, TABLE_FIRST_COL_W, rect.h - TABLE_HEAD_H);
+  ctx.fillRect(rect.x, rect.y + TABLE_HEAD_H, firstColWidth, rect.h - TABLE_HEAD_H);
   // 表头
   ctx.fillStyle = palette.tableHead;
   ctx.fillRect(rect.x, rect.y, rect.w, TABLE_HEAD_H);
@@ -451,7 +501,12 @@ function drawTable(
   for (let row = 0; row < drawnRows; row += 1) {
     if (row % 2 === 1) {
       ctx.fillStyle = palette.tableAltRow;
-      ctx.fillRect(rect.x, rect.y + TABLE_HEAD_H + row * TABLE_ROW_H, rect.w, TABLE_ROW_H);
+      ctx.fillRect(
+        rect.x,
+        rect.y + TABLE_HEAD_H + rowTops[row],
+        rect.w,
+        rowHeights[row] ?? 0,
+      );
     }
   }
 
@@ -467,7 +522,7 @@ function drawTable(
     ctx.lineTo(lineX, rect.y + rect.h);
   }
   for (let row = 1; row <= drawnRows; row += 1) {
-    const lineY = rect.y + TABLE_HEAD_H + row * TABLE_ROW_H + 0.5;
+    const lineY = rect.y + TABLE_HEAD_H + (rowTops[row] ?? contentHeight) + 0.5;
     ctx.moveTo(rect.x, lineY);
     ctx.lineTo(rect.x + rect.w, lineY);
   }
@@ -483,7 +538,7 @@ function drawTable(
     font(600, 10.5),
     palette.tableHeadText,
     'left',
-    TABLE_FIRST_COL_W - 24,
+    Math.max(0, firstColWidth - 24),
   );
   columns.forEach((columnName, index) => {
     const cellX = rect.x + columnLefts[index];
@@ -501,8 +556,9 @@ function drawTable(
 
   // 行数据
   for (let row = 0; row < drawnRows; row += 1) {
-    const rowTop = rect.y + TABLE_HEAD_H + row * TABLE_ROW_H;
-    const baseline = rowTop + 21;
+    const rowHeight = rowHeights[row] ?? 0;
+    const rowTop = rect.y + TABLE_HEAD_H + rowTops[row];
+    const baseline = rowTop + Math.min(rowHeight - 11, Math.max(14, rowHeight / 2 + 4));
     const elementName = rows[row];
     drawText(
       ctx,
@@ -512,13 +568,13 @@ function drawTable(
       font(500, 11.5),
       palette.tableRowText,
       'left',
-      TABLE_FIRST_COL_W - 24,
+      Math.max(0, firstColWidth - 24),
     );
     const element = type && hasOwn(type.elements, elementName) ? type.elements[elementName] : undefined;
     columns.forEach((columnName, index) => {
       const field = type?.fields.find((candidate) => candidate.name === columnName);
       const raw = element ? element.values[columnName] : undefined;
-      const text = field ? formatFieldValue(field, raw) : '—';
+      const text = field ? formatFieldValue(field, raw, language, languages) : '—';
       const numeric = field?.type === 'integer' || field?.type === 'decimal';
       const cellX = rect.x + columnLefts[index];
       const cellWidth = columnWidths[index];
@@ -606,6 +662,13 @@ function renderSheetCanvas(doc: LoomDoc, sheet: SheetMeta, theme: 'light' | 'dar
   const palette = theme === 'light' ? LIGHT_PALETTE : DARK_PALETTE;
   const typeByName = new Map<string, EnumType>();
   for (const type of doc.types) typeByName.set(type.name, type);
+  const localization = doc.localization;
+  const language =
+    localization && typeof localization.displayLanguage === 'string'
+      ? localization.displayLanguage
+      : undefined;
+  const languages =
+    localization && Array.isArray(localization.languages) ? localization.languages : undefined;
 
   const arrows = sheetArrows(doc, sheet);
   const arrowPairKeys = new Set(
@@ -729,13 +792,13 @@ function renderSheetCanvas(doc: LoomDoc, sheet: SheetMeta, theme: 'light' | 'dar
       const rect = elementRect(sheet, type, name);
       if (!rect) continue;
       const element = type.elements[name];
-      drawCard(ctx, rect.x, rect.y, type, name, element.values, palette, theme);
+      drawCard(ctx, rect.x, rect.y, type, name, element.values, palette, theme, language, languages);
     }
   }
 
   // 表格是视图，画在卡片之上。
   for (const table of sheet.tables) {
-    drawTable(ctx, table, typeByName.get(table.enumType), palette, theme);
+    drawTable(ctx, table, typeByName.get(table.enumType), palette, theme, language, languages);
   }
 
   return canvas;

@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────────────────────
-   配方织机 v2 · 无限画布 / 元素卡片 / 引用箭头 / 创建菜单
+   GraphCraft v2 · 无限画布 / 元素卡片 / 引用箭头 / 创建菜单
 
    只放 ui-canvas 自己的样式；旧 styles.css / workspace.css 不动。
    类名前缀：loom-canvas- / loom-el- / loom-menu / loom-arrow / loom-ref / loom-connect。
@@ -93,7 +93,7 @@
   overflow: hidden;
   /* 不用 border：高度必须严格等于 38 + 22n，描边用 inset box-shadow。 */
   border: 0;
-  border-radius: 16px;
+  border-radius: var(--card-radius, 12px);
   background:
     radial-gradient(240px 110px at 28px 0, color-mix(in srgb, var(--type-color, #7dd3fc) 14%, transparent), transparent 70%),
     linear-gradient(180deg, #1b202b 0%, #131821 100%);
@@ -170,6 +170,7 @@
 
 /* 头部固定 38px。 */
 .loom-el-head {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -178,6 +179,26 @@
   height: 38px;
   padding: 4px 12px 0;
   overflow: hidden;
+}
+
+/* 类型 / 元素图标固定在卡片头部右侧，不参与纵向排版（头部高度固定 38px）。 */
+.loom-el-icon {
+  position: absolute;
+  top: 50%;
+  right: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: -8px;
+  color: var(--type-color, #7dd3fc);
+  opacity: 0.9;
+}
+
+.loom-el-icon .icon-display {
+  width: 100%;
+  height: 100%;
 }
 
 .loom-el-eyebrow {
@@ -193,6 +214,7 @@
   text-transform: uppercase;
   white-space: nowrap;
   text-overflow: ellipsis;
+  padding-right: 22px;
 }
 
 .loom-el-name {
@@ -207,6 +229,7 @@
   letter-spacing: 0.01em;
   white-space: nowrap;
   text-overflow: ellipsis;
+  padding-right: 22px;
 }
 
 .loom-el-fields {

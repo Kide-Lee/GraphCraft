@@ -1,7 +1,7 @@
 /**
  * Electron 的 preload.cjs 注入的桌面桥接接口（应用只运行在 Electron 中）。
  */
-interface RecipeLoomWindowControls {
+interface GraphCraftWindowControls {
   minimize(): void;
   toggleMaximize(): void;
   close(): void;
@@ -9,7 +9,7 @@ interface RecipeLoomWindowControls {
   onMaximizedChange(listener: (maximized: boolean) => void): () => void;
 }
 
-interface RecipeLoomFileApi {
+interface GraphCraftFileApi {
   /** 弹出系统文件选择器；返回正斜杠路径，取消返回 null。 */
   pickFile(options?: {
     title?: string;
@@ -27,10 +27,10 @@ interface RecipeLoomFileApi {
   defaultProjectDir(): Promise<string>;
 }
 
-interface RecipeLoomDesktopApi {
+interface GraphCraftDesktopApi {
   readonly isDesktop: true;
-  windowControls: RecipeLoomWindowControls;
-  files: RecipeLoomFileApi;
+  windowControls: GraphCraftWindowControls;
+  files: GraphCraftFileApi;
   /** 通过系统选择器打开一个 .json 工程，返回正斜杠路径与 UTF-8 文本；取消返回 null。 */
   openProject(): Promise<{ path: string; text: string } | null>;
   /** 先选择导出位置，取得一次性 token；取消返回 null。 */
@@ -49,5 +49,5 @@ interface RecipeLoomDesktopApi {
 }
 
 interface Window {
-  recipeLoom: RecipeLoomDesktopApi;
+  graphCraft: GraphCraftDesktopApi;
 }

@@ -1,4 +1,5 @@
 import { Icon } from '../Icon';
+import { useT } from '../i18n';
 
 export function EmptyState({
   onCreate,
@@ -11,6 +12,7 @@ export function EmptyState({
   allHidden?: boolean;
   onShowAll?: () => void;
 }) {
+  const t = useT();
   return (
     <div className="empty-state">
       <div className="empty-card">
@@ -54,39 +56,41 @@ export function EmptyState({
           </svg>
         </div>
         <div className="panel-eyebrow">{allHidden ? 'HIDDEN CARDS' : 'START WEAVING'}</div>
-        <h2>{allHidden ? '这一页的卡片都已隐藏' : '画布还空着，右键放下一张卡片'}</h2>
+        <h2>{allHidden ? t('这一页的卡片都已隐藏') : t('画布还空着，右键放下一张卡片')}</h2>
         <p>
           {allHidden
-            ? '它们还好好地在左侧列表里。点一下眼睛，就能重新显示在画布上。'
-            : '卡片来自左侧的枚举类型；也可以右键空白处，新建卡片或一张表格。'}
+            ? t('它们还好好地在左侧列表里。点一下眼睛，就能重新显示在画布上。')
+            : t('卡片来自左侧的枚举类型；也可以右键空白处，新建卡片或一张表格。')}
         </p>
         <div className="empty-actions">
           {allHidden ? (
             <>
               <button type="button" className="btn btn-primary btn-lg" onClick={onShowAll}>
                 <Icon name="eye" size={17} />
-                显示这一页已有内容
+                {t('显示这一页已有内容')}
               </button>
               <button type="button" className="btn btn-subtle btn-lg" onClick={onCreate}>
                 <Icon name="plus" size={16} />
-                再新建一张卡片
+                {t('再新建一张卡片')}
               </button>
             </>
           ) : (
             <>
               <button type="button" className="btn btn-primary btn-lg" onClick={onCreate}>
                 <Icon name="plus" size={17} strokeWidth={2.1} />
-                新建第一张卡片
+                {t('新建第一张卡片')}
               </button>
               <button type="button" className="btn btn-subtle btn-lg" onClick={onLoadSample}>
                 <Icon name="factory" size={16} />
-                加载示例工程
+                {t('加载示例工程')}
               </button>
             </>
           )}
         </div>
         <span className="empty-hint">
-          {allHidden ? '隐藏只是从画布上收起，元素数据和引用关系都还在。' : '右键画布空白处可新建卡片，或新建一张「枚举 × 字段」表格'}
+          {allHidden
+            ? t('隐藏只是从画布上收起，元素数据和引用关系都还在。')
+            : t('右键画布空白处可新建卡片，或新建一张「枚举 × 字段」表格')}
         </span>
       </div>
     </div>

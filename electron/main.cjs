@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 配方织机 · Recipe Loom — Electron 主进程。
+ * GraphCraft — Electron 主进程。
  *
  * 渲染层是 src/ 下的 React 应用，由 Vite 构建到 dist/index.html；
  * Electron 只加载本地构建产物，不启动任何开发服务器。
@@ -22,14 +22,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 
-const APP_ID = 'com.recipeloom.app';
-const APP_TITLE = '配方织机 · Recipe Loom';
+const APP_ID = 'com.graphcraft.app';
+const APP_TITLE = 'GraphCraft';
 const MAX_EXPORT_BYTES = 256 * 1024 * 1024;
 const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
 
 // 冒烟测试或便携数据目录可以在启动前覆盖 userData 位置。
-if (process.env.RECIPE_LOOM_USER_DATA_DIR) {
-  app.setPath('userData', path.resolve(process.env.RECIPE_LOOM_USER_DATA_DIR));
+if (process.env.GRAPHCRAFT_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.GRAPHCRAFT_USER_DATA_DIR));
 }
 
 const appRoot = app.getAppPath();
@@ -39,7 +39,7 @@ const distDir = path.join(appRoot, 'dist');
 const indexPath = path.join(distDir, 'index.html');
 
 const EXPORT_SPECS = {
-  json: { extension: 'json', title: '导出 JSON 文件', filterName: 'Recipe Loom JSON 文件' },
+  json: { extension: 'json', title: '导出 JSON 文件', filterName: 'GraphCraft JSON 文件' },
   png: { extension: 'png', title: '导出 PNG 高清图', filterName: 'PNG 图片' },
 };
 
@@ -94,7 +94,7 @@ function sanitizeExportName(raw, extension) {
   let stem = typeof raw === 'string' ? raw : '';
   stem = stem.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
   if (stem.toLowerCase().endsWith(suffix)) stem = stem.slice(0, -suffix.length);
-  stem = stem.replace(/[. ]+$/g, '').trim().slice(0, 120) || 'recipe-loom';
+  stem = stem.replace(/[. ]+$/g, '').trim().slice(0, 120) || 'graphcraft';
   return `${stem}${suffix}`;
 }
 
@@ -132,7 +132,7 @@ function registerIpc() {
   /** 新渲染层先选导出路径、再让主进程校验 token 后写入，便于导出前按新目录重定位文件地址。 */
   const pendingExports = new Map();
 
-  ipcMain.handle('recipe-loom:prepare-export', async (event, rawOptions) => {
+  ipcMain.handle('graphcraft:prepare-export', async (event, rawOptions) => {
     const win = windowFor(event);
     if (!win) throw new Error('不允许从当前页面导出文件');
     const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
@@ -157,7 +157,7 @@ function registerIpc() {
     return { token, filePath: forwardSlashes(result.filePath) };
   });
 
-  ipcMain.handle('recipe-loom:write-export', async (event, rawPayload) => {
+  ipcMain.handle('graphcraft:write-export', async (event, rawPayload) => {
     if (!windowFor(event)) throw new Error('不允许从当前页面写入文件');
     const payload = rawPayload && typeof rawPayload === 'object' ? rawPayload : {};
     const token = typeof payload.token === 'string' ? payload.token : '';
@@ -171,21 +171,21 @@ function registerIpc() {
     try {
       await fs.promises.writeFile(pending.filePath, data);
     } catch (error) {
-      console.error('[recipe-loom] 写入导出文件失败:', error);
+      console.error('[graphcraft] 写入导出文件失败:', error);
       throw new Error('无法写入所选位置，请检查文件夹权限后重试');
     }
     return { saved: true, filePath: forwardSlashes(pending.filePath) };
   });
 
-  ipcMain.handle('recipe-loom:open-project', async (event) => {
+  ipcMain.handle('graphcraft:open-project', async (event) => {
     const win = windowFor(event);
     if (!win) throw new Error('不允许从当前页面打开文件');
     const result = await dialog.showOpenDialog(win, {
-      title: '打开配方织机工程',
+      title: '打开 GraphCraft 工程',
       buttonLabel: '打开',
       properties: ['openFile'],
       filters: [
-        { name: '配方织机 JSON 工程', extensions: ['json'] },
+        { name: 'GraphCraft JSON 工程', extensions: ['json'] },
         { name: '所有文件', extensions: ['*'] },
       ],
     });
@@ -208,7 +208,7 @@ function registerIpc() {
     return { path: forwardSlashes(filePath), text };
   });
 
-  ipcMain.handle('recipe-loom:save-export', async (event, rawOptions) => {
+  ipcMain.handle('graphcraft:save-export', async (event, rawOptions) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) {
       throw new Error('不允许从当前页面保存文件');
     }
@@ -234,7 +234,7 @@ function registerIpc() {
     try {
       await fs.promises.writeFile(result.filePath, data);
     } catch (error) {
-      console.error('[recipe-loom] 写入导出文件失败:', error);
+      console.error('[graphcraft] 写入导出文件失败:', error);
       throw new Error('无法写入所选位置，请检查文件夹权限后重试');
     }
     return { saved: true, filePath: forwardSlashes(result.filePath) };
@@ -244,23 +244,23 @@ function registerIpc() {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return mainWindow;
   };
-  ipcMain.on('recipe-loom:window-minimize', (event) => {
+  ipcMain.on('graphcraft:window-minimize', (event) => {
     windowFor(event)?.minimize();
   });
-  ipcMain.on('recipe-loom:window-toggle-maximize', (event) => {
+  ipcMain.on('graphcraft:window-toggle-maximize', (event) => {
     const win = windowFor(event);
     if (!win) return;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
-  ipcMain.on('recipe-loom:window-close', (event) => {
+  ipcMain.on('graphcraft:window-close', (event) => {
     windowFor(event)?.close();
   });
   ipcMain.handle(
-    'recipe-loom:window-is-maximized',
+    'graphcraft:window-is-maximized',
     (event) => windowFor(event)?.isMaximized() ?? false,
   );
-  ipcMain.on('recipe-loom:toggle-dev-tools', (event) => {
+  ipcMain.on('graphcraft:toggle-dev-tools', (event) => {
     const win = windowFor(event);
     if (!win || win.isDestroyed()) return;
     win.webContents.toggleDevTools();
@@ -270,7 +270,7 @@ function registerIpc() {
    * 文件地址字段使用的窄接口：只提供“选文件 / 选目录 / 查询存在性 / 在文件管理器中显示”
    * 与默认工程目录，不暴露任意文件读写。
    */
-  ipcMain.handle('recipe-loom:pick-file', async (event, rawOptions) => {
+  ipcMain.handle('graphcraft:pick-file', async (event, rawOptions) => {
     const win = windowFor(event);
     if (!win) throw new Error('不允许从当前页面选择文件');
     const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
@@ -297,7 +297,7 @@ function registerIpc() {
     return forwardSlashes(result.filePaths[0]);
   });
 
-  ipcMain.handle('recipe-loom:pick-directory', async (event, rawOptions) => {
+  ipcMain.handle('graphcraft:pick-directory', async (event, rawOptions) => {
     const win = windowFor(event);
     if (!win) throw new Error('不允许从当前页面选择目录');
     const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
@@ -316,7 +316,7 @@ function registerIpc() {
     return forwardSlashes(result.filePaths[0]);
   });
 
-  ipcMain.handle('recipe-loom:path-stat', async (event, rawPath) => {
+  ipcMain.handle('graphcraft:path-stat', async (event, rawPath) => {
     if (!windowFor(event)) throw new Error('不允许从当前页面查询文件');
     const target = readUserPath(rawPath);
     // 渲染层负责把字段值按其根目录解析成绝对路径；这里只接受绝对路径，
@@ -336,7 +336,7 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('recipe-loom:reveal-path', async (event, rawPath) => {
+  ipcMain.handle('graphcraft:reveal-path', async (event, rawPath) => {
     if (!windowFor(event)) throw new Error('不允许从当前页面打开目录');
     const target = readUserPath(rawPath);
     if (!target) return { ok: false, error: '文件路径为空' };
@@ -359,7 +359,7 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('recipe-loom:default-project-dir', async (event) => {
+  ipcMain.handle('graphcraft:default-project-dir', async (event) => {
     if (!windowFor(event)) throw new Error('不允许从当前页面查询默认目录');
     return forwardSlashes(app.getPath('documents'));
   });
@@ -368,7 +368,7 @@ function registerIpc() {
 function showAboutDialog() {
   const options = {
     type: 'info',
-    title: '关于配方织机',
+    title: '关于 GraphCraft',
     message: APP_TITLE,
     detail: [
       `版本 ${app.getVersion()}`,
@@ -401,15 +401,15 @@ function buildApplicationMenu() {
           {
             label: app.name,
             submenu: [
-              { label: '关于配方织机', click: showAboutDialog },
+              { label: '关于 GraphCraft', click: showAboutDialog },
               { type: 'separator' },
               { role: 'services', label: '服务' },
               { type: 'separator' },
-              { role: 'hide', label: '隐藏配方织机' },
+              { role: 'hide', label: '隐藏 GraphCraft' },
               { role: 'hideOthers', label: '隐藏其他' },
               { role: 'unhide', label: '全部显示' },
               { type: 'separator' },
-              { role: 'quit', label: '退出配方织机' },
+              { role: 'quit', label: '退出 GraphCraft' },
             ],
           },
         ]
@@ -418,7 +418,7 @@ function buildApplicationMenu() {
       label: '文件',
       submenu: [
         { role: 'close', label: '关闭窗口' },
-        ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit', label: '退出配方织机' }]),
+        ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit', label: '退出 GraphCraft' }]),
       ],
     },
     {
@@ -461,7 +461,7 @@ function buildApplicationMenu() {
     {
       role: 'help',
       label: '帮助',
-      submenu: [{ label: '关于配方织机', click: showAboutDialog }],
+      submenu: [{ label: '关于 GraphCraft', click: showAboutDialog }],
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -470,7 +470,7 @@ function buildApplicationMenu() {
 function createWindow() {
   if (!fs.existsSync(indexPath)) {
     dialog.showErrorBox(
-      '无法启动配方织机',
+      '无法启动 GraphCraft',
       `找不到构建产物：\n${indexPath}\n\n请在项目目录执行 npm run build 后重试。`,
     );
     app.quit();
@@ -507,7 +507,7 @@ function createWindow() {
   attachNavigationGuards(win.webContents);
   const broadcastWindowState = () => {
     if (win.isDestroyed() || win.webContents.isDestroyed()) return;
-    win.webContents.send('recipe-loom:window-state', win.isMaximized());
+    win.webContents.send('graphcraft:window-state', win.isMaximized());
   };
   win.on('maximize', broadcastWindowState);
   win.on('unmaximize', broadcastWindowState);
@@ -520,15 +520,15 @@ function createWindow() {
   });
   win.webContents.on('did-fail-load', (_event, code, description, validatedUrl, isMainFrame) => {
     if (isMainFrame) {
-      console.error(`[recipe-loom] 页面加载失败 (${code} ${description}): ${validatedUrl}`);
+      console.error(`[graphcraft] 页面加载失败 (${code} ${description}): ${validatedUrl}`);
     }
   });
   win.webContents.on('render-process-gone', (_event, details) => {
-    console.error(`[recipe-loom] 渲染进程退出：${details.reason}`);
+    console.error(`[graphcraft] 渲染进程退出：${details.reason}`);
   });
 
   win.loadFile(indexPath).catch((error) => {
-    console.error('[recipe-loom] 无法加载本地页面:', error);
+    console.error('[graphcraft] 无法加载本地页面:', error);
   });
   return win;
 }
@@ -556,9 +556,9 @@ if (!app.requestSingleInstanceLock()) {
       });
     })
     .catch((error) => {
-      console.error('[recipe-loom] 启动失败:', error);
+      console.error('[graphcraft] 启动失败:', error);
       dialog.showErrorBox(
-        '配方织机启动失败',
+        'GraphCraft 启动失败',
         error instanceof Error ? error.message : String(error),
       );
       app.quit();

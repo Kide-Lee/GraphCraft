@@ -11,6 +11,7 @@ import {
   sameElementRef,
   type AmbiguousPair,
   type ArraySpec,
+  type CardStyle,
   type DecimalSpec,
   type DictKeySpec,
   type DictSpec,
@@ -21,12 +22,16 @@ import {
   type EnumType,
   type EnumTypeMeta,
   type FieldDef,
+  type FieldValue,
   type FieldType,
   type FileSpec,
+  type IconRef,
   type IntegerSpec,
   type LayoutState,
+  type LocalizationConfig,
   type LoomDoc,
   type LoomElement,
+  type LocalizedValue,
   type MutationResult,
   type Point,
   type ReferenceArrow,
@@ -45,29 +50,46 @@ import {
 } from './types';
 import {
   BUILTIN_TYPE_NAMES,
+  CARD_STYLE_LIMITS,
+  DEFAULT_COLOR_SWATCHES,
+  DEFAULT_LOCALIZATION,
   FIELD_TYPES,
   SCALAR_TYPES,
+  TABLE_SIZE_LIMITS,
   builtinCardFields,
+  builtinTypeIcon,
   copyFieldDef,
   copyScalarSpec,
   createBlankDoc,
   createBuiltinType,
   dictValueSpec,
+  ensureFieldLocalized,
   fieldDefaultValue,
+  fieldLanguageCodes,
   formatScalarValue,
   getElement,
   getField,
   getType,
   inferCardFieldsAfterChange,
   isBuiltinTypeName,
+  isValidColorString,
+  isLocalizedField,
+  isLocalizedFieldValue,
+  isLocalizedValue,
   isScalarField,
+  localizedValueFor,
+  normalizeCardStyle,
   normalizeFieldValue,
+  normalizeIconRef,
+  normalizeLocalization,
   normalizeScalarValue,
   orderedElementNames,
   scalarDefaultValue,
   validateElementName,
   validateEnumTypeMeta,
+  withLocalizedValue,
 } from './schema';
+import { normalizeColor } from './color';
 import { isAbsolutePath, joinPath, normalizePath, relativePath, toForwardSlashes } from './paths';
 
 /* ── 通用小工具 ───────────────────────────────────────────── */
@@ -87,6 +109,8 @@ function clonePlain<T>(value: T): T {
 function hasOwnKey(target: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(target, key);
 }
+
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 
 /** 用户可控名字可能等于 `__proto__`：用 defineProperty 建自有属性，避免改到原型。 */
 function setOwnKey(target: Record<string, unknown>, key: string, value: unknown): void {
@@ -305,8 +329,8 @@ export function suggestElementName(doc: LoomDoc, typeName: string, base?: string
   return fitName(stem, ` ${Date.now()}`);
 }
 
-function defaultValueForElement(doc: LoomDoc, type: EnumType): Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> {
-  const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+function defaultValueForElement(doc: LoomDoc, type: EnumType): Record<string, FieldValue> {
+  const values: Record<string, FieldValue> = {};
   for (const field of type.fields) values[field.name] = clonePlain(fieldDefaultValue(field, doc));
   return values;
 }
@@ -404,7 +428,7 @@ function migrateFieldSchemaForElementRename(field: FieldDef, typeName: string, f
   return nextSpec === field ? field : (nextSpec as FieldDef);
 }
 
-function migrateFieldValueForElementRename(
+function migratePlainFieldValueForElementRename(
   field: FieldDef,
   value: unknown,
   typeName: string,
@@ -445,6 +469,28 @@ function migrateFieldValueForElementRename(
   return value;
 }
 
+function migrateFieldValueForElementRename(
+  field: FieldDef,
+  value: unknown,
+  typeName: string,
+  from: string,
+  to: string,
+  doc: LoomDoc,
+): unknown {
+  // 多语言字段：逐语言迁移值映射；旧纯值直接迁移。
+  if (isLocalizedField(field) && isLocalizedFieldValue(field, value, doc)) {
+    let changed = false;
+    const next: Record<string, unknown> = {};
+    for (const [language, languageValue] of Object.entries(value)) {
+      const migrated = migratePlainFieldValueForElementRename(field, languageValue, typeName, from, to);
+      if (migrated !== languageValue) changed = true;
+      next[language] = migrated;
+    }
+    return changed ? next : value;
+  }
+  return migratePlainFieldValueForElementRename(field, value, typeName, from, to);
+}
+
 export function renameElement(state: EditorSnapshot, typeName: string, from: string, to: string): MutationResult {
   const oldType = getType(state.doc, typeName);
   if (!oldType) throw new LoomError(`枚举类型「${typeName}」不存在`);
@@ -465,12 +511,12 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
           renamed[name] = element;
           continue;
         }
-        const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+        const values: Record<string, FieldValue> = {};
         for (const [fieldName, rawValue] of Object.entries(element.values)) {
           const field = nextFields.find((item) => item.name === fieldName);
           values[fieldName] = field
-            ? (migrateFieldValueForElementRename(field, rawValue, typeName, from, nextName) as ScalarValue)
-            : (rawValue as ScalarValue);
+            ? (migrateFieldValueForElementRename(field, rawValue, typeName, from, nextName, state.doc) as FieldValue)
+            : rawValue;
         }
         renamed[nextName] = { ...element, values };
       }
@@ -480,12 +526,12 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
       const nextElementsMap: Record<string, LoomElement> = {};
       for (const [name, element] of Object.entries(type.elements)) {
         let valuesChanged = false;
-        const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+        const values: Record<string, FieldValue> = {};
         for (const field of nextFields) {
           const rawValue = element.values[field.name];
-          const nextValue = migrateFieldValueForElementRename(field, rawValue, typeName, from, nextName);
+          const nextValue = migrateFieldValueForElementRename(field, rawValue, typeName, from, nextName, state.doc);
           if (nextValue !== rawValue) valuesChanged = true;
-          values[field.name] = nextValue as ScalarValue;
+          values[field.name] = nextValue as FieldValue;
         }
         if (valuesChanged) {
           elementsChanged = true;
@@ -537,7 +583,16 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
         }
         return name;
       });
-      return changed ? { ...table, rowOrder, hiddenRows } : table;
+      let rowHeights = table.rowHeights;
+      if (table.rowHeights && from in table.rowHeights) {
+        changed = true;
+        const rebuilt: Record<string, number> = {};
+        for (const [name, height] of Object.entries(table.rowHeights)) {
+          rebuilt[name === from ? nextName : name] = height;
+        }
+        rowHeights = rebuilt;
+      }
+      return changed ? { ...table, rowOrder, hiddenRows, ...(rowHeights ? { rowHeights } : {}) } : table;
     });
     if (nextVisibleNames === visibleNames && nextPositions === sheet.positions && nextTables === sheet.tables) {
       return sheet;
@@ -614,33 +669,23 @@ function cleanFieldSpecForDeletedElement(field: FieldDef, typeName: string, name
 export function countReferences(doc: LoomDoc, typeName: string, elementName: string): number {
   let count = 0;
   for (const type of doc.types) {
-    for (const field of type.fields) {
-      if (field.type === 'enum') {
-        if (field.enumType !== typeName) continue;
-        for (const element of Object.values(type.elements)) {
-          if (element.values[field.name] === elementName) count += 1;
-        }
-        continue;
-      }
-      if (field.type === 'array') {
-        if (field.element.type !== 'enum' || field.element.enumType !== typeName) continue;
-        for (const element of Object.values(type.elements)) {
-          const value = element.values[field.name];
-          if (!Array.isArray(value)) continue;
-          for (const item of value) if (item === elementName) count += 1;
-        }
-        continue;
-      }
-      if (field.type === 'dict') {
-        const keyTargets = field.key.kind === 'enum' && field.key.enumType === typeName;
-        for (const element of Object.values(type.elements)) {
-          const value = element.values[field.name];
-          if (!isPlainObject(value)) continue;
-          for (const [key, item] of Object.entries(value)) {
-            if (keyTargets && key === elementName) count += 1;
-            const spec = dictValueSpec(field, key);
-            if (spec.type === 'enum' && spec.enumType === typeName && item === elementName) count += 1;
+    for (const element of Object.values(type.elements)) {
+      const holder: ElementRef = { type: type.name, name: '' };
+      for (const field of type.fields) {
+        const contexts = localizedContexts(field, element.values[field.name], doc);
+        // 多语言字段：同一引用在多个语言中出现只计一次。
+        const priorSigs = new Set<string>();
+        for (const context of contexts) {
+          const currentSigs: string[] = [];
+          for (const edge of collectPlainFieldEdges(holder, field, context, doc)) {
+            if (edge.target.type !== typeName || edge.target.name !== elementName) continue;
+            currentSigs.push(`${edge.field}\u0001${edge.kind}`);
           }
+          for (const sig of currentSigs) {
+            if (priorSigs.has(sig)) continue;
+            count += 1;
+          }
+          for (const sig of currentSigs) priorSigs.add(sig);
         }
       }
     }
@@ -690,11 +735,18 @@ export function deleteElement(state: EditorSnapshot, typeName: string, name: str
     const nextTables = sheet.tables.map((table) => {
       if (table.enumType !== typeName) return table;
       const hadRow = table.rowOrder.includes(name) || table.hiddenRows.includes(name);
-      if (!hadRow) return table;
+      const hadHeight = Boolean(table.rowHeights && name in table.rowHeights);
+      if (!hadRow && !hadHeight) return table;
+      let rowHeights = table.rowHeights;
+      if (hadHeight && table.rowHeights) {
+        rowHeights = { ...table.rowHeights };
+        delete rowHeights[name];
+      }
       return {
         ...table,
         rowOrder: table.rowOrder.filter((item) => item !== name),
         hiddenRows: table.hiddenRows.filter((item) => item !== name),
+        ...(rowHeights ? { rowHeights } : {}),
       };
     });
     if (nextVisible === sheet.visible && nextPositions === sheet.positions && nextTables === sheet.tables) {
@@ -731,6 +783,102 @@ function dictKeyLabel(field: DictSpec, key: string, rawValue: unknown, doc: Loom
   return '';
 }
 
+/**
+ * 字段值可能的「语言上下文」：多语言字段返回各语言的值；其它字段返回原值本身。
+ * 用于引用收集 / 计数 / 复制等需要遍历所有语言值的地方。
+ */
+function localizedContexts(field: FieldDef, raw: unknown, doc: LoomDoc): unknown[] {
+  if (!isLocalizedField(field)) return [raw];
+  if (isLocalizedFieldValue(field, raw, doc)) {
+    const source = raw;
+    const languages = fieldLanguageCodes(doc);
+    const ordered: string[] = [];
+    for (const language of languages) {
+      if (hasOwnKey(source, language)) ordered.push(language);
+    }
+    for (const key of Object.keys(source)) {
+      if (!ordered.includes(key)) ordered.push(key);
+    }
+    return ordered.map((language) => source[language]);
+  }
+  return [raw];
+}
+
+function collectPlainFieldEdges(
+  holder: ElementRef,
+  field: FieldDef,
+  raw: unknown,
+  doc: LoomDoc,
+): ReferenceEdge[] {
+  const edges: ReferenceEdge[] = [];
+  if (field.type === 'enum') {
+    if (typeof raw !== 'string' || raw === '') return edges;
+    const targetType = getType(doc, field.enumType);
+    if (!targetType || !targetType.elements[raw]) return edges;
+    edges.push({
+      holder,
+      target: { type: field.enumType, name: raw },
+      field: field.name,
+      kind: 'enum',
+      direction: field.direction,
+      allowCycle: field.allowCycle,
+      label: '',
+    });
+    return edges;
+  }
+  if (field.type === 'array') {
+    if (field.element.type !== 'enum' || !Array.isArray(raw)) return edges;
+    const targetType = getType(doc, field.element.enumType);
+    if (!targetType) return edges;
+    for (const item of raw) {
+      if (typeof item !== 'string' || item === '' || !targetType.elements[item]) continue;
+      edges.push({
+        holder,
+        target: { type: field.element.enumType, name: item },
+        field: field.name,
+        kind: 'array-element',
+        direction: field.element.direction,
+        allowCycle: field.element.allowCycle,
+        label: '',
+      });
+    }
+    return edges;
+  }
+  if (field.type === 'dict') {
+    if (!isPlainObject(raw)) return edges;
+    const keySpec = field.key;
+    const keyTargetType = keySpec.kind === 'enum' ? getType(doc, keySpec.enumType) : undefined;
+    for (const [key, item] of Object.entries(raw)) {
+      if (keySpec.kind === 'enum' && keyTargetType && keyTargetType.elements[key]) {
+        edges.push({
+          holder,
+          target: { type: keySpec.enumType, name: key },
+          field: field.name,
+          kind: 'dict-key',
+          direction: keySpec.direction,
+          allowCycle: keySpec.allowCycle,
+          label: dictKeyLabel(field, key, item, doc),
+        });
+      }
+      const spec = dictValueSpec(field, key);
+      if (spec.type !== 'enum') continue;
+      if (typeof item !== 'string' || item === '') continue;
+      const valueTargetType = getType(doc, spec.enumType);
+      if (!valueTargetType || !valueTargetType.elements[item]) continue;
+      edges.push({
+        holder,
+        target: { type: spec.enumType, name: item },
+        field: field.name,
+        kind: 'dict-value',
+        direction: spec.direction,
+        allowCycle: spec.allowCycle,
+        label: '',
+      });
+    }
+  }
+  return edges;
+}
+
 function collectReferenceEdges(doc: LoomDoc): ReferenceEdge[] {
   const edges: ReferenceEdge[] = [];
   for (const type of doc.types) {
@@ -738,70 +886,18 @@ function collectReferenceEdges(doc: LoomDoc): ReferenceEdge[] {
       const holder: ElementRef = { type: type.name, name: elementName };
       for (const field of type.fields) {
         const raw = element.values?.[field.name];
-        if (field.type === 'enum') {
-          if (typeof raw !== 'string' || raw === '') continue;
-          const targetType = getType(doc, field.enumType);
-          if (!targetType || !targetType.elements[raw]) continue;
-          edges.push({
-            holder,
-            target: { type: field.enumType, name: raw },
-            field: field.name,
-            kind: 'enum',
-            direction: field.direction,
-            allowCycle: field.allowCycle,
-            label: '',
-          });
-          continue;
-        }
-        if (field.type === 'array') {
-          if (field.element.type !== 'enum' || !Array.isArray(raw)) continue;
-          const targetType = getType(doc, field.element.enumType);
-          if (!targetType) continue;
-          for (const item of raw) {
-            if (typeof item !== 'string' || item === '' || !targetType.elements[item]) continue;
-            edges.push({
-              holder,
-              target: { type: field.element.enumType, name: item },
-              field: field.name,
-              kind: 'array-element',
-              direction: field.element.direction,
-              allowCycle: field.element.allowCycle,
-              label: '',
-            });
+        // 多语言字段：遍历所有语言值；同一引用在多个语言中出现只算一条。
+        const contexts = localizedContexts(field, raw, doc);
+        const priorSigs = new Set<string>();
+        for (const context of contexts) {
+          const currentSigs = new Set<string>();
+          for (const edge of collectPlainFieldEdges(holder, field, context, doc)) {
+            const sig = `${edge.field}\u0001${edge.kind}\u0001${elementRefKey(edge.target)}`;
+            if (priorSigs.has(sig)) continue;
+            edges.push(edge);
+            currentSigs.add(sig);
           }
-          continue;
-        }
-        if (field.type === 'dict') {
-          if (!isPlainObject(raw)) continue;
-          const keySpec = field.key;
-          const keyTargetType = keySpec.kind === 'enum' ? getType(doc, keySpec.enumType) : undefined;
-          for (const [key, item] of Object.entries(raw)) {
-            if (keySpec.kind === 'enum' && keyTargetType && keyTargetType.elements[key]) {
-              edges.push({
-                holder,
-                target: { type: keySpec.enumType, name: key },
-                field: field.name,
-                kind: 'dict-key',
-                direction: keySpec.direction,
-                allowCycle: keySpec.allowCycle,
-                label: dictKeyLabel(field, key, item, doc),
-              });
-            }
-            const spec = dictValueSpec(field, key);
-            if (spec.type !== 'enum') continue;
-            if (typeof item !== 'string' || item === '') continue;
-            const valueTargetType = getType(doc, spec.enumType);
-            if (!valueTargetType || !valueTargetType.elements[item]) continue;
-            edges.push({
-              holder,
-              target: { type: spec.enumType, name: item },
-              field: field.name,
-              kind: 'dict-value',
-              direction: spec.direction,
-              allowCycle: spec.allowCycle,
-              label: '',
-            });
-          }
+          for (const sig of currentSigs) priorSigs.add(sig);
         }
       }
     }
@@ -934,12 +1030,19 @@ export function setFieldValue(
         if (typeof raw !== 'string') throw new LoomError(`字段「${fieldLabel}」需要文件路径文本`);
         return normalizeScalarValue(spec, raw, workingDoc);
       }
+      case 'color': {
+        if (typeof raw !== 'string') throw new LoomError(`字段「${fieldLabel}」需要颜色文本`);
+        return normalizeScalarValue(spec, raw, workingDoc);
+      }
       default:
         throw new LoomError(`字段「${fieldLabel}」类型不合法`);
     }
   };
 
-  const prepareValue = (field: FieldDef, raw: unknown): ScalarValue | ScalarValue[] | Record<string, ScalarValue> => {
+  const preparePlainFieldValue = (
+    field: FieldDef,
+    raw: unknown,
+  ): ScalarValue | ScalarValue[] | Record<string, ScalarValue> => {
     if (field.type === 'array') {
       if (!Array.isArray(raw)) throw new LoomError(`字段「${field.name}」需要列表`);
       return raw.map((item) => prepareScalar(field.element, item, field.name));
@@ -961,7 +1064,40 @@ export function setFieldValue(
     return prepareScalar(field, raw, field.name);
   };
 
-  const prepared = prepareValue(oldField, value);
+  const prepareFieldValue = (field: FieldDef, raw: unknown): FieldValue => {
+    if (!isLocalizedField(field)) return preparePlainFieldValue(field, raw);
+    const localization = normalizeLocalization(workingDoc.localization);
+    const languages = localization.languages;
+    const existingElement = workingType().elements[ref.name];
+    const existingRaw = existingElement?.values?.[field.name];
+    // 传入的不是语言映射时，视为 displayLanguage 的值。
+    const incomingIsMap = isLocalizedFieldValue(field, raw, workingDoc);
+    const incoming: Record<string, unknown> = incomingIsMap
+      ? (raw as Record<string, unknown>)
+      : { [localization.displayLanguage]: raw };
+    const map: LocalizedValue = {};
+    for (const language of languages) {
+      if (hasOwnKey(incoming, language) && incoming[language] !== undefined) {
+        setOwnKey(map as unknown as Record<string, unknown>, language, preparePlainFieldValue(field, incoming[language]));
+      } else if (existingRaw !== undefined && existingRaw !== null) {
+        // 部分语言映射：保留其它已启用语言的旧值。
+        setOwnKey(
+          map as unknown as Record<string, unknown>,
+          language,
+          localizedValueFor(field, existingRaw, workingDoc, language),
+        );
+      } else {
+        setOwnKey(
+          map as unknown as Record<string, unknown>,
+          language,
+          localizedValueFor(field, undefined, workingDoc, language),
+        );
+      }
+    }
+    return map;
+  };
+
+  const prepared = prepareFieldValue(oldField, value);
   const currentWorkingType = workingType();
   const currentElement = currentWorkingType.elements[ref.name];
   if (!currentElement) throw new LoomError(`元素「${ref.name}」不存在`);
@@ -988,11 +1124,90 @@ export function setFieldValue(
 
 /* ── 枚举类型增删改 ───────────────────────────────────────── */
 
+export const CLASSIFIER_FIELD_NAME = '类型';
+
+/** 自定义 primary 类型的分类枚举类型名：`<类型名>类型`。 */
+export function classifierTypeNameFor(typeName: string): string {
+  return `${typeName}类型`;
+}
+
+function makeClassifierField(targetTypeName: string): FieldDef {
+  return {
+    name: CLASSIFIER_FIELD_NAME,
+    type: 'enum',
+    enumType: targetTypeName,
+    autoExtend: true,
+    allowCycle: true,
+    direction: 'out',
+    default: '',
+  };
+}
+
+function makeClassifierType(typeName: string): EnumType {
+  return {
+    name: typeName,
+    builtin: false,
+    card: false,
+    primary: false,
+    cardFields: [],
+    fields: [],
+    elements: {},
+    elementOrder: [],
+  };
+}
+
+interface PrimaryPreparation {
+  fields: FieldDef[];
+  newClassifierType: EnumType | null;
+}
+
+/**
+ * primary 开启的自定义类型：确保存在字段「类型」（enum），目标类型不存在时自动创建
+ * `<类型名>类型` 分类枚举类型。字段名被非 enum 字段占用时替换为规范分类字段。
+ */
+function preparePrimaryClassifier(
+  fields: FieldDef[],
+  typeName: string,
+  primary: boolean,
+  builtin: boolean,
+  existingTypes: EnumType[],
+): PrimaryPreparation {
+  const clonedFields = fields.map((field) => clonePlain(field));
+  if (builtin || !primary) return { fields: clonedFields, newClassifierType: null };
+  const fieldIndex = clonedFields.findIndex((field) => field.name === CLASSIFIER_FIELD_NAME);
+  const existingField = fieldIndex >= 0 ? clonedFields[fieldIndex] : undefined;
+  const hasValidEnumField =
+    existingField !== undefined &&
+    existingField.type === 'enum' &&
+    typeof existingField.enumType === 'string' &&
+    existingField.enumType !== '' &&
+    existingTypes.some((type) => type.name === existingField.enumType);
+  if (hasValidEnumField) return { fields: clonedFields, newClassifierType: null };
+  const classifierName = classifierTypeNameFor(typeName);
+  if (classifierName.length > 60) {
+    throw new LoomError(`分类枚举类型名称「${classifierName}」超过 60 个字符，请缩短类型名`);
+  }
+  if (CONTROL_CHAR_PATTERN.test(classifierName)) {
+    throw new LoomError('分类枚举类型名称不能包含控制字符');
+  }
+  let newClassifierType: EnumType | null = null;
+  if (!existingTypes.some((type) => type.name === classifierName)) {
+    newClassifierType = makeClassifierType(classifierName);
+  }
+  const canonicalField = makeClassifierField(classifierName);
+  if (fieldIndex >= 0) clonedFields[fieldIndex] = canonicalField;
+  else clonedFields.push(canonicalField);
+  return { fields: clonedFields, newClassifierType };
+}
+
 function sanitizeMeta(input: EnumTypeMeta): EnumTypeMeta {
-  const fields = (Array.isArray(input.fields) ? input.fields : []).map((field) => ({
-    ...clonePlain(field),
-    name: typeof field.name === 'string' ? field.name.trim() : '',
-  }));
+  const fields = (Array.isArray(input.fields) ? input.fields : []).map((field) => {
+    const cloned = {
+      ...clonePlain(field),
+      name: typeof field.name === 'string' ? field.name.trim() : '',
+    } as FieldDef;
+    return ensureFieldLocalized(cloned);
+  });
   const fieldNames = new Set(fields.map((field) => field.name));
   const cardFields: string[] = [];
   const seen = new Set<string>();
@@ -1002,9 +1217,14 @@ function sanitizeMeta(input: EnumTypeMeta): EnumTypeMeta {
     seen.add(name);
     cardFields.push(name);
   }
+  const icon = normalizeIconRef(input.icon);
+  const cardStyle = normalizeCardStyle(input.cardStyle);
   return {
     name: typeof input.name === 'string' ? input.name.trim() : '',
     card: Boolean(input.card),
+    primary: input.primary === true,
+    ...(icon ? { icon } : {}),
+    ...(cardStyle ? { cardStyle } : {}),
     cardFields,
     fields,
     ...(Array.isArray(input.fieldRenames)
@@ -1024,22 +1244,36 @@ function sanitizeMeta(input: EnumTypeMeta): EnumTypeMeta {
 
 export function createEnumType(state: EditorSnapshot, meta: EnumTypeMeta): MutationResult {
   const sanitized = sanitizeMeta(meta);
-  validateEnumTypeMeta(state.doc, sanitized, null);
+  const localization = normalizeLocalization(state.doc.localization);
+  const prep = preparePrimaryClassifier(sanitized.fields, sanitized.name, sanitized.primary, false, state.doc.types);
+  const virtualMeta: EnumTypeMeta = { ...sanitized, fields: prep.fields };
+  const validationDoc: LoomDoc = {
+    ...state.doc,
+    localization,
+    types: prep.newClassifierType ? [...state.doc.types, prep.newClassifierType] : state.doc.types,
+  };
+  validateEnumTypeMeta(validationDoc, virtualMeta, null);
   const newType: EnumType = {
-    name: sanitized.name,
+    name: virtualMeta.name,
     builtin: false,
-    card: sanitized.card,
-    cardFields: sanitized.cardFields,
-    fields: sanitized.fields.map((field) => {
+    card: virtualMeta.card,
+    primary: virtualMeta.primary,
+    ...(virtualMeta.icon ? { icon: clonePlain(virtualMeta.icon) } : {}),
+    ...(virtualMeta.cardStyle ? { cardStyle: clonePlain(virtualMeta.cardStyle) } : {}),
+    cardFields: virtualMeta.cardFields,
+    fields: virtualMeta.fields.map((field) => {
       const copy = copyFieldDef(field);
       delete (copy as { required?: boolean }).required;
-      return copy;
+      return ensureFieldLocalized(copy);
     }),
     elements: {},
     elementOrder: [],
   };
+  const nextTypes = prep.newClassifierType
+    ? [...state.doc.types, newType, prep.newClassifierType]
+    : [...state.doc.types, newType];
   const nextState = reconcileEditor({
-    doc: { ...state.doc, types: [...state.doc.types, newType] },
+    doc: reconcileDoc({ ...state.doc, localization, types: nextTypes }),
     layout: state.layout,
   });
   return { state: nextState };
@@ -1164,15 +1398,79 @@ function migrateFieldTargetType(field: FieldDef, fromType: string, toType: strin
   return next === field ? field : (next as FieldDef);
 }
 
+function mapNumberRecord(
+  record: Record<string, number> | undefined,
+  mapKey: (key: string) => string,
+): Record<string, number> | undefined {
+  if (!record) return undefined;
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(record)) out[mapKey(key)] = value;
+  return out;
+}
+
+function migrateOldValueToField(
+  oldField: FieldDef | undefined,
+  nextField: FieldDef,
+  raw: unknown,
+  doc: LoomDoc,
+): FieldValue {
+  // 旧字段是多语言、但新字段关闭了多语言：取显示语言（回退）的值再规范化。
+  if (
+    oldField &&
+    isLocalizedField(oldField) &&
+    isLocalizedFieldValue(oldField, raw, doc) &&
+    !isLocalizedField(nextField)
+  ) {
+    return normalizeFieldValue(nextField, localizedValueFor(oldField, raw, doc), doc);
+  }
+  return normalizeFieldValue(nextField, raw, doc);
+}
+
 export function updateEnumType(state: EditorSnapshot, typeName: string, meta: EnumTypeMeta): MutationResult {
   const oldType = getType(state.doc, typeName);
   if (!oldType) throw new LoomError(`枚举类型「${typeName}」不存在`);
   const sanitized = sanitizeMeta(meta);
-  validateEnumTypeMeta(state.doc, sanitized, typeName);
+  const localization = normalizeLocalization(state.doc.localization);
 
   const nextName = sanitized.name;
   const builtin = oldType.builtin || isBuiltinTypeName(typeName);
   if (builtin && nextName !== typeName) throw new LoomError('内置枚举类型不能改名');
+
+  // 0. 分类枚举迁移：自定义类型重命名且 `${旧名}类型` 存在、可安全改名时同步迁移。
+  let classifierRename: { from: string; to: string } | null = null;
+  if (!builtin && nextName !== typeName) {
+    const oldClassifierName = classifierTypeNameFor(typeName);
+    const newClassifierName = classifierTypeNameFor(nextName);
+    const oldClassifier = getType(state.doc, oldClassifierName);
+    if (
+      oldClassifier &&
+      !oldClassifier.builtin &&
+      oldClassifierName !== nextName &&
+      oldClassifierName !== newClassifierName &&
+      newClassifierName.length <= 60 &&
+      !CONTROL_CHAR_PATTERN.test(newClassifierName) &&
+      !getType(state.doc, newClassifierName)
+    ) {
+      classifierRename = { from: oldClassifierName, to: newClassifierName };
+    }
+  }
+
+  // 校验用类型视图：分类枚举先改名；被编辑类型保留旧名由 editingTypeName 排除重名。
+  const validationTypes = state.doc.types.map((type) => {
+    if (classifierRename && type.name === classifierRename.from) return { ...type, name: classifierRename.to };
+    return type;
+  });
+  const draftFields = sanitized.fields.map((field) =>
+    classifierRename ? migrateFieldTargetType(field, classifierRename.from, classifierRename.to) : field,
+  );
+  const prep = preparePrimaryClassifier(draftFields, nextName, sanitized.primary, builtin, validationTypes);
+  const validationMeta: EnumTypeMeta = { ...sanitized, fields: prep.fields };
+  const validationDoc: LoomDoc = {
+    ...state.doc,
+    localization,
+    types: prep.newClassifierType ? [...validationTypes, prep.newClassifierType] : validationTypes,
+  };
+  validateEnumTypeMeta(validationDoc, validationMeta, typeName);
 
   const oldRequired = oldType.fields.filter((field) => field.required);
   const canonicalType = builtin ? createBuiltinType(typeName) : null;
@@ -1198,57 +1496,81 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   const reverseRenames = new Map<string, string>();
   for (const [oldName, newName] of renames.entries()) reverseRenames.set(newName, oldName);
 
-  // 1. 先把所有字段里指向旧类型名的目标改成新类型名。
+  // 1. 迁移字段目标类型名（类型重命名 + 分类枚举重命名）并重命名类型本身。
   let workingTypes = state.doc.types.map((type) => {
     let fields = type.fields;
     if (nextName !== typeName) {
-      fields = type.fields.map((field) => migrateFieldTargetType(field, typeName, nextName));
+      fields = fields.map((field) => migrateFieldTargetType(field, typeName, nextName));
     }
-    if (type.name !== typeName) {
-      return fields === type.fields ? type : { ...type, fields };
+    if (classifierRename) {
+      fields = fields.map((field) => migrateFieldTargetType(field, classifierRename!.from, classifierRename!.to));
     }
-    return { ...type, name: nextName, fields };
+    let nextTypeName = type.name;
+    if (nextName !== typeName && type.name === typeName) nextTypeName = nextName;
+    else if (classifierRename && type.name === classifierRename.from) nextTypeName = classifierRename.to;
+    if (nextTypeName === type.name && fields === type.fields) return type;
+    return { ...type, name: nextTypeName, fields };
   });
+  if (prep.newClassifierType) {
+    workingTypes = [...workingTypes, clonePlain(prep.newClassifierType)];
+  }
 
-  // 2. 新字段定义（保留内置必需标记）。
+  // 2. 新字段定义（保留内置必需标记、强制 string 字段 localized）。
   const canonicalRequiredNames = new Set(
     builtin ? (createBuiltinType(typeName)?.fields ?? []).filter((field) => field.required).map((field) => field.name) : [],
   );
   // 设置弹窗里的自引用字段仍指向「旧类型名」。在重建元素值之前先把目标迁移到新名字，
   // 否则 newDocBase 中旧类型名已不存在，normalizeFieldValue 会把自引用值清空。
-  const migratedFields: FieldDef[] =
-    nextName !== typeName
-      ? sanitized.fields.map((field) => migrateFieldTargetType(field, typeName, nextName))
-      : sanitized.fields;
+  const migratedFields: FieldDef[] = validationMeta.fields.map((field) => {
+    let nextField = field;
+    if (nextName !== typeName) nextField = migrateFieldTargetType(nextField, typeName, nextName);
+    if (classifierRename) nextField = migrateFieldTargetType(nextField, classifierRename.from, classifierRename.to);
+    return nextField;
+  });
   const nextFields: FieldDef[] = migratedFields.map((field) => {
     const copy = clonePlain(field);
     const required = builtin && canonicalRequiredNames.has(copy.name);
     copy.required = required ? true : undefined;
     if (!required) delete (copy as { required?: boolean }).required;
-    return copy;
+    return ensureFieldLocalized(copy);
   });
 
-  const newDocBase: LoomDoc = { name: state.doc.name, types: workingTypes };
+  const newDocBase: LoomDoc = {
+    name: state.doc.name,
+    types: workingTypes,
+    localization,
+  };
   workingTypes = workingTypes.map((type) => {
     if (type.name !== nextName) return type;
     const elements: Record<string, LoomElement> = {};
     for (const [elementName, element] of Object.entries(type.elements)) {
-      const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+      const values: Record<string, FieldValue> = {};
       for (const field of nextFields) {
         const reverseName = reverseRenames.get(field.name);
         const sourceName: string = renames.get(field.name) ? field.name : reverseName ?? field.name;
         const oldField = oldType.fields.find((item) => item.name === sourceName);
         const hadOldValue = oldField !== undefined && element.values[sourceName] !== undefined;
         if (hadOldValue) {
-          values[field.name] = normalizeFieldValue(field, element.values[sourceName], newDocBase);
+          values[field.name] = migrateOldValueToField(oldField, field, element.values[sourceName], newDocBase);
         } else {
           values[field.name] = clonePlain(fieldDefaultValue(field, newDocBase));
         }
       }
-      elements[elementName] = { values };
+      elements[elementName] = {
+        values,
+        ...(element.icon ? { icon: clonePlain(element.icon) } : {}),
+      };
     }
     // 字段变更不影响元素顺序；用原顺序显式保留（元素名不变）。
-    return { ...type, fields: nextFields, elements, elementOrder: orderedElementNames(type) };
+    return {
+      ...type,
+      fields: nextFields,
+      primary: validationMeta.primary,
+      icon: validationMeta.icon ? clonePlain(validationMeta.icon) : undefined,
+      cardStyle: validationMeta.cardStyle ? clonePlain(validationMeta.cardStyle) : undefined,
+      elements,
+      elementOrder: orderedElementNames(type),
+    };
   });
 
   // 3. cardFields：先把旧字段名映射到新名字，再过滤。
@@ -1271,47 +1593,58 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
     type.name === nextName ? { ...type, cardFields: cardFields.length ? cardFields : [] } : type,
   );
 
-  // 4. 更新所有页 / 表格：类型改名 + 字段改名。
+  // 4. 更新所有页 / 表格：类型改名 + 分类枚举改名 + 字段改名。
+  const renamedTypes = new Map<string, string>();
+  if (nextName !== typeName) renamedTypes.set(typeName, nextName);
+  if (classifierRename) renamedTypes.set(classifierRename.from, classifierRename.to);
+  const mapTypeName = (name: string): string => renamedTypes.get(name) ?? name;
   const nextSheets = state.layout.sheets.map((sheet) => {
     let visible = sheet.visible;
     let positions = sheet.positions;
-    if (nextName !== typeName) {
-      if (typeName in sheet.visible) {
-        const rebuilt: Record<string, string[]> = {};
-        for (const [key, value] of Object.entries(sheet.visible)) {
-          rebuilt[key === typeName ? nextName : key] = value;
-        }
-        visible = rebuilt;
+    if (Object.keys(sheet.visible).some((key) => renamedTypes.has(key))) {
+      const rebuilt: Record<string, string[]> = {};
+      for (const [key, value] of Object.entries(sheet.visible)) {
+        rebuilt[mapTypeName(key)] = value;
       }
-      if (typeName in sheet.positions) {
-        const rebuilt: Record<string, Record<string, Point>> = {};
-        for (const [key, value] of Object.entries(sheet.positions)) {
-          rebuilt[key === typeName ? nextName : key] = value;
-        }
-        positions = rebuilt;
+      visible = rebuilt;
+    }
+    if (Object.keys(sheet.positions).some((key) => renamedTypes.has(key))) {
+      const rebuilt: Record<string, Record<string, Point>> = {};
+      for (const [key, value] of Object.entries(sheet.positions)) {
+        rebuilt[mapTypeName(key)] = value;
       }
+      positions = rebuilt;
     }
     const tables = sheet.tables.map((table) => {
       const targetTableType = table.enumType;
-      const matchesType = targetTableType === typeName || (nextName !== typeName && targetTableType === nextName);
-      if (!matchesType) return table;
+      const matchesFields = targetTableType === typeName || (nextName !== typeName && targetTableType === nextName);
+      const mappedEnumType = mapTypeName(targetTableType);
+      if (!matchesFields) {
+        return mappedEnumType === targetTableType ? table : { ...table, enumType: mappedEnumType };
+      }
       const mapName = (name: string) => renames.get(name) ?? name;
       const columnOrder = table.columnOrder.map(mapName);
       const hiddenColumns = table.hiddenColumns.map(mapName);
-      const enumType = targetTableType === typeName ? nextName : targetTableType;
-      return { ...table, enumType, columnOrder, hiddenColumns };
+      const columnWidths = mapNumberRecord(table.columnWidths, mapName);
+      return {
+        ...table,
+        enumType: mappedEnumType,
+        columnOrder,
+        hiddenColumns,
+        ...(columnWidths ? { columnWidths } : {}),
+      };
     });
     if (visible === sheet.visible && positions === sheet.positions && tables === sheet.tables) return sheet;
     return { ...sheet, visible, positions, tables };
   });
 
   let nextUi = state.layout.ui;
-  if (nextName !== typeName && nextUi.activeType === typeName) {
-    nextUi = { ...nextUi, activeType: nextName };
+  if (nextUi.activeType && renamedTypes.has(nextUi.activeType)) {
+    nextUi = { ...nextUi, activeType: mapTypeName(nextUi.activeType) };
   }
 
   const nextStateRaw: EditorSnapshot = {
-    doc: { ...state.doc, types: workingTypes },
+    doc: { ...state.doc, localization, types: workingTypes },
     layout: { ...state.layout, sheets: nextSheets, ui: nextUi },
   };
   const cleanedDoc = reconcileDoc(nextStateRaw.doc);
@@ -1421,6 +1754,138 @@ export function reorderSheets(state: EditorSnapshot, orderedIds: string[]): Edit
   return { doc: state.doc, layout: { ...state.layout, sheets: ordered } };
 }
 
+/**
+ * 按给定顺序重排枚举类型（去重、忽略不存在的名字，未列出的类型按原顺序追加）。
+ * 只改 doc.types；layout.visible / positions / tables 等编辑器元数据原样保留。
+ */
+export function reorderTypes(state: EditorSnapshot, orderedNames: string[]): EditorSnapshot {
+  const byName = new Map(state.doc.types.map((type) => [type.name, type]));
+  const ordered: EnumType[] = [];
+  const used = new Set<string>();
+  for (const name of Array.isArray(orderedNames) ? orderedNames : []) {
+    if (typeof name !== 'string') continue;
+    const type = byName.get(name);
+    if (!type || used.has(name)) continue;
+    used.add(name);
+    ordered.push(type);
+  }
+  for (const type of state.doc.types) {
+    if (used.has(type.name)) continue;
+    used.add(type.name);
+    ordered.push(type);
+  }
+  const changed =
+    ordered.length !== state.doc.types.length ||
+    ordered.some((type, index) => type !== state.doc.types[index]);
+  if (!changed) return state;
+  return { ...state, doc: { ...state.doc, types: ordered } };
+}
+
+/**
+ * 按给定顺序重排某个枚举类型的元素（去重、忽略不存在的名字，未列出的元素按原顺序追加）。
+ * 只改 type.elementOrder；layout.visible / positions 等编辑器元数据原样保留。
+ */
+export function reorderElementsInType(
+  state: EditorSnapshot,
+  typeName: string,
+  orderedNames: string[],
+): EditorSnapshot {
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  const nextOrder = sanitizeOrder(orderedNames, orderedElementNames(type));
+  if (arrayEqual(nextOrder, type.elementOrder)) return state;
+  const nextTypes = state.doc.types.map((item) =>
+    item.name === typeName ? { ...item, elementOrder: nextOrder } : item,
+  );
+  return { ...state, doc: { ...state.doc, types: nextTypes } };
+}
+
+/**
+ * 更新多语言配置：至少保留 1 个语言；displayLanguage 不在语言列表中时自动加入
+ * （未提供显示语言则回退到第一个）。变更后 reconcile 所有元素的多语言默认结构：
+ * 新增语言补默认值，不丢旧语言值。
+ */
+export function updateLocalization(
+  state: EditorSnapshot,
+  next: Partial<LocalizationConfig> | LocalizationConfig,
+): MutationResult {
+  const current = normalizeLocalization(state.doc.localization);
+  const input = isPlainObject(next) ? (next as Record<string, unknown>) : {};
+  let languages: string[];
+  if (input.languages !== undefined) {
+    if (!Array.isArray(input.languages)) throw new LoomError('数据语言列表不合法');
+    languages = [];
+    const seen = new Set<string>();
+    for (const item of input.languages) {
+      if (typeof item !== 'string') continue;
+      const code = item.trim();
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      languages.push(code);
+    }
+    if (languages.length === 0) throw new LoomError('至少保留一种数据语言');
+  } else {
+    languages = current.languages.slice();
+  }
+  const explicitDisplay =
+    typeof input.displayLanguage === 'string' && input.displayLanguage.trim()
+      ? input.displayLanguage.trim()
+      : '';
+  let displayLanguage: string;
+  if (explicitDisplay) {
+    displayLanguage = explicitDisplay;
+    if (!languages.includes(displayLanguage)) languages = [...languages, displayLanguage];
+  } else if (languages.includes(current.displayLanguage)) {
+    displayLanguage = current.displayLanguage;
+  } else {
+    displayLanguage = languages[0];
+  }
+  const localization = normalizeLocalization({ languages, displayLanguage });
+  const reconciled = reconcileDoc({ ...state.doc, localization });
+  return { state: reconcileEditor({ doc: reconciled, layout: state.layout }) };
+}
+
+/** 设置 / 清除枚举类型图标（null 表示清除）。 */
+export function setTypeIcon(state: EditorSnapshot, typeName: string, icon: IconRef | null): MutationResult {
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  const normalized = icon === null ? undefined : normalizeIconRef(icon);
+  if (icon !== null && !normalized) throw new LoomError('图标配置不合法');
+  const nextTypes = state.doc.types.map((item) =>
+    item.name === typeName
+      ? { ...item, icon: normalized ? clonePlain(normalized) : undefined }
+      : item,
+  );
+  return { state: { ...state, doc: { ...state.doc, types: nextTypes } } };
+}
+
+/** 设置 / 清除元素图标（null 表示清除；复制元素时图标会一起复制）。 */
+export function setElementIcon(
+  state: EditorSnapshot,
+  typeName: string,
+  name: string,
+  icon: IconRef | null,
+): MutationResult {
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!hasOwnKey(type.elements, name)) throw new LoomError(`元素「${name}」不存在`);
+  const normalized = icon === null ? undefined : normalizeIconRef(icon);
+  if (icon !== null && !normalized) throw new LoomError('图标配置不合法');
+  const nextElements: Record<string, LoomElement> = {};
+  for (const [elementName, element] of Object.entries(type.elements)) {
+    if (elementName !== name) {
+      nextElements[elementName] = element;
+      continue;
+    }
+    const { icon: _oldIcon, ...rest } = element;
+    nextElements[elementName] = normalized ? { ...rest, icon: clonePlain(normalized) } : rest;
+  }
+  const nextTypes = state.doc.types.map((item) =>
+    item.name === typeName ? { ...item, elements: nextElements } : item,
+  );
+  return { state: { ...state, doc: { ...state.doc, types: nextTypes } } };
+}
+
 export function createTable(
   state: EditorSnapshot,
   sheetId: string,
@@ -1438,6 +1903,8 @@ export function createTable(
     hiddenColumns: [],
     rowOrder: orderedElementNames(type),
     hiddenRows: [],
+    columnWidths: {},
+    rowHeights: {},
     x: finiteNumber(x) ?? 0,
     y: finiteNumber(y) ?? 0,
   };
@@ -1477,6 +1944,41 @@ function sanitizeHidden(input: unknown, order: string[]): string[] {
   return out;
 }
 
+/** 清洗「名称 → 尺寸」映射：只保留有效键并 clamp 到范围内；空结果返回 undefined。 */
+function sanitizeSizeMap(
+  input: unknown,
+  validKeys: string[],
+  min: number,
+  max: number,
+): Record<string, number> | undefined {
+  if (!isPlainObject(input)) return undefined;
+  const valid = new Set(validKeys);
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (!valid.has(key)) continue;
+    const numeric = finiteNumber(value);
+    if (numeric === undefined) continue;
+    out[key] = Math.min(max, Math.max(min, numeric));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function numberRecordEqual(
+  a: Record<string, number> | undefined,
+  b: Record<string, number> | undefined,
+): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => hasOwnKey(b, key) && a[key] === b[key]);
+}
+
+function clampTableSize(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
 function reconcileTable(table: TableState, type: EnumType | undefined): TableState | null {
   if (!type) return null;
   const fields = type.fields.map((field) => field.name);
@@ -1485,17 +1987,54 @@ function reconcileTable(table: TableState, type: EnumType | undefined): TableSta
   const hiddenColumns = sanitizeHidden(table.hiddenColumns, columnOrder);
   const rowOrder = sanitizeOrder(table.rowOrder, elements);
   const hiddenRows = sanitizeHidden(table.hiddenRows, rowOrder);
+  const columnWidths = sanitizeSizeMap(
+    table.columnWidths,
+    fields,
+    TABLE_SIZE_LIMITS.columnWidth.min,
+    TABLE_SIZE_LIMITS.columnWidth.max,
+  );
+  const rowHeights = sanitizeSizeMap(
+    table.rowHeights,
+    elements,
+    TABLE_SIZE_LIMITS.rowHeight.min,
+    TABLE_SIZE_LIMITS.rowHeight.max,
+  );
+  const firstColWidthRaw = finiteNumber(table.firstColWidth);
+  const firstColWidth =
+    firstColWidthRaw === undefined
+      ? undefined
+      : clampTableSize(
+          firstColWidthRaw,
+          TABLE_SIZE_LIMITS.firstColWidth.min,
+          TABLE_SIZE_LIMITS.firstColWidth.max,
+        );
   const x = finiteNumber(table.x) ?? 0;
   const y = finiteNumber(table.y) ?? 0;
   const unchanged =
     x === table.x &&
     y === table.y &&
+    firstColWidth === table.firstColWidth &&
+    numberRecordEqual(columnWidths, table.columnWidths) &&
+    numberRecordEqual(rowHeights, table.rowHeights) &&
     finalHiddenOrderEqual(hiddenColumns, table.hiddenColumns) &&
     arrayEqual(columnOrder, table.columnOrder) &&
     arrayEqual(rowOrder, table.rowOrder) &&
     arrayEqual(hiddenRows, table.hiddenRows);
   if (unchanged) return table;
-  return { ...table, columnOrder, hiddenColumns, rowOrder, hiddenRows, x, y };
+  const next: TableState = {
+    id: table.id,
+    enumType: table.enumType,
+    columnOrder,
+    hiddenColumns,
+    rowOrder,
+    hiddenRows,
+    x,
+    y,
+  };
+  if (columnWidths) next.columnWidths = columnWidths;
+  if (rowHeights) next.rowHeights = rowHeights;
+  if (firstColWidth !== undefined) next.firstColWidth = firstColWidth;
+  return next;
 }
 
 function hiddenEqual(a: string[], b: string[]): boolean {
@@ -1542,6 +2081,38 @@ export function updateTable(state: EditorSnapshot, sheetId: string, tableId: str
       next.hiddenRows = sanitizeHidden(patch.hiddenRows, next.rowOrder);
     } else if (patch.rowOrder !== undefined) {
       next.hiddenRows = sanitizeHidden(table.hiddenRows, next.rowOrder);
+    }
+    if (patch.columnWidths !== undefined) {
+      // 合并而不是整表替换：拖动单列时不会丢失其它列的宽度覆盖。
+      const merged = sanitizeSizeMap(
+        { ...(table.columnWidths ?? {}), ...(isPlainObject(patch.columnWidths) ? patch.columnWidths : {}) },
+        fields,
+        TABLE_SIZE_LIMITS.columnWidth.min,
+        TABLE_SIZE_LIMITS.columnWidth.max,
+      );
+      if (merged) next.columnWidths = merged;
+      else delete next.columnWidths;
+    }
+    if (patch.rowHeights !== undefined) {
+      const merged = sanitizeSizeMap(
+        { ...(table.rowHeights ?? {}), ...(isPlainObject(patch.rowHeights) ? patch.rowHeights : {}) },
+        elements,
+        TABLE_SIZE_LIMITS.rowHeight.min,
+        TABLE_SIZE_LIMITS.rowHeight.max,
+      );
+      if (merged) next.rowHeights = merged;
+      else delete next.rowHeights;
+    }
+    if (patch.firstColWidth !== undefined) {
+      const width = finiteNumber(patch.firstColWidth);
+      if (width === undefined) delete next.firstColWidth;
+      else {
+        next.firstColWidth = clampTableSize(
+          width,
+          TABLE_SIZE_LIMITS.firstColWidth.min,
+          TABLE_SIZE_LIMITS.firstColWidth.max,
+        );
+      }
     }
     const reconciled = reconcileTable(next, type) ?? next;
     if (reconciled === table) return sheet;
@@ -1708,6 +2279,20 @@ export function applyReferenceWrite(state: EditorSnapshot, write: ReferenceWrite
       throw new LoomError('引用写入与字段类型不匹配');
     }
     const currentRaw = element.values[field.name];
+    const localization = normalizeLocalization(state.doc.localization);
+    if (isLocalizedField(field)) {
+      const resolved = localizedValueFor(field, currentRaw, state.doc, localization.displayLanguage);
+      const current = Array.isArray(resolved) ? (resolved as ScalarValue[]).slice() : [];
+      if (!current.includes(write.referenced.name)) current.push(write.referenced.name);
+      const nextValue = withLocalizedValue(
+        field,
+        currentRaw,
+        state.doc,
+        localization.displayLanguage,
+        current,
+      );
+      return setFieldValue(state, write.holder, write.field, nextValue);
+    }
     const current = Array.isArray(currentRaw) ? currentRaw.slice() : [];
     if (!current.includes(write.referenced.name)) current.push(write.referenced.name);
     return setFieldValue(state, write.holder, write.field, current);
@@ -1718,6 +2303,18 @@ export function applyReferenceWrite(state: EditorSnapshot, write: ReferenceWrite
   }
   const key = write.referenced.name;
   const currentRaw = element.values[field.name];
+  const localization = normalizeLocalization(state.doc.localization);
+  if (isLocalizedField(field)) {
+    const resolved = localizedValueFor(field, currentRaw, state.doc, localization.displayLanguage);
+    const current: Record<string, ScalarValue> = isPlainObject(resolved)
+      ? { ...(resolved as Record<string, ScalarValue>) }
+      : {};
+    if (!(key in current)) {
+      current[key] = scalarDefaultValue(dictValueSpec(field, key), state.doc);
+    }
+    const nextValue = withLocalizedValue(field, currentRaw, state.doc, localization.displayLanguage, current);
+    return setFieldValue(state, write.holder, write.field, nextValue);
+  }
   const current: Record<string, ScalarValue> = isPlainObject(currentRaw) ? { ...(currentRaw as Record<string, ScalarValue>) } : {};
   if (!(key in current)) {
     current[key] = scalarDefaultValue(dictValueSpec(field, key), state.doc);
@@ -1742,45 +2339,114 @@ function redirectEnumReference(
   return mapped ?? value;
 }
 
-function buildCopiedValues(
-  type: EnumType,
-  values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>>,
+function buildCopiedPlainValue(
+  field: FieldDef,
+  raw: unknown,
   copyMap: Map<string, string>,
   doc: LoomDoc,
-): Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> {
-  const out: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+): ScalarValue | ScalarValue[] | Record<string, ScalarValue> {
+  if (field.type === 'enum') {
+    return typeof raw === 'string' ? redirectEnumReference(raw, field.enumType, copyMap) : '';
+  }
+  if (field.type === 'array') {
+    const list = Array.isArray(raw) ? raw : [];
+    const elementSpec = field.element;
+    return elementSpec.type === 'enum'
+      ? list.map((item) => (typeof item === 'string' ? redirectEnumReference(item, elementSpec.enumType, copyMap) : item))
+      : list.slice();
+  }
+  if (field.type === 'dict') {
+    const source = isPlainObject(raw) ? raw : {};
+    const rebuilt: Record<string, ScalarValue> = {};
+    const keyTarget = field.key.kind === 'enum' ? field.key.enumType : null;
+    for (const [key, item] of Object.entries(source)) {
+      const nextKey = keyTarget ? redirectEnumReference(key, keyTarget, copyMap) : key;
+      const spec = dictValueSpec(field, key);
+      const nextValue =
+        spec.type === 'enum' && typeof item === 'string' ? redirectEnumReference(item, spec.enumType, copyMap) : item;
+      rebuilt[nextKey] = nextValue as ScalarValue;
+    }
+    return rebuilt;
+  }
+  if (raw === undefined) {
+    const fallback = localizedValueFor(field, undefined, doc);
+    return clonePlain(fallback) as ScalarValue | ScalarValue[] | Record<string, ScalarValue>;
+  }
+  return clonePlain(raw) as ScalarValue | ScalarValue[] | Record<string, ScalarValue>;
+}
+
+function buildCopiedValues(
+  type: EnumType,
+  values: Record<string, FieldValue>,
+  copyMap: Map<string, string>,
+  doc: LoomDoc,
+): Record<string, FieldValue> {
+  const out: Record<string, FieldValue> = {};
+  const localization = normalizeLocalization(doc.localization);
   for (const field of type.fields) {
     const raw = values[field.name];
-    if (field.type === 'enum') {
-      out[field.name] = typeof raw === 'string' ? redirectEnumReference(raw, field.enumType, copyMap) : '';
-      continue;
-    }
-    if (field.type === 'array') {
-      const list = Array.isArray(raw) ? raw : [];
-      const elementSpec = field.element;
-      out[field.name] =
-        elementSpec.type === 'enum'
-          ? list.map((item) => (typeof item === 'string' ? redirectEnumReference(item, elementSpec.enumType, copyMap) : item))
-          : list.slice();
-      continue;
-    }
-    if (field.type === 'dict') {
-      const source = isPlainObject(raw) ? raw : {};
-      const rebuilt: Record<string, ScalarValue> = {};
-      const keyTarget = field.key.kind === 'enum' ? field.key.enumType : null;
-      for (const [key, item] of Object.entries(source)) {
-        const nextKey = keyTarget ? redirectEnumReference(key, keyTarget, copyMap) : key;
-        const spec = dictValueSpec(field, key);
-        const nextValue =
-          spec.type === 'enum' && typeof item === 'string' ? redirectEnumReference(item, spec.enumType, copyMap) : item;
-        rebuilt[nextKey] = nextValue as ScalarValue;
+    if (isLocalizedField(field)) {
+      const source: Record<string, unknown> = isLocalizedFieldValue(field, raw, doc)
+        ? raw
+        : raw === undefined || raw === null
+          ? {}
+          : { [localization.displayLanguage]: raw };
+      const map: LocalizedValue = {};
+      for (const language of localization.languages) {
+        setOwnKey(
+          map as unknown as Record<string, unknown>,
+          language,
+          buildCopiedPlainValue(field, source[language], copyMap, doc),
+        );
       }
-      out[field.name] = rebuilt;
+      out[field.name] = map;
       continue;
     }
-    out[field.name] = raw === undefined ? clonePlain(fieldDefaultValue(field, doc)) : clonePlain(raw);
+    out[field.name] = buildCopiedPlainValue(field, raw, copyMap, doc);
   }
   return out;
+}
+
+function bindBoundaryArrayValue(
+  field: FieldDef & ArraySpec,
+  raw: unknown,
+  copyMap: Map<string, string>,
+): unknown {
+  if (!Array.isArray(raw) || field.element.type !== 'enum') return raw;
+  const nextArray = raw.slice();
+  const added = new Set<string>();
+  let changed = false;
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const newName = copyMap.get(elementRefKey({ type: field.element.enumType, name: item }));
+    if (!newName || added.has(newName) || nextArray.includes(newName)) continue;
+    const position = nextArray.indexOf(item);
+    if (position >= 0) nextArray.splice(position + 1, 0, newName);
+    else nextArray.push(newName);
+    added.add(newName);
+    changed = true;
+  }
+  return changed ? nextArray : raw;
+}
+
+function bindBoundaryDictValue(
+  field: FieldDef & DictSpec,
+  raw: unknown,
+  copyMap: Map<string, string>,
+): unknown {
+  if (!isPlainObject(raw)) return raw;
+  if (field.key.kind !== 'enum') return raw;
+  const rebuilt: Record<string, ScalarValue> = {};
+  let localChanged = false;
+  for (const [key, item] of Object.entries(raw)) {
+    rebuilt[key] = item as ScalarValue;
+    const newName = copyMap.get(elementRefKey({ type: field.key.enumType, name: key }));
+    if (newName && !(newName in rebuilt) && !(newName in raw)) {
+      rebuilt[newName] = clonePlain(item as ScalarValue);
+      localChanged = true;
+    }
+  }
+  return localChanged ? rebuilt : raw;
 }
 
 export function duplicateElements(
@@ -1880,6 +2546,7 @@ export function duplicateElements(
     const previousOrder = orderedElementNames(targetType);
     targetType.elements[target.name] = {
       values: buildCopiedValues(sourceType, sourceElement.values, copyMap, state.doc),
+      ...(sourceElement.icon ? { icon: clonePlain(sourceElement.icon) } : {}),
     };
     // 副本按复制顺序追加到目标类型的稳定元素顺序末尾。
     targetType.elementOrder = [...previousOrder, target.name];
@@ -1893,43 +2560,38 @@ export function duplicateElements(
       const targetElement = getType(nextDoc, type.name)?.elements[elementName];
       if (!targetElement) continue;
       let changed = false;
-      const values = { ...targetElement.values };
+      const values: Record<string, FieldValue> = { ...targetElement.values };
       for (const field of type.fields) {
-        if (field.type === 'array' && field.element.type === 'enum') {
-          const raw = values[field.name];
-          if (!Array.isArray(raw)) continue;
-          const nextArray = raw.slice();
-          const added = new Set<string>();
-          for (const item of raw) {
-            if (typeof item !== 'string') continue;
-            const newName = copyMap.get(elementRefKey({ type: field.element.enumType, name: item }));
-            if (!newName || added.has(newName) || nextArray.includes(newName)) continue;
-            const position = nextArray.indexOf(item);
-            if (position >= 0) nextArray.splice(position + 1, 0, newName);
-            else nextArray.push(newName);
-            added.add(newName);
-            changed = true;
+        const raw = values[field.name];
+        const applyPlain = (value: unknown): unknown => {
+          if (field.type === 'array' && field.element.type === 'enum') {
+            return bindBoundaryArrayValue(field, value, copyMap);
           }
-          if (added.size > 0) values[field.name] = nextArray;
-          continue;
-        }
-        if (field.type === 'dict' && field.key.kind === 'enum') {
-          const raw = values[field.name];
-          if (!isPlainObject(raw)) continue;
-          const rebuilt: Record<string, ScalarValue> = {};
+          if (field.type === 'dict' && field.key.kind === 'enum') {
+            return bindBoundaryDictValue(field, value, copyMap);
+          }
+          return value;
+        };
+        if (isLocalizedField(field)) {
+          if (!isLocalizedFieldValue(field, raw, state.doc)) continue;
           let localChanged = false;
-          for (const [key, item] of Object.entries(raw)) {
-            rebuilt[key] = item as ScalarValue;
-            const newName = copyMap.get(elementRefKey({ type: field.key.enumType, name: key }));
-            if (newName && !(newName in rebuilt) && !(newName in raw)) {
-              rebuilt[newName] = clonePlain(item as ScalarValue);
-              localChanged = true;
-            }
+          const nextMap: Record<string, unknown> = {};
+          for (const [language, languageValue] of Object.entries(raw)) {
+            const nextValue = applyPlain(languageValue);
+            if (nextValue !== languageValue) localChanged = true;
+            nextMap[language] = nextValue;
           }
           if (localChanged) {
-            values[field.name] = rebuilt;
+            values[field.name] = nextMap as FieldValue;
             changed = true;
           }
+          continue;
+        }
+        if (field.type !== 'array' && field.type !== 'dict') continue;
+        const nextValue = applyPlain(raw);
+        if (nextValue !== raw) {
+          values[field.name] = nextValue as FieldValue;
+          changed = true;
         }
       }
       if (changed) targetElement.values = values;
@@ -2047,33 +2709,48 @@ function cloneAndRebase(doc: LoomDoc, oldBase: string | null, newBase: string | 
     for (const element of Object.values(type.elements)) {
       for (const field of type.fields) {
         const raw = element.values[field.name];
-        if (field.type === 'array') {
-          if (Array.isArray(raw) && field.element.type === 'file') {
-            element.values[field.name] = raw.map(
-              (item) => rebaseValueForSpec(field.element, item, oldBase, newBase) as ScalarValue,
-            );
+        if (isLocalizedField(field) && isLocalizedFieldValue(field, raw, next)) {
+          const rebuiltMap: Record<string, unknown> = {};
+          for (const [language, languageValue] of Object.entries(raw)) {
+            rebuiltMap[language] = rebasePlainElementValue(field, languageValue, oldBase, newBase);
           }
+          element.values[field.name] = rebuiltMap as FieldValue;
           continue;
         }
-        if (field.type === 'dict') {
-          if (!isPlainObject(raw)) continue;
-          const rebuilt: Record<string, ScalarValue> = {};
-          for (const [key, value] of Object.entries(raw)) {
-            const spec = dictValueSpec(field, key);
-            rebuilt[key] = rebaseValueForSpec(spec, value, oldBase, newBase) as ScalarValue;
-          }
-          element.values[field.name] = rebuilt;
-          continue;
-        }
-        if (field.type === 'file' && field.rootMode === 'project' && typeof raw === 'string') {
-          element.values[field.name] = rebaseFileValue(raw, oldBase, newBase);
-        } else if (field.type === 'file' && typeof raw === 'string') {
-          element.values[field.name] = normalizePath(toForwardSlashes(raw));
-        }
+        const rebased = rebasePlainElementValue(field, raw, oldBase, newBase);
+        if (rebased !== raw) element.values[field.name] = rebased as FieldValue;
       }
     }
   }
   return next;
+}
+
+function rebasePlainElementValue(
+  field: FieldDef,
+  raw: unknown,
+  oldBase: string | null,
+  newBase: string | null,
+): unknown {
+  if (field.type === 'array') {
+    if (Array.isArray(raw) && field.element.type === 'file') {
+      return raw.map((item) => rebaseValueForSpec(field.element, item, oldBase, newBase) as ScalarValue);
+    }
+    return raw;
+  }
+  if (field.type === 'dict') {
+    if (!isPlainObject(raw)) return raw;
+    const rebuilt: Record<string, ScalarValue> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      const spec = dictValueSpec(field, key);
+      rebuilt[key] = rebaseValueForSpec(spec, value, oldBase, newBase) as ScalarValue;
+    }
+    return rebuilt;
+  }
+  if (field.type === 'file' && typeof raw === 'string') {
+    if (field.rootMode === 'project') return rebaseFileValue(raw, oldBase, newBase);
+    return normalizePath(toForwardSlashes(raw));
+  }
+  return raw;
 }
 
 /* ── 文档修复（reconcileDoc） ─────────────────────────────── */
@@ -2178,6 +2855,24 @@ function repairScalarSpec(
     return spec;
   }
 
+  if (rawType === 'color') {
+    const defaultColor =
+      typeof input.default === 'string' && isValidColorString(input.default)
+        ? normalizeColor(input.default, '#ffffff')
+        : '#ffffff';
+    const swatches: string[] = [];
+    if (Array.isArray(input.swatches)) {
+      for (const item of input.swatches) {
+        if (typeof item !== 'string' || !isValidColorString(item)) continue;
+        const normalized = normalizeColor(item, '#ffffff');
+        if (!swatches.includes(normalized)) swatches.push(normalized);
+      }
+    } else {
+      swatches.push(...DEFAULT_COLOR_SWATCHES);
+    }
+    return { type: 'color', default: defaultColor, swatches };
+  }
+
   // file
   let rootMode: 'project' | 'custom' = input.rootMode === 'custom' ? 'custom' : 'project';
   let rootPath = typeof input.rootPath === 'string' ? normalizePath(toForwardSlashes(input.rootPath)) : '';
@@ -2220,7 +2915,7 @@ function repairFieldDef(
     const defaultList = Array.isArray(raw.default)
       ? raw.default.filter((item): item is ScalarValue => typeof item === 'number' || typeof item === 'string' || typeof item === 'boolean')
       : [];
-    return { name, type: 'array', element, default: defaultList } as FieldDef;
+    return applyRepairedLocalized({ name, type: 'array', element, default: defaultList } as FieldDef, raw);
   }
   if (type === 'dict') {
     const rawKey = isPlainObject(raw.key) ? raw.key : {};
@@ -2259,10 +2954,24 @@ function repairFieldDef(
         defaults[entryKey] = entryValue;
       }
     }
-    return { name, type: 'dict', key, value, valueByKey, default: defaults } as FieldDef;
+    return applyRepairedLocalized({ name, type: 'dict', key, value, valueByKey, default: defaults } as FieldDef, raw);
   }
 
-  return { ...repairScalarSpec(raw, type as ScalarType, knownTypeNames, ownerTypeName, firstTypeName), name } as FieldDef;
+  return applyRepairedLocalized(
+    { ...repairScalarSpec(raw, type as ScalarType, knownTypeNames, ownerTypeName, firstTypeName), name } as FieldDef,
+    raw,
+  );
+}
+
+function applyRepairedLocalized(field: FieldDef, raw: Record<string, unknown>): FieldDef {
+  if (field.type === 'string') {
+    field.localized = true;
+  } else if (raw.localized === true) {
+    field.localized = true;
+  } else {
+    delete (field as { localized?: boolean }).localized;
+  }
+  return field;
 }
 
 function cleanScalarSpecDefault(spec: ScalarSpec, doc: LoomDoc): void {
@@ -2270,12 +2979,29 @@ function cleanScalarSpecDefault(spec: ScalarSpec, doc: LoomDoc): void {
     spec.default = String(normalizeScalarValue(spec, spec.default, doc));
   } else if (spec.type === 'file') {
     spec.default = normalizePath(toForwardSlashes(spec.default));
+  } else if (spec.type === 'color') {
+    spec.default = normalizeColor(spec.default, '#ffffff');
+    if (!Array.isArray(spec.swatches)) {
+      spec.swatches = [...DEFAULT_COLOR_SWATCHES];
+    } else {
+      const seen = new Set<string>();
+      const swatches: string[] = [];
+      for (const item of spec.swatches) {
+        if (typeof item !== 'string' || !isValidColorString(item)) continue;
+        const normalized = normalizeColor(item, '#ffffff');
+        if (seen.has(normalized)) continue;
+        seen.add(normalized);
+        swatches.push(normalized);
+      }
+      spec.swatches = swatches;
+    }
   }
 }
 
 export function reconcileDoc(doc: LoomDoc): LoomDoc {
   const input = (isPlainObject(doc) ? doc : {}) as Record<string, unknown>;
   const rawTypeList = Array.isArray(input.types) ? input.types : [];
+  const localization = normalizeLocalization(input.localization);
 
   const entries: { name: string; raw: unknown; missingBuiltin?: boolean }[] = [];
   const seenTypeNames = new Set<string>();
@@ -2298,11 +3024,15 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
   interface PreparedElement {
     name: string;
     rawValues: Record<string, unknown>;
+    icon?: IconRef;
   }
   interface PreparedType {
     name: string;
     builtin: boolean;
     card: boolean;
+    primary: boolean;
+    icon?: IconRef;
+    cardStyle?: CardStyle;
     cardFields: string[];
     fields: FieldDef[];
     elements: PreparedElement[];
@@ -2371,6 +3101,21 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
 
     const card =
       typeof raw.card === 'boolean' ? raw.card : canonicalType ? canonicalType.card : false;
+    // primary 缺省：内置 物品 / 配方 / 建筑 为 true，其余为 false。
+    const primary =
+      typeof raw.primary === 'boolean'
+        ? raw.primary
+        : canonicalType
+          ? canonicalType.primary
+          : false;
+    // 图标：显式写了 icon 键（包括 null）以文件为准，缺省时内置类型用默认图标。
+    let icon: IconRef | undefined;
+    if (hasOwnKey(raw, 'icon')) {
+      icon = normalizeIconRef(raw.icon);
+    } else if (canonicalType?.icon) {
+      icon = clonePlain(canonicalType.icon);
+    }
+    const cardStyle = normalizeCardStyle(raw.cardStyle);
 
     const elements: PreparedElement[] = [];
     const elementOrder: string[] = [];
@@ -2404,13 +3149,20 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
     for (const name of elementOrder) {
       const rawElement = rawElementByName.get(name);
       const rawValues = isPlainObject(rawElement) && isPlainObject(rawElement.values) ? rawElement.values : {};
-      elements.push({ name, rawValues });
+      const elementIcon =
+        isPlainObject(rawElement) && hasOwnKey(rawElement, 'icon')
+          ? normalizeIconRef((rawElement as { icon?: unknown }).icon)
+          : undefined;
+      elements.push({ name, rawValues, ...(elementIcon ? { icon: elementIcon } : {}) });
     }
 
     return {
       name: entry.name,
       builtin: canonical,
       card,
+      primary,
+      ...(icon ? { icon } : {}),
+      ...(cardStyle ? { cardStyle } : {}),
       cardFields,
       fields,
       elements,
@@ -2427,6 +3179,9 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
       name: type.name,
       builtin: type.builtin,
       card: type.card,
+      primary: type.primary,
+      icon: type.icon,
+      cardStyle: type.cardStyle,
       cardFields: type.cardFields,
       fields: type.fields,
       elements,
@@ -2436,14 +3191,17 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
   const preliminaryDoc: LoomDoc = {
     name: typeof input.name === 'string' && input.name.trim() ? input.name : '未命名工程',
     types: preliminaryTypes,
+    localization,
   };
 
   // 第二步：清洗字段默认值 / valueByKey（此时已知全部元素名）。
   for (const type of preparedTypes) {
     for (const field of type.fields) {
+      // 字段配置里的 default 始终是「单语言默认值」，即使字段开启多语言。
+      const plainField = { ...field, localized: undefined } as FieldDef;
       if (field.type === 'array') {
         cleanScalarSpecDefault(field.element, preliminaryDoc);
-        field.default = normalizeFieldValue(field, field.default, preliminaryDoc) as ScalarValue[];
+        field.default = normalizeFieldValue(plainField, field.default, preliminaryDoc) as ScalarValue[];
       } else if (field.type === 'dict') {
         cleanScalarSpecDefault(field.value, preliminaryDoc);
         if (field.key.kind === 'enum') {
@@ -2458,7 +3216,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
         } else {
           field.valueByKey = {};
         }
-        field.default = normalizeFieldValue(field, field.default, preliminaryDoc) as Record<string, ScalarValue>;
+        field.default = normalizeFieldValue(plainField, field.default, preliminaryDoc) as Record<string, ScalarValue>;
       } else {
         cleanScalarSpecDefault(field, preliminaryDoc);
       }
@@ -2469,16 +3227,22 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
   const finalTypes: EnumType[] = preparedTypes.map((type) => {
     const elements: Record<string, LoomElement> = {};
     for (const element of type.elements) {
-      const values: Record<string, ScalarValue | ScalarValue[] | Record<string, ScalarValue>> = {};
+      const values: Record<string, FieldValue> = {};
       for (const field of type.fields) {
         values[field.name] = normalizeFieldValue(field, element.rawValues[field.name], preliminaryDoc);
       }
-      elements[element.name] = { values };
+      elements[element.name] = {
+        values,
+        ...(element.icon ? { icon: clonePlain(element.icon) } : {}),
+      };
     }
     return {
       name: type.name,
       builtin: type.builtin,
       card: type.card,
+      primary: type.primary,
+      icon: type.icon ? clonePlain(type.icon) : undefined,
+      cardStyle: type.cardStyle ? clonePlain(type.cardStyle) : undefined,
       cardFields: type.cardFields.filter((name) => type.fields.some((field) => field.name === name)),
       fields: type.fields,
       elements,
@@ -2489,6 +3253,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
   return {
     name: typeof input.name === 'string' && input.name.trim() ? input.name : '未命名工程',
     types: finalTypes,
+    localization,
   };
 }
 
@@ -2593,6 +3358,15 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
         hiddenColumns: Array.isArray(rawTable.hiddenColumns) ? (rawTable.hiddenColumns as string[]) : [],
         rowOrder: Array.isArray(rawTable.rowOrder) ? (rawTable.rowOrder as string[]) : [],
         hiddenRows: Array.isArray(rawTable.hiddenRows) ? (rawTable.hiddenRows as string[]) : [],
+        ...(isPlainObject(rawTable.columnWidths)
+          ? { columnWidths: rawTable.columnWidths as Record<string, number> }
+          : {}),
+        ...(isPlainObject(rawTable.rowHeights)
+          ? { rowHeights: rawTable.rowHeights as Record<string, number> }
+          : {}),
+        ...(rawTable.firstColWidth !== undefined
+          ? { firstColWidth: rawTable.firstColWidth as number }
+          : {}),
         x: finiteNumber(rawTable.x) ?? 0,
         y: finiteNumber(rawTable.y) ?? 0,
       };

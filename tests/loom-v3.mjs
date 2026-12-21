@@ -1,0 +1,582 @@
+/**
+ * GraphCraft v3 · 新功能端到端冒烟测试（真实 Electron + Playwright）。
+ *
+ * 覆盖：UI 语言切换与回退、多语言字段 + 双栏对照检查器、颜色字段、
+ * 新字段同步已有元素、卡片样式、元素图标、资源库自定义大类/小类、
+ * 表格字段设置入口/排序/列宽拖拽/加号恢复隐藏列、枚举与字段名拒绝纯数字。
+ *
+ * 运行：
+ *   export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
+ *   npm run build && node tests/loom-v3.mjs
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { _electron as electron } from 'playwright-core';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const tempRoot = path.join(root, '.tmp', 'loom-v3');
+const userDataDir = path.join(tempRoot, 'user-data');
+
+const results = [];
+let app = null;
+let page = null;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(predicate, description, timeoutMs = 12000, intervalMs = 100) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    try {
+      const value = await predicate();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(intervalMs);
+  }
+  throw new Error(`等待超时：${description}${lastError ? `（最后错误：${lastError.message}）` : ''}`);
+}
+
+async function check(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log(`  ✓ ${name}`);
+    return true;
+  } catch (error) {
+    results.push({ name, ok: false });
+    console.error(`  ✗ ${name}\n      ${error instanceof Error ? error.message : String(error)}`);
+    if (page) {
+      await page.screenshot({ path: path.join(tempRoot, `fail-${results.length}.png`) }).catch(() => undefined);
+    }
+    return false;
+  }
+}
+
+async function section(name, fn) {
+  console.log(`\n▶ ${name}`);
+  try {
+    await fn();
+  } catch (error) {
+    console.error(`  ✗ [段落中断] ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    results.push({ name: `[段落中断] ${name}`, ok: false });
+  }
+}
+
+async function storedRecord() {
+  return page.evaluate(() => {
+    const raw = window.localStorage.getItem('recipe-loom:project:v2');
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  });
+}
+
+async function storedFile() {
+  return (await storedRecord())?.file ?? null;
+}
+
+async function waitForFile(predicate, description, timeoutMs = 8000) {
+  return waitFor(async () => {
+    const file = await storedFile();
+    if (!file) return null;
+    return (await predicate(file)) ? file : null;
+  }, `本地自动保存：${description}`, timeoutMs);
+}
+
+async function openMoreMenu() {
+  const button = page.locator('.topbar-anchor-more > button');
+  await button.click();
+  await page.locator('.topbar-menu-from-left').waitFor({ timeout: 5000 });
+}
+
+async function openLanguageSettings() {
+  await openMoreMenu();
+  await page.locator('[data-testid="menu-language-settings"]').click();
+  await page.locator('[data-testid="language-settings-dialog"]').waitFor({ timeout: 5000 });
+}
+
+async function setDisplayLanguage(code, { addCustom = false } = {}) {
+  await openLanguageSettings();
+  if (addCustom) {
+    await page.locator('[data-testid="language-custom-input"]').fill(code);
+    await page.locator('[data-testid="language-custom-add"]').click();
+    await page.waitForTimeout(100);
+  }
+  await page.locator(`[data-testid="language-display-option"][data-lang="${code}"]`).click();
+  await page.locator('[data-testid="language-settings-apply"]').click();
+  await page.locator('[data-testid="language-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+  await page.waitForTimeout(250);
+}
+
+async function collapseSidebar() {
+  if (await page.locator('[data-testid="rail-back"]').count()) {
+    await page.locator('[data-testid="rail-back"]').click();
+    await page.locator('.library-rail').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(80);
+  }
+}
+
+async function openEnumRail() {
+  await collapseSidebar();
+  await page.locator('[data-testid="rail-kind"][data-rail-kind="枚举"]').click();
+  await page.locator('[data-testid="rail-new-type"]').waitFor({ timeout: 5000 });
+  await page.waitForTimeout(80);
+}
+
+async function openTypeFromRail(typeName) {
+  await openEnumRail();
+  await page.locator(`[data-testid="rail-type"][data-enum-type="${typeName}"]`).click();
+  await page.locator('[data-testid="sidebar"]').waitFor({ timeout: 5000 });
+  await waitFor(
+    async () => (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === typeName,
+    `侧栏切换到 ${typeName}`,
+  );
+}
+
+function settingsFieldRow(name) {
+  return page.locator(`[data-testid="settings-field-row"][data-field-name="${name}"]`);
+}
+
+async function addFieldInSettings(name, type) {
+  await page.locator('[data-testid="settings-add-field"]').click();
+  await page.locator('[data-testid="new-field-name"]').fill(name);
+  await page.locator('[data-testid="new-field-type"]').selectOption(type);
+  await page.locator('[data-testid="new-field-confirm"]').click();
+  await settingsFieldRow(name).waitFor({ timeout: 5000 });
+  await page.waitForTimeout(80);
+}
+
+async function openSettingsForCurrentType() {
+  await page.locator('[data-testid="sidebar-settings"]').click();
+  await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+}
+
+async function main() {
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+  fs.mkdirSync(userDataDir, { recursive: true });
+  process.env.GRAPHCRAFT_USER_DATA_DIR = userDataDir;
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  app = await electron.launch({ args: [root, '--no-sandbox'], cwd: root, env, timeout: 40000 });
+  page = await app.firstWindow({ timeout: 30000 });
+  page.setDefaultTimeout(8000);
+  await page.waitForSelector('.topbar', { timeout: 30000 });
+  await page.waitForTimeout(500);
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].setContentSize(1440, 900);
+  });
+
+  await section('UI 语言与显示语言设置', async () => {
+    await check('左上角菜单打开语言设置并切换到英语 UI', async () => {
+      await setDisplayLanguage('en-US');
+      await page.locator('.topbar-anchor-more > button[aria-label="More actions"]').waitFor({ timeout: 5000 });
+      const file = await waitForFile(
+        (value) => value.editor.localization?.displayLanguage === 'en-US',
+        'displayLanguage=en-US',
+      );
+      assert.ok(Array.isArray(file.editor.localization.languages), '应保存数据语言列表');
+    });
+
+    await check('显示语言为无 UI 翻译的语言时回退英语', async () => {
+      await setDisplayLanguage('fr-FR', { addCustom: true });
+      await page.locator('.topbar-anchor-more > button[aria-label="More actions"]').waitFor({ timeout: 5000 });
+      const file = await waitForFile(
+        (value) => value.editor.localization?.displayLanguage === 'fr-FR',
+        'displayLanguage=fr-FR',
+      );
+      assert.ok(file.editor.localization.languages.includes('fr-FR'), 'fr-FR 应加入数据语言');
+    });
+
+    await check('切回简体中文后 UI 恢复中文', async () => {
+      await setDisplayLanguage('zh-CN');
+      await page.locator('.topbar-anchor-more > button[aria-label="更多操作"]').waitFor({ timeout: 5000 });
+    });
+  });
+
+  await section('多语言字段与双栏对照检查器', async () => {
+    await check('加载示例工程并打开「科技 / 精密装配」', async () => {
+      await openMoreMenu();
+      await page.getByText('打开示例文件', { exact: true }).click();
+      await page.locator('[data-testid="element-card"]').first().waitFor({ timeout: 10000 });
+      await openTypeFromRail('科技');
+      await page.locator('[data-testid="sidebar-item"]').filter({ hasText: '精密装配' }).first().click();
+      await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
+    });
+
+    await check('选择编辑语言后出现两个并列右栏，显示语言栏只读', async () => {
+      await page.locator('[data-testid="inspector-language"]').selectOption('en-US');
+      await page.locator('[data-testid="inspector-reference"]').waitFor({ timeout: 5000 });
+      assert.equal(
+        (await page.locator('[data-testid="inspector"]').count()) +
+          (await page.locator('[data-testid="inspector-reference"]').count()),
+        2,
+        '应有两个并列检查器',
+      );
+      const reference = page.locator('[data-testid="inspector-reference"]');
+      assert.ok(
+        (await reference.innerText()).includes('高精度装配与电路蚀刻技术。'),
+        '对照栏应显示中文（显示语言）版本',
+      );
+      assert.equal(await reference.locator('textarea').count(), 0, '对照栏不应有编辑控件');
+    });
+
+    await check('编辑英语版本后仅 en-US 值变化，中文保留', async () => {
+      const textarea = page.locator('[data-testid="inspector"]:not([data-testid="inspector-reference"]) [data-testid="field-string"]');
+      const english = 'High-precision assembly and circuit etching.';
+      await textarea.fill(english);
+      await textarea.blur();
+      await waitForFile(
+        (file) =>
+          file.types['科技']?.['精密装配']?.['说明']?.['en-US'] === english &&
+          file.types['科技']?.['精密装配']?.['说明']?.['zh-CN'] === '高精度装配与电路蚀刻技术。',
+        '英语译文写入且中文保留',
+      );
+    });
+
+    await check('切回显示语言后恢复单栏', async () => {
+      await page.locator('[data-testid="inspector-language"]').selectOption('zh-CN');
+      await waitFor(
+        async () => (await page.locator('[data-testid="inspector-reference"]').count()) === 0,
+        '双栏合并为单栏',
+      );
+    });
+  });
+
+  await section('颜色字段、图标、卡片样式与新增字段同步', async () => {
+    await check('给已有类型添加颜色/整数字段后已有元素立即获得默认值', async () => {
+      await openSettingsForCurrentType();
+      await addFieldInSettings('颜色', 'color');
+      const colorRow = settingsFieldRow('颜色');
+      await colorRow.locator('[data-testid="config-color-default"]').fill('#112233');
+      await colorRow.locator('[data-testid="config-color-swatch-input"]').fill('#ff0000');
+      await colorRow.locator('[data-testid="config-color-swatch-add"]').click();
+      await colorRow.locator('[data-testid="config-color-swatch-input"]').fill('#00ff00');
+      await colorRow.locator('[data-testid="config-color-swatch-add"]').click();
+      await addFieldInSettings('等级2', 'integer');
+      const intRow = settingsFieldRow('等级2');
+      await intRow.locator('[data-testid="config-integer-default"]').fill('7');
+      await addFieldInSettings('多语言等级', 'integer');
+      const localizedRow = settingsFieldRow('多语言等级');
+      await localizedRow.locator('[data-testid="config-integer-default"]').fill('3');
+      await localizedRow.locator('[data-testid="config-localized"]').click();
+      await page.locator('[data-testid="settings-save"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await waitForFile(
+        (file) =>
+          file.types['科技']?.['精密装配']?.['颜色'] === '#112233' &&
+          file.types['科技']?.['精密装配']?.['等级2'] === 7 &&
+          file.types['科技']?.['精密装配']?.['多语言等级']?.['zh-CN'] === 3 &&
+          file.types['科技']?.['精密装配']?.['多语言等级']?.['en-US'] === 3 &&
+          (() => {
+            const swatches = file.editor.schema['科技'].fields.find((field) => field.name === '颜色')?.swatches ?? [];
+            return swatches.includes('#ff0000') && swatches.includes('#00ff00');
+          })(),
+        '新增字段同步到已有元素',
+      );
+    });
+
+    await check('检查器颜色调色盘可精确提交 16 进制值', async () => {
+      await page.locator('[data-testid="sidebar-item"]').filter({ hasText: '精密装配' }).first().click();
+      await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
+      const hex = page.locator('[data-testid="field-colorhex"]');
+      await hex.fill('#ff8800');
+      await hex.blur();
+      await waitForFile(
+        (file) => file.types['科技']?.['精密装配']?.['颜色'] === '#ff8800',
+        '颜色写入 #ff8800',
+      );
+      const swatches = page.locator('[data-testid^="field-color-swatch-"]');
+      assert.ok((await swatches.count()) >= 2, '调色盘应显示参考色');
+    });
+
+    await check('元素图标可通过开源图标库搜索并选择', async () => {
+      await page.locator('[data-testid="element-icon-picker"]').click();
+      await page.locator('[data-testid="icon-picker"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="icon-picker-search"]').fill('pickaxe');
+      await page.locator('[data-testid="icon-picker-option"][data-icon-name="pickaxe"]').click();
+      await page.locator('[data-testid="icon-picker"]').waitFor({ state: 'detached', timeout: 5000 });
+      await waitForFile(
+        (file) =>
+          file.editor.elementIcons?.some(
+            (entry) => entry.type === '科技' && entry.name === '精密装配' && entry.icon?.value === 'pickaxe',
+          ),
+        '元素图标保存',
+      );
+    });
+
+    await check('卡片样式（宽/高/圆角/颜色）可在设置中调整并应用', async () => {
+      await openSettingsForCurrentType();
+      await page.locator('[data-testid="config-card-width"]').fill('300');
+      await page.locator('[data-testid="config-card-height"]').fill('200');
+      await page.locator('[data-testid="config-card-radius"]').fill('20');
+      await page.locator('[data-testid="config-card-color"]').fill('#ff8800');
+      await page.locator('[data-testid="settings-save"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await waitForFile(
+        (file) =>
+          file.editor.schema['科技']?.cardStyle?.width === 300 &&
+          file.editor.schema['科技']?.cardStyle?.height === 200 &&
+          file.editor.schema['科技']?.cardStyle?.radius === 20,
+        '卡片样式写入 schema',
+      );
+      const card = page.locator('[data-testid="element-card"][data-element-type="科技"][data-element-name="精密装配"]');
+      await card.waitFor({ timeout: 5000 });
+      const styles = await card.evaluate((element) => {
+        const computed = getComputedStyle(element);
+        return {
+          width: computed.width,
+          height: computed.height,
+          radius: computed.borderRadius,
+          color: computed.getPropertyValue('--type-color').trim(),
+        };
+      });
+      // 画布缩放只影响屏幕包围盒；CSS 尺寸应与设置一致。
+      assert.equal(styles.width, '300px', `卡片宽度应为 300px，实际 ${styles.width}`);
+      assert.equal(styles.height, '200px', `卡片高度应为 200px，实际 ${styles.height}`);
+      assert.equal(styles.radius, '20px', '卡片圆角应应用');
+      assert.equal(styles.color, '#ff8800', '卡片主色应应用');
+    });
+  });
+
+  await section('表格 UX', async () => {
+    await check('切到配方矩阵并显示表格', async () => {
+      await page.locator('.sheet-tab').filter({ hasText: '配方矩阵' }).click();
+      await page.locator('[data-testid="loom-table"]').waitFor({ timeout: 5000 });
+    });
+
+    await check('数值列排序按钮正序 / 倒序排列显示行', async () => {
+      const table = page.locator('[data-testid="loom-table"]').first();
+      const sortButton = table.locator('[data-testid="table-sort-btn"][data-col="每批耗时"]');
+      await sortButton.click();
+      await waitForFile(
+        (file) => {
+          const tableMeta = file.editor.sheets.find((sheet) => sheet.name === '配方矩阵')?.tables?.[0];
+          const durations = (tableMeta?.rowOrder ?? []).map(
+            (name) => file.types['配方']?.[name]?.['每批耗时'],
+          );
+          return durations.every((value, index) => index === 0 || durations[index - 1] <= value);
+        },
+        '按每批耗时正序写回 rowOrder',
+      );
+      await sortButton.click();
+      await waitForFile(
+        (file) => {
+          const tableMeta = file.editor.sheets.find((sheet) => sheet.name === '配方矩阵')?.tables?.[0];
+          const durations = (tableMeta?.rowOrder ?? []).map(
+            (name) => file.types['配方']?.[name]?.['每批耗时'],
+          );
+          return durations.every((value, index) => index === 0 || durations[index - 1] >= value);
+        },
+        '再次点击切换为倒序',
+      );
+    });
+
+    await check('列头设置按钮打开字段设置面板并定位字段', async () => {
+      const table = page.locator('[data-testid="loom-table"]').first();
+      await table.locator('[data-testid="table-col-settings"][data-col="每批耗时"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+      const expanded = page.locator('[data-testid="field-expand"][aria-expanded="true"]');
+      assert.ok((await expanded.count()) >= 1, '字段设置面板应展开对应字段');
+      await page.locator('[data-testid="settings-cancel"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+    });
+
+    await check('拖拽列线可调整列宽并写回表格元数据', async () => {
+      const table = page.locator('[data-testid="loom-table"]').first();
+      const handle = table.locator('[data-testid="table-col-resize"][data-col="每批耗时"]');
+      await handle.hover();
+      const box = await handle.boundingBox();
+      assert.ok(box, '列宽拖拽命中区应存在');
+      await page.mouse.move(box.x + box.width / 2, box.y + 40);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + 48, box.y + 40, { steps: 6 });
+      await page.mouse.up();
+      await waitForFile(
+        (file) => {
+          const tableMeta = file.editor.sheets.find((sheet) => sheet.name === '配方矩阵')?.tables?.[0];
+          return typeof tableMeta?.columnWidths?.['每批耗时'] === 'number';
+        },
+        '列宽写回 columnWidths',
+      );
+    });
+
+    await check('隐藏列后可经带圈加号恢复', async () => {
+      const table = page.locator('[data-testid="loom-table"]').first();
+      const before = await table.locator('[data-testid="table-col-header"]').count();
+      await table.locator('[data-testid="table-col-hide"][data-col="每批耗时"]').click();
+      await waitFor(
+        async () => (await table.locator('[data-testid="table-col-header"]').count()) === before - 1,
+        '隐藏一列',
+      );
+      const addButtons = table.locator('[data-testid="table-add-col"]');
+      const count = await addButtons.count();
+      await addButtons.nth(Math.max(0, count - 1)).click();
+      await page.locator('[data-testid="table-add-popover"]').waitFor({ timeout: 5000 });
+      const hiddenItem = page.locator('[data-testid="table-add-col-item"][data-value="每批耗时"]');
+      await hiddenItem.click();
+      await waitFor(
+        async () => (await table.locator('[data-testid="table-col-header"]').count()) === before,
+        '恢复隐藏列',
+      );
+    });
+  });
+
+  await section('资源库自定义大类', async () => {
+    await check('可通过「新增大类」创建自定义大类并自动生成「类型」字段', async () => {
+      await collapseSidebar();
+      await page.locator('[data-testid="rail-new-primary"]').click();
+      await page.locator('[data-testid="rail-new-primary-item"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="settings-name"]').fill('资源');
+      await page.locator('[data-testid="settings-save"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await collapseSidebar();
+      await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').waitFor({ timeout: 5000 });
+      const file = await waitForFile(
+        (value) =>
+          Boolean(value.types['资源']) &&
+          Boolean(value.types['资源类型']) &&
+          value.editor.schema['资源']?.fields?.some(
+            (field) => field.name === '类型' && field.type === 'enum' && field.enumType === '资源类型',
+          ),
+        '自动创建分类枚举与「类型」字段',
+      );
+      assert.equal(file.editor.schema['资源'].primary, true);
+    });
+
+    await check('自定义大类可新建小类并显示在左栏', async () => {
+      await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').click();
+      await page.locator('[data-testid="rail-new-subcategory"]').click();
+      await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]').first().waitFor({ timeout: 5000 });
+      const name = (await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]').first().getAttribute('data-subcategory-key')) || '';
+      assert.ok(name.length > 0, '应出现小类');
+      await waitForFile(
+        (file) => Boolean(file.types['资源类型']?.[name]),
+        '小类写入资源类型',
+      );
+    });
+
+    await check('从资源库移除大类后可重新加入', async () => {
+      await collapseSidebar();
+      const remove = page.locator('[data-testid="rail-remove-primary"][data-rail-kind="资源"]');
+      await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').hover();
+      await remove.click();
+      await waitFor(
+        async () => (await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').count()) === 0,
+        '资源大类从 Rail 移除',
+      );
+      await page.locator('[data-testid="rail-new-primary"]').click();
+      await page.locator('[data-testid="rail-promote-primary"][data-promote-type="资源"]').click();
+      await collapseSidebar();
+      await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').waitFor({ timeout: 5000 });
+    });
+
+    await check('一级菜单大类可拖拽调整顺序', async () => {
+      await collapseSidebar();
+      const source = page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]');
+      const target = page.locator('[data-testid="rail-kind"][data-rail-kind="物品"]');
+      const sourceBox = await source.boundingBox();
+      const targetBox = await target.boundingBox();
+      assert.ok(sourceBox && targetBox, '大类按钮应可见');
+      await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2 - 12, { steps: 3 });
+      await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + 6, { steps: 8 });
+      await page.mouse.up();
+      await waitForFile(
+        (file) => {
+          const order = file.editor.order.types;
+          return order.indexOf('资源') < order.indexOf('物品');
+        },
+        '资源大类拖到物品之前',
+      );
+    });
+
+    await check('资源小类可拖拽调整顺序', async () => {
+      await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').click();
+      await waitFor(
+        async () => (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '资源',
+        '打开资源大类',
+      );
+      await page.locator('[data-testid="rail-new-subcategory"]').click();
+      await waitFor(
+        async () =>
+          (await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]').count()) >= 2,
+        '资源大类至少有小类两个',
+      );
+      await page.waitForTimeout(300);
+      const subs = page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]');
+      const keys = await subs.evaluateAll((elements) =>
+        elements.map((element) => element.getAttribute('data-subcategory-key') || ''),
+      );
+      const firstBox = await subs.nth(0).boundingBox();
+      const lastBox = await subs.nth(keys.length - 1).boundingBox();
+      assert.ok(firstBox && lastBox, '小类按钮应可见');
+      await page.mouse.move(lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2 - 12, { steps: 3 });
+      await page.waitForTimeout(80);
+      await page.mouse.move(firstBox.x + firstBox.width / 2, firstBox.y + 6, { steps: 8 });
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+      await waitForFile(
+        (file) => {
+          const entry = file.editor.order.elements.find((item) => item.type === '资源类型');
+          const order = entry?.names ?? [];
+          return order[0] === keys[keys.length - 1];
+        },
+        '最后一个小类拖到最前',
+      );
+      await collapseSidebar();
+    });
+  });
+
+  await section('名称规则', async () => {
+    await check('枚举类型名不能是纯数字', async () => {
+      await openEnumRail();
+      await page.locator('[data-testid="rail-new-type"]').click();
+      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="settings-name"]').fill('123');
+      await page.locator('[data-testid="settings-save"]').click();
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('[data-testid="enum-settings-dialog"]').count(), 1, '保存应被拒绝');
+      const text = await page.locator('[data-testid="enum-settings-dialog"]').innerText();
+      assert.ok(text.includes('纯数字'), `应提示纯数字名称，实际：${text.slice(0, 200)}`);
+      await page.locator('[data-testid="settings-cancel"]').click();
+    });
+
+    await check('字段名不能是纯数字', async () => {
+      await openTypeFromRail('科技');
+      await openSettingsForCurrentType();
+      await page.locator('[data-testid="settings-add-field"]').click();
+      await page.locator('[data-testid="new-field-name"]').fill('1.5');
+      await page.locator('[data-testid="new-field-type"]').selectOption('integer');
+      await page.locator('[data-testid="new-field-confirm"]').click();
+      await page.waitForTimeout(300);
+      const dialogText = await page.locator('[data-testid="enum-settings-dialog"]').innerText();
+      assert.ok(dialogText.includes('纯数字'), `应提示字段名不能是纯数字，实际：${dialogText.slice(0, 300)}`);
+      await page.locator('[data-testid="settings-cancel"]').click();
+    });
+  });
+
+  await app.close();
+  console.log(`\n════════════════════════════════════════════════════════════`);
+  const passed = results.filter((entry) => entry.ok).length;
+  console.log(`GraphCraft v3 E2E：${passed} 通过 / ${results.length - passed} 失败 / 共 ${results.length}`);
+  if (passed !== results.length) process.exitCode = 1;
+}
+
+main().catch(async (error) => {
+  console.error(error);
+  if (app) await app.close().catch(() => undefined);
+  process.exitCode = 1;
+});

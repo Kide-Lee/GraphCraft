@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CommitResult, IntegerSpec, LoomDoc } from '../../types';
 import { Icon } from '../../Icon';
+import { useT } from '../../i18n';
 import { clampNumber, formatNumberInput, useCommitFeedback } from './shared';
 
 export interface IntegerFieldProps {
@@ -28,6 +29,7 @@ export function IntegerField({
   disabled = false,
   onCommit,
 }: IntegerFieldProps) {
+  const t = useT();
   const [draft, setDraft] = useState(() => formatNumberInput(value));
   const feedback = useCommitFeedback();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -49,22 +51,22 @@ export function IntegerField({
     }
     const numeric = Number(text);
     if (!Number.isFinite(numeric)) {
-      feedback.fail('请输入有效数字');
+      feedback.fail(t('请输入有效数字'));
       revert();
       return false;
     }
     if (!Number.isInteger(numeric)) {
-      feedback.fail('请输入整数');
+      feedback.fail(t('请输入整数'));
       revert();
       return false;
     }
     if (spec.min !== undefined && numeric < spec.min) {
-      feedback.fail(`不能小于 ${spec.min}`);
+      feedback.fail(t('不能小于 {min}', { min: spec.min }));
       revert();
       return false;
     }
     if (spec.max !== undefined && numeric > spec.max) {
-      feedback.fail(`不能大于 ${spec.max}`);
+      feedback.fail(t('不能大于 {max}', { max: spec.max }));
       revert();
       return false;
     }
@@ -109,8 +111,8 @@ export function IntegerField({
             data-testid={`${anchorId}-up`}
             tabIndex={-1}
             disabled={disabled}
-            aria-label={`${ariaLabel} 增加 ${spec.step || 1}`}
-            title={`增加 ${spec.step || 1}`}
+            aria-label={t('{label} 增加 {step}', { label: ariaLabel, step: spec.step || 1 })}
+            title={t('增加 {step}', { step: spec.step || 1 })}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => nudge(1)}
           >
@@ -122,8 +124,8 @@ export function IntegerField({
             data-testid={`${anchorId}-down`}
             tabIndex={-1}
             disabled={disabled}
-            aria-label={`${ariaLabel} 减少 ${spec.step || 1}`}
-            title={`减少 ${spec.step || 1}`}
+            aria-label={t('{label} 减少 {step}', { label: ariaLabel, step: spec.step || 1 })}
+            title={t('减少 {step}', { step: spec.step || 1 })}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => nudge(-1)}
           >

@@ -5,6 +5,7 @@
 
 import type {
   BooleanSpec,
+  ColorSpec,
   CommitResult,
   DecimalSpec,
   ElementRef,
@@ -22,6 +23,7 @@ import { StringField } from './StringField';
 import { BooleanField } from './BooleanField';
 import { EnumField } from './EnumField';
 import { FilePathField } from './FilePathField';
+import { ColorField } from './ColorField';
 
 export interface ScalarValueControlProps {
   spec: ScalarSpec;
@@ -44,7 +46,7 @@ function numberValue(spec: IntegerSpec | DecimalSpec, value: ScalarValue): numbe
   return typeof value === 'number' && Number.isFinite(value) ? value : spec.default;
 }
 
-function stringValue(spec: StringSpec | EnumSpec | FileSpec, value: ScalarValue): string {
+function stringValue(spec: StringSpec | EnumSpec | FileSpec | ColorSpec, value: ScalarValue): string {
   return typeof value === 'string' ? value : spec.default;
 }
 
@@ -127,6 +129,19 @@ export function ScalarValueControl(props: ScalarValueControlProps) {
           value={stringValue(spec, value)}
           projectDir={props.projectDir}
           projectSaved={props.projectSaved}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
+          compact={compact}
+          disabled={disabled}
+          onCommit={onCommit}
+        />
+      );
+    case 'color':
+      return (
+        <ColorField
+          spec={spec}
+          doc={props.doc}
+          value={stringValue(spec, value)}
           anchorId={anchorId}
           ariaLabel={ariaLabel}
           compact={compact}

@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────────────────────
-   配方织机 · Recipe Loom
+   GraphCraft
    深色工坊风格：暖白文字、青柠主色、琥珀色提示，以及一层细密的点阵。
    ───────────────────────────────────────────────────────────── */
 :root {
@@ -5482,4 +5482,75 @@ html[data-theme="light"] .item-node.is-selected {
   border-color: color-mix(in srgb, var(--item-color) 62%, #33475a);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--item-color) 45%, #52663c),
     0 18px 38px -16px rgba(40, 48, 64, 0.3);
+}
+
+/* ── 双栏检查器（显示语言对照 + 编辑语言） ─────────────────── */
+.inspector-dock {
+  position: fixed;
+  top: 78px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 35;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.inspector-dock .side-panel.inspector-panel {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  pointer-events: auto;
+}
+
+.inspector-dock.is-dual .side-panel.inspector-panel {
+  width: 352px;
+}
+
+.inspector-dock.is-dual .side-panel.inspector-panel--reference {
+  width: 300px;
+}
+
+@media (max-width: 1180px) {
+  .inspector-dock.is-dual {
+    left: 82px;
+  }
+  .inspector-dock.is-dual .side-panel.inspector-panel {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 920px) {
+  .inspector-dock {
+    top: auto;
+    right: 10px;
+    bottom: 10px;
+    left: 10px;
+    z-index: 38;
+    max-height: min(70vh, 560px);
+  }
+  .inspector-dock.is-dual {
+    left: 10px;
+    overflow-x: auto;
+  }
+  .inspector-dock .side-panel.inspector-panel,
+  .inspector-dock.is-dual .side-panel.inspector-panel--reference {
+    top: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    max-height: min(70vh, 560px);
+  }
+  .inspector-dock .side-panel.inspector-panel {
+    width: auto;
+    flex: 1;
+  }
+  .inspector-dock.is-dual .side-panel.inspector-panel {
+    width: min(320px, 82vw);
+    flex: none;
+  }
 }
