@@ -122,6 +122,13 @@ export function ColorInput({
   const invalid = Boolean(trimmed) && !isValidColorText(trimmed);
   const pickerValue = toPickerHex(trimmed, fallbackColor);
 
+  /** 原生取色器只认 6 位 hex；选色后沿用已有值的 alpha，避免透明度被悄悄清掉。 */
+  const handlePickerChange = (raw: string) => {
+    const picked = parseColor(raw, fallbackColor);
+    const alpha = parseColor(trimmed || fallbackColor, fallbackColor).a;
+    onChange(formatColor({ ...picked, a: alpha }));
+  };
+
   const handleBlur = () => {
     if (!normalizeOnBlur) return;
     if (!trimmed || !isValidColorText(trimmed)) return;
@@ -137,7 +144,7 @@ export function ColorInput({
           className="loom-settings-color-picker"
           data-testid={pickerTestId}
           value={pickerValue}
-          onChange={(event) => onChange(normalizeColor(event.target.value))}
+          onChange={(event) => handlePickerChange(event.target.value)}
           aria-label={t('{label}（选择器）', { label: ariaLabel })}
           title={t('选择颜色')}
           disabled={disabled}

@@ -13,15 +13,19 @@
  * 在打包压缩后不保证保留，把变量放进层里反而会得到不确定的优先级。
  */
 
-/* 层的声明顺序。实测：打包压缩后这条声明会被重排/截断（产物里只剩
-   `@layer tokens,reset,base;`），真正生效的是各层名在产物中首次出现的先后。
-   当前产物顺序为 app < components < layout，正好等价于改造前的
-   「组件 CSS → styles.css → workspace.css」加载顺序，覆盖关系因此保持不变。
+/* 层的声明顺序。产物里各层名首次出现的先后实测为
+   app < components < layout < utilities（dist/assets/index-*.css 中
+   `@layer app` 起始于字节 0、`@layer components` 始于 26328、
+   `@layer layout` 始于 71185），也就是改造前
+   「组件 CSS → styles.css → workspace.css」的加载顺序。
+   这里按真实顺序声明：先声明＝先入层＝优先级更低。打包压缩会截断这条声明里
+   尚未被使用的层名（tokens/reset/base 等），但因声明顺序与产物首次出现顺序
+   一致，开发态与打包态的级联结果不再分叉。
    层次含义：
      app        —— 组件级样式（canvas/nav/inspector/table/… 与 ui/ 的 Modules）
      components —— 全局基础皮肤（styles.css）
      layout     —— 布局级覆盖（workspace.css） */
-@layer tokens, reset, base, components, layout, app, utilities;
+@layer tokens, reset, base, app, components, layout, utilities;
 
 :root {
   /* surface：0=画布底 / 1=面板 / 2=浮层与卡片 / 3=输入控件底 */
@@ -67,6 +71,10 @@
   --gc-port-surface: #0f141c;
   --gc-port-ring: rgba(10, 13, 18, 0.8);
 
+  /* 基础焦点环：全局 :focus-visible 与组件（按钮 / 表格图标 / 图标搜索框）
+     统一取这一个颜色，避免各处各写一条 rgba。深色下沿用的就是原先
+     styles.css 里 :focus-visible 的取值，视觉零变化。 */
+  --gc-focus-outline: rgba(200, 243, 107, 0.8);
   --gc-focus-ring: 0 0 0 2px rgba(200, 243, 107, 0.45);
   --gc-shadow-1: 0 2px 8px rgba(0, 0, 0, 0.28);
   --gc-shadow-2: 0 8px 24px rgba(0, 0, 0, 0.34);
@@ -109,12 +117,17 @@
   --gc-fill-22: rgba(24, 35, 52, 0.22);
   --gc-text-1: #1b2634;
   --gc-text-2: #55606f;
-  --gc-text-3: #8590a4;
+  /* 次要文字：原 #8590a4 在 #f6f3ec 上只有 2.9:1，全站 10–11px 小字用它，
+     改到 #646e7c（页面底 4.66:1 / 卡片 5.12:1 / 白底 5.17:1），满足 AA。 */
+  --gc-text-3: #646e7c;
   --gc-border-subtle: rgba(24, 35, 52, 0.12);
   --gc-border-strong: rgba(24, 35, 52, 0.22);
   --gc-accent: #465b31;
   --gc-accent-strong: #34481f;
-  --gc-on-accent: #fffefb;
+  /* 主按钮仍用浅绿渐变（--gc-accent-grad-*），文字必须是深墨色：
+     白字压 #d0ee85 只有 1.28:1；#18260a 为 12.31:1。
+     该值与 styles.css 浅色 --accent-ink 原本的取值一致。 */
+  --gc-on-accent: #18260a;
   --gc-accent-grad-from: #d0ee85;
   --gc-accent-grad-to: #b8df63;
   --gc-accent-grad-from-hover: #dbf496;
@@ -127,7 +140,9 @@
   --gc-minimap-selected: #1b2634;
   --gc-port-surface: #fffefb;
   --gc-port-ring: rgba(24, 35, 52, 0.3);
-  --gc-focus-ring: 0 0 0 2px rgba(70, 91, 49, 0.4);
+  /* 浅色焦点环：#f6f3ec 上 5.32:1、白底 5.75:1（非文本对比度要求 3:1）。 */
+  --gc-focus-outline: rgba(70, 91, 49, 0.9);
+  --gc-focus-ring: 0 0 0 2px rgba(70, 91, 49, 0.8);
   --gc-shadow-1: 0 2px 8px rgba(40, 48, 64, 0.2);
   --gc-shadow-2: 0 8px 24px rgba(40, 48, 64, 0.16);
   --gc-shadow-3: 0 16px 48px rgba(40, 48, 64, 0.2);

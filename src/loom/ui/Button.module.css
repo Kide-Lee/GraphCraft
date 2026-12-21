@@ -31,8 +31,10 @@
 }
 
 .button:focus-visible {
-  outline: none;
-  box-shadow: var(--gc-focus-ring);
+  /* 与全局 :focus-visible 同一条焦点环：浅色下阴影式焦点环对比度只有
+     1.93:1，而 outline token 为 5.3:1。 */
+  outline: 2px solid var(--gc-focus-outline);
+  outline-offset: 2px;
 }
 
 /* ── 变体 ── */

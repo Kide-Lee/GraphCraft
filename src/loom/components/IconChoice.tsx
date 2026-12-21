@@ -12,8 +12,11 @@ import { LUCIDE_ICONS } from '../icons/lucide';
 import { Icon } from '../Icon';
 import { isAbsolutePath, joinPath, normalizePath, relativePath, toForwardSlashes } from '../paths';
 import { useT } from '../i18n';
-import { Button } from '../ui';
+import { Button, Segmented } from '../ui';
 import './icon-picker.css';
+// 模式切换复用 Segmented，其样式定义在设置面板样式表里；图标选择器可能在
+// 设置面板打开前就出现，这里显式引入，保证分段控件有完整外观与选中态。
+import './enum-settings.css';
 
 const ICON_KEYWORDS: Record<string, string> = {
   anvil: '铁砧 锻造 打铁 forge',
@@ -495,23 +498,17 @@ export function IconPicker({
             <Icon name="close" size={16} />
           </button>
         </div>
-        <div className="icon-picker-tabs">
-          <button
-            type="button"
-            className={`loom-seg-btn${mode === 'library' ? ' is-active' : ''}`}
-            data-testid="icon-picker-tab-library"
-            onClick={() => setMode('library')}
-          >
-            {t('开源图标库')}
-          </button>
-          <button
-            type="button"
-            className={`loom-seg-btn${mode === 'file' ? ' is-active' : ''}`}
-            data-testid="icon-picker-tab-file"
-            onClick={() => setMode('file')}
-          >
-            {t('本地图标文件')}
-          </button>
+        <div style={{ alignSelf: 'flex-start' }}>
+          <Segmented<'library' | 'file'>
+            value={mode}
+            onChange={setMode}
+            ariaLabel={t('选择图标')}
+            testId="icon-picker-tabs"
+            options={[
+              { value: 'library', label: t('开源图标库'), testId: 'icon-picker-tab-library' },
+              { value: 'file', label: t('本地图标文件'), testId: 'icon-picker-tab-file' },
+            ]}
+          />
         </div>
         {mode === 'library' ? (
           <>

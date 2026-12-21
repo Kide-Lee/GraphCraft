@@ -101,6 +101,10 @@ export function FilePathField({
 
   const revert = () => setDraft(value);
 
+  // 草稿与已提交值不同时，存在性状态针对的是旧路径，必须隐藏以免误导。
+  const draftNormalized = toForwardSlashes(draft).trim();
+  const editing = draftNormalized !== toForwardSlashes(value).trim();
+
   const commit = (candidate: string = draft): boolean => {
     const next = toForwardSlashes(candidate).trim();
     if (next === value) {
@@ -204,18 +208,15 @@ export function FilePathField({
     }
   })();
 
+  // 提示互斥：根目录缺失时只说一种结果，避免同时出现「以文档目录为根」
+  // 与「根目录未知」这类互相矛盾的说法。
   const notes: string[] = [];
-  if (spec.rootMode === 'project' && !projectSaved) {
-    notes.push(t('项目尚未保存为 JSON，路径暂以文档目录为根'));
-  }
   if (customRootMissing) {
     notes.push(t('未配置自定义根目录，路径将以绝对路径保存'));
-  }
-  if (spec.rootMode === 'project' && !hasRoot && projectSaved) {
+  } else if (!hasRoot) {
     notes.push(t('未取得项目文件目录，路径将以绝对路径保存'));
-  }
-  if (value !== '' && !hasRoot && !isAbsolutePath(value)) {
-    notes.push(t('根目录未知，暂无法解析这个相对路径'));
+  } else if (spec.rootMode === 'project' && !projectSaved) {
+    notes.push(t('项目尚未保存为 JSON，路径暂以文档目录为根'));
   }
 
   return (
@@ -274,7 +275,7 @@ export function FilePathField({
       </div>
 
       <div className="loom-file-meta">
-        {statusText !== '' && (
+        {!editing && statusText !== '' && (
           <span className={`loom-file-status is-${status.kind}`} data-testid={`${anchorId}-status`}>
             <i aria-hidden="true" />
             {statusText}

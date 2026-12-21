@@ -56,7 +56,6 @@ export function EmptyState({
             <path d="M165 60v12M159 66h12" stroke="var(--empty-hub-plus)" strokeWidth="1.8" strokeLinecap="round" />
           </svg>
         </div>
-        <div className="panel-eyebrow">{allHidden ? 'HIDDEN CARDS' : 'START WEAVING'}</div>
         <h2>{allHidden ? t('这一页的卡片都已隐藏') : t('画布还空着，右键放下一张卡片')}</h2>
         <p>
           {allHidden
@@ -88,11 +87,11 @@ export function EmptyState({
             </>
           )}
         </div>
-        <span className="empty-hint">
-          {allHidden
-            ? t('隐藏只是从画布上收起，元素数据和引用关系都还在。')
-            : t('右键画布空白处可新建卡片，或新建一张「枚举 × 字段」表格')}
-        </span>
+        {allHidden && (
+          <span className="empty-hint">
+            {t('隐藏只是从画布上收起，元素数据和引用关系都还在。')}
+          </span>
+        )}
       </div>
     </div>
   );

@@ -426,6 +426,22 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
   transform: translateY(-50%);
 }
 
+/* 折叠态按钮列没有高度上限：分类一多就会顶出视口上下边缘（而它还是
+   translateY(-50%) 居中的，溢出部分既看不到也点不到）。
+   这里按"顶栏 + 底栏 + 12px 余量"封顶，超出部分在列内滚动；滚动条隐藏，
+   避免 68px 宽的窄列被滚动条挤变形。
+   展开态的 .library-rail-categories 已有自己的 max-height，排除在外。 */
+.library-rail:not(.library-rail-categories) {
+  max-height: calc(100vh - var(--topbar-h) - var(--bottombar-h) - 12px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.library-rail:not(.library-rail-categories)::-webkit-scrollbar {
+  display: none;
+}
+
 .library-rail-btn {
   position: relative;
   display: flex;

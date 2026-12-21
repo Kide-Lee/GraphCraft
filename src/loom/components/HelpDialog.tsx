@@ -14,6 +14,7 @@ const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: ['右键空白'], label: '打开新建菜单：新建卡片，或新建一张表格' },
   { keys: ['拖拽空白'], label: '平移画布' },
   { keys: ['空格', '拖拽'], label: '在任意位置平移' },
+  { keys: ['中键拖拽'], label: '平移画布' },
   { keys: ['W', 'A', 'S', 'D'], label: '按住平移画布' },
   { keys: ['Shift', '拖拽'], label: '框选卡片' },
   { keys: ['Shift', '点选'], label: '加选 / 减选卡片' },
@@ -22,13 +23,27 @@ const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: ['右键拖拽'], label: '从卡片拖到另一张卡片，自动填写可对应的枚举字段' },
   { keys: ['Ctrl', 'Z'], label: '撤销' },
   { keys: ['Ctrl', 'Shift', 'Z'], label: '重做' },
+  { keys: ['Ctrl', 'Y'], label: '重做' },
   { keys: ['Ctrl', 'D'], label: '为选中卡片创建副本（支持多选）' },
   { keys: ['Ctrl', 'C'], label: '复制选中卡片' },
   { keys: ['Ctrl', 'V'], label: '把复制的内容粘贴为副本' },
   { keys: ['Delete'], label: '删除选中卡片 / 表格' },
+  { keys: ['Backspace'], label: '删除选中卡片 / 表格' },
   { keys: ['Esc'], label: '取消选择 / 关闭弹窗' },
   { keys: ['Ctrl', 'S'], label: '立即保存到本地' },
+  { keys: ['?'], label: '打开帮助' },
 ];
+
+/** 鼠标手势用普通文本表达；只有键盘按键才套 kbd，避免把鼠标操作画成键帽。 */
+const MOUSE_GESTURES = new Set([
+  '右键空白',
+  '右键拖拽',
+  '拖拽空白',
+  '拖拽',
+  '点选',
+  '滚轮',
+  '中键拖拽',
+]);
 
 export function HelpDialog({ onClose }: { onClose: () => void }) {
   const t = useT();
@@ -62,9 +77,8 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
       <div className="dialog help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">
         <div className="dialog-head">
           <div>
-            <div className="panel-eyebrow">FIELD GUIDE</div>
             <h2 id="help-title" className="dialog-title">
-              {t('快捷键与上手')}
+              {t('快捷键与帮助')}
             </h2>
             <p className="dialog-subtitle">
               {t('枚举类型决定卡片与字段；引用关系决定箭头；表格把字段排成矩阵来批量编辑。')}
@@ -110,12 +124,18 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
             <h3 className="help-subtitle">{t('快捷键')}</h3>
             <div className="shortcut-grid">
               {SHORTCUTS.map((item) => (
-                <div className="shortcut-row" key={item.label}>
+                <div className="shortcut-row" key={item.keys.join('+')}>
                   <span className="shortcut-label">{t(item.label)}</span>
                   <span className="shortcut-keys">
-                    {item.keys.map((key) => (
-                      <kbd key={key}>{t(key)}</kbd>
-                    ))}
+                    {item.keys.map((key) =>
+                      MOUSE_GESTURES.has(key) ? (
+                        <span key={key} className="shortcut-label">
+                          {t(key)}
+                        </span>
+                      ) : (
+                        <kbd key={key}>{t(key)}</kbd>
+                      ),
+                    )}
                   </span>
                 </div>
               ))}

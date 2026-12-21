@@ -350,7 +350,6 @@ export function Sidebar({
                   type="button"
                   className="sidebar-item-main"
                   aria-label={t('选择「{name}」', { name: row.name })}
-                  title={row.summary === noFieldsLabel ? row.name : `${row.name} · ${row.summary}`}
                   onClick={() => onSelect(ref)}
                 >
                   <span className="library-icon">
@@ -423,13 +422,7 @@ export function Sidebar({
                     ? t('没有找到匹配的元素')
                     : t('还没有元素')}
               </strong>
-              <span>
-                {!type
-                  ? t('请从左侧重新选择枚举类型。')
-                  : normalizedQuery
-                    ? t('换个关键词，或直接添加一个新元素。')
-                    : t('点击下方「{label}」创建第一个元素。', { label: addLabel })}
-              </span>
+              {!type && <span>{t('请从左侧重新选择枚举类型。')}</span>}
             </div>
           )}
         </div>

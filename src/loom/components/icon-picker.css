@@ -57,6 +57,13 @@ html[data-theme='light'] .icon-picker-dialog {
   background: var(--input-bg, rgba(255, 255, 255, 0.04));
 }
 
+/* 输入框自身 outline:none，焦点只能由外层容器表达；否则键盘进入搜索框时
+   界面上没有任何反馈（对照 styles.css 的 .overview-search:focus-within）。 */
+.icon-picker-search:focus-within {
+  border-color: var(--gc-focus-outline);
+  box-shadow: 0 0 0 1px var(--gc-focus-outline);
+}
+
 .icon-picker-search .input {
   flex: 1;
   border: none;

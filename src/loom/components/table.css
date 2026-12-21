@@ -1147,13 +1147,19 @@ html[data-theme='light'] .loom-table-popover {
   touch-action: none;
 }
 
-.loom-table-add-btn:hover,
-.loom-table-add-btn:focus-visible {
+.loom-table-add-btn:hover {
   opacity: 1;
   color: var(--lt-accent);
   border-color: color-mix(in srgb, var(--lt-accent) 58%, var(--lt-line-strong));
   background: var(--lt-head-top);
-  outline: none;
+}
+
+/* 键盘聚焦：保留统一焦点环（原先这里把 outline 抹掉，只能靠颜色变化，
+   15×15 的小按钮上几乎看不出来）。 */
+.loom-table-add-btn:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--gc-focus-outline);
+  outline-offset: 2px;
 }
 
 .loom-table-col-line:hover .loom-table-add-btn,

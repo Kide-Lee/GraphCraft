@@ -44,7 +44,7 @@ import { IconDisplay, IconPicker } from './IconChoice';
 import { ScalarValueControl } from './fields/ScalarValueControl';
 import { ArrayField } from './fields/ArrayField';
 import { DictField } from './fields/DictField';
-import { rangeLabel, scalarTypeLabel, type Translate } from './fields/shared';
+import { rangeLabel, type Translate } from './fields/shared';
 import { Button } from '../ui';
 // Vite 负责处理 CSS 副作用导入；`*.css` 的全局类型声明由 lead 的 shell / vite-env 统一提供。
 // @ts-ignore -- CSS side-effect import
@@ -109,55 +109,20 @@ function scalarAnchor(type: FieldType): string {
 function fieldHint(field: FieldDef, t: Translate): string {
   switch (field.type) {
     case 'integer':
-      return t('整数 · {range}', { range: rangeLabel(field.min, field.max, t) });
     case 'decimal':
-      return t(
-        field.snapToTicks
-          ? '小数 · 滑动条 {left} ~ {right} · 吸附刻度 · {range}'
-          : '小数 · 滑动条 {left} ~ {right} · {range}',
-        {
-          left: field.sliderLeft,
-          right: field.sliderRight,
-          range: rangeLabel(field.min, field.max, t),
-        },
-      );
+      // 类型已由字段头徽标表达；这里只保留真正的取值限制（min/max）。
+      return field.min !== undefined || field.max !== undefined
+        ? rangeLabel(field.min, field.max, t)
+        : '';
     case 'string':
-      if (field.maxLength !== undefined) {
-        return t(field.multiline ? '长文本 · 最多 {max} 字' : '短文本 · 最多 {max} 字', {
-          max: field.maxLength,
-        });
-      }
-      return t(field.multiline ? '长文本 · 不限字数' : '短文本 · 不限字数');
-    case 'boolean':
-      return t(field.default ? '布尔开关 · 默认开启' : '布尔开关 · 默认关闭');
+      return field.maxLength !== undefined ? t('最多 {max} 字', { max: field.maxLength }) : '';
     case 'enum':
-      return t(
-        field.autoExtend ? '枚举 → {type} · 可自动扩展' : '枚举 → {type} · 仅限已有元素',
-        { type: field.enumType },
-      );
-    case 'file':
-      return field.rootMode === 'custom'
-        ? t('文件地址 · 自定义根目录 {path}', { path: field.rootPath || t('未设置') })
-        : t('文件地址 · 相对项目文件目录');
-    case 'color':
-      return `${t('颜色 · 默认 {color}', {
-        color: normalizeColor(field.default, '#ffffff'),
-      })}${
-        Array.isArray(field.swatches) && field.swatches.length > 0
-          ? t(' · {count} 个参考色', { count: field.swatches.length })
-          : ''
+      // 目标枚举是真实约束；自动扩展是行为限制，只在该字段开启时提示。
+      return `${t('目标枚举类型')} · ${field.enumType}${
+        field.autoExtend ? ` · ${t('自动扩展')}` : ''
       }`;
-    case 'array':
-      return t('数组 · 每项 {type}', { type: scalarTypeLabel(field.element, t) });
-    case 'dict':
-      return t('字典 · {key} · 值 {value}', {
-        key:
-          field.key.kind === 'string'
-            ? t('字符串键')
-            : t('枚举键 → {type}', { type: field.key.enumType }),
-        value: scalarTypeLabel(field.value, t),
-      });
     default:
+      // 布尔、文件、颜色、数组、字典的取值/结构在控件本身可见。
       return '';
   }
 }
@@ -562,7 +527,6 @@ export function Inspector({
               className="loom-icon-pick-btn"
               data-testid="element-icon-picker"
               onClick={() => setIconPickerOpen(true)}
-              title={t('选择图标')}
             >
               <Icon name="image" size={12} />
               <span>{t('选择图标')}</span>
@@ -656,6 +620,7 @@ export function Inspector({
           <div className="loom-field-list">
             {type.fields.map((field) => {
               const localized = isLocalizedField(field);
+              const hint = fieldHint(field, t);
               return (
                 <div
                   key={`${element.type}\u0000${element.name}\u0000${field.name}`}
@@ -680,7 +645,7 @@ export function Inspector({
                       <span className="loom-field-type">{t(FIELD_TYPE_LABEL[field.type])}</span>
                     </span>
                   </div>
-                  <div className="loom-field-hint">{fieldHint(field, t)}</div>
+                  {hint !== '' && <div className="loom-field-hint">{hint}</div>}
                   {renderControl(field)}
                 </div>
               );

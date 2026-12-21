@@ -87,7 +87,6 @@ export function ElementCard({
       data-loom-card="1"
       role="group"
       aria-label={`${type.name}：${name}`}
-      title={`${type.name} · ${name}`}
       onPointerDown={onPointerDown}
       onContextMenu={onContextMenu}
       onDoubleClick={(event) => event.stopPropagation()}
@@ -115,7 +114,7 @@ export function ElementCard({
             const text = formatFieldValue(field, element.values[field.name], doc);
             const display = text === '' ? '—' : text;
             return (
-              <div className="loom-el-field" key={field.name} title={`${field.name}：${display}`}>
+              <div className="loom-el-field" key={field.name}>
                 <span className="loom-el-field-name">{field.name}</span>
                 <span className="loom-el-field-value">{display}</span>
               </div>

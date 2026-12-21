@@ -12,9 +12,16 @@ export interface ToastData {
 export function Toast({ toast, onDismiss }: { toast: ToastData; onDismiss: () => void }) {
   const t = useT();
   const tone = toast.tone ?? 'info';
-  const iconName = tone === 'error' ? 'info' : tone === 'success' ? 'check' : 'info';
+  const isError = tone === 'error';
+  // 错误用独立的叉号图标，和普通信息的中性图标区分开。
+  const iconName = isError ? 'close' : tone === 'success' ? 'check' : 'info';
   return (
-    <div className={`toast toast-${tone}`} role="status" aria-live="polite">
+    <div
+      className={`toast toast-${tone}`}
+      role={isError ? 'alert' : 'status'}
+      aria-live={isError ? 'assertive' : 'polite'}
+      aria-atomic="true"
+    >
       <span className="toast-icon">
         <Icon name={iconName} size={15} strokeWidth={2.1} />
       </span>

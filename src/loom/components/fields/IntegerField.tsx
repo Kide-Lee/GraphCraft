@@ -34,6 +34,11 @@ export function IntegerField({
   const feedback = useCommitFeedback();
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // 边界处禁用对应步进按钮：让「点了没反应」变成「看得出来不能再点」。
+  const stepBase = Number.isFinite(value) ? value : spec.default;
+  const atMin = spec.min !== undefined && stepBase <= spec.min;
+  const atMax = spec.max !== undefined && stepBase >= spec.max;
+
   useEffect(() => {
     setDraft(formatNumberInput(value));
   }, [value]);
@@ -110,7 +115,7 @@ export function IntegerField({
             className="stepper-btn loom-stepper-btn"
             data-testid={`${anchorId}-up`}
             tabIndex={-1}
-            disabled={disabled}
+            disabled={disabled || atMax}
             aria-label={t('{label} 增加 {step}', { label: ariaLabel, step: spec.step || 1 })}
             title={t('增加 {step}', { step: spec.step || 1 })}
             onMouseDown={(event) => event.preventDefault()}
@@ -123,7 +128,7 @@ export function IntegerField({
             className="stepper-btn loom-stepper-btn"
             data-testid={`${anchorId}-down`}
             tabIndex={-1}
-            disabled={disabled}
+            disabled={disabled || atMin}
             aria-label={t('{label} 减少 {step}', { label: ariaLabel, step: spec.step || 1 })}
             title={t('减少 {step}', { step: spec.step || 1 })}
             onMouseDown={(event) => event.preventDefault()}

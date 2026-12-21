@@ -5,7 +5,8 @@
  * - 刻度在轨道对应比例处画短竖线（不是原生 datalist）；
  * - snapToTicks 开启时只有拖动值落在刻度死区（±deadZone）内才吸附到该刻度，否则保留拖动值；
  *   数字输入不受吸附影响；
- * - 当前值显示最多 2 位小数并去掉末尾 0。
+ * - 当前值与数字输入、存储使用同一个格式化（最多 6 位小数、去掉浮点尾差），
+ *   避免「当前 0.33 / 输入 0.334」式的显示与数据不一致。
  */
 
 import { useEffect, useState } from 'react';
@@ -14,7 +15,6 @@ import { snapDecimalValueToTicks } from '../../schema';
 import { useT } from '../../i18n';
 import {
   clampNumber,
-  formatDecimalDisplay,
   formatNumberInput,
   roundTo,
   useCommitFeedback,
@@ -55,6 +55,8 @@ export function DecimalField({
 
   const sliderValue = clampNumber(Number.isFinite(value) ? value : spec.default, left, right);
   const percent = span > 0 ? ((sliderValue - left) / span) * 100 : 0;
+  // 与数字输入/存储共用格式化；值缺失时保留原来的占位符。
+  const currentText = Number.isFinite(value) ? formatNumberInput(value) : '—';
   // 极靠近的刻度在 300px 宽滑动条上会黏成一条粗线；按百分比间距过滤过近刻度（不改变配置）。
   const renderTicks: number[] = [];
   for (const tick of [...ticks].sort((a, b) => a - b)) {
@@ -127,9 +129,9 @@ export function DecimalField({
       <div className="loom-decimal-head">
         <span
           className="loom-decimal-value"
-          title={t('当前值 {value}', { value: formatDecimalDisplay(value) })}
+          title={t('当前值 {value}', { value: currentText })}
         >
-          {t('当前')} {formatDecimalDisplay(value)}
+          {t('当前')} {currentText}
         </span>
         <input
           className="input loom-decimal-number"
@@ -177,7 +179,7 @@ export function DecimalField({
                 key={`${tick}-${index}`}
                 className="loom-slider-tick"
                 style={{ left: `${Math.max(0, Math.min(100, tickPercent))}%` }}
-                title={t('刻度 {tick}', { tick: formatDecimalDisplay(tick) })}
+                title={t('刻度 {tick}', { tick: formatNumberInput(tick) })}
               />
             );
           })}

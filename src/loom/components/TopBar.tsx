@@ -180,7 +180,6 @@ export function TopBar({
           </button>
           {menu === 'export' && (
             <div className="menu topbar-menu-from-left topbar-export-menu" role="menu">
-              <div className="menu-caption">{t('把当前 JSON 保存或分享')}</div>
               <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onExportJson)}>
                 <span className="menu-icon">
                   <Icon name="fileJson" size={17} />
@@ -239,7 +238,13 @@ export function TopBar({
       </div>
 
       <div className="topbar-right">
-        <div className={`save-state save-${saveStatus}`} role="status" aria-live="polite" title={t('所有改动都会自动保存到本机')}>
+        <div
+          className={`save-state save-${saveStatus}`}
+          role="status"
+          aria-live={saveStatus === 'error' ? 'assertive' : 'off'}
+          aria-atomic="true"
+          title={t('所有改动都会自动保存到本机')}
+        >
           <span className="save-dot" />
           <span>{saveLabel}</span>
         </div>
