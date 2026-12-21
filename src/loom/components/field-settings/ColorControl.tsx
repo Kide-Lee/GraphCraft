@@ -1,12 +1,12 @@
 /**
  * 颜色输入控件与颜色相关工具。
  *
- * 设置弹窗里三处会用到：
+ * 设置面板里三处会用到：
  * - color 字段的默认颜色 / 参考颜色（ScalarSpecForm）；
- * - 卡片主色（EnumSettingsDialog 的卡片样式）；
+ * - 卡片主色（EnumSettingsPanel 的卡片样式）；
  * - 颜色字段的默认值（DefaultValueEditor）。
  *
- * 为什么不用 inspector-ui 的 ColorPickerPanel：设置弹窗只需要「颜色选择器 + 文本输入 +
+ * 为什么不用 inspector-ui 的 ColorPickerPanel：设置面板只需要「颜色选择器 + 文本输入 +
  * 清除」这一组轻量控件，直接复用原生 `<input type="color">` 可以避免跨模块并行时
  * 依赖还没落地的接口。文本输入允许暂时保留非法内容（便于用户继续输入），
  * 失焦时自动规范化为 `#rrggbb` / `#rrggbbaa`。
@@ -55,7 +55,7 @@ export const QUICK_COLOR_SWATCHES: string[] = [
 /**
  * 兼容 schema.makeDefaultField 的本地封装：core-data 尚未落地 color 类型时，
  * 用它创建 color 字段会抛错，这里直接给出等价的默认 ColorSpec，
- * 避免设置弹窗在并行开发期间无法添加颜色字段。core 支持后自动走 schema。
+ * 避免设置面板在并行开发期间无法添加颜色字段。core 支持后自动走 schema。
  */
 export function makeDefaultFieldSafe(name: string, type: FieldType, doc: LoomDoc, ownerTypeName: string): FieldDef {
   try {

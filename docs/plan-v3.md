@@ -119,8 +119,11 @@ EnumTypeMeta { primary; icon?; cardStyle?; ... }
   文本字段始终多语言；其它字段仅 `localized === true` 时多语言。
 - 颜色字段控件：HSV 面板 + H/S/V/R/G/B/A 数字输入 + 16 进制输入 + 参考色。
 
-## 5. 设置弹窗（EnumSettingsDialog）
+## 5. 左栏设置面板（EnumSettingsPanel）
 
+- 面板直接占用左栏，不再弹独立窗口；默认「字段」页签，类型名在标题行就地编辑。
+- 「类型」页签集中放卡片开关、资源库大类、图标、卡片显示字段、卡片样式与删除入口；表格列头入口会直接打开并展开对应字段。
+- 面板只保留必要文案，开关类控件不再重复解释其含义。
 - 新增：
   - `primary` 开关（「在一级菜单中显示」），自定义类型勾选后自动出现 `类型` 字段；
   - 图标选择（类型图标，IconPicker）；
@@ -138,7 +141,7 @@ EnumTypeMeta { primary; icon?; cardStyle?; ... }
 | lead | `types.ts`、`color.ts`、`i18n/**`、`icons/**`、`IconChoice.tsx`/`icon-picker.css`、`App.tsx`、`TopBar.tsx`、`LanguageSettingsDialog.tsx`、`HelpDialog.tsx`、`BottomBar.tsx`、`EmptyState.tsx`、`README.md`、最终集成 |
 | core-data | `schema.ts`、`document.ts`、`serialize.ts`、`sample.ts`、`storage.ts` |
 | library | `resource.ts`、`Rail.tsx`、`Sidebar.tsx`、`nav.css` |
-| settings-ui | `EnumSettingsDialog.tsx`、`field-settings/**`、`enum-settings.css` |
+| settings-ui | `EnumSettingsPanel.tsx`、`field-settings/**`、`enum-settings.css` |
 | inspector-ui | `components/Inspector.tsx`、`components/fields/**`、`inspector.css` |
 | table-ui | `TableCard.tsx`、`TableScalarCell.tsx`、`TableDictCell.tsx`、`TableSettingsPopover.tsx`、`table.css`、`geometry.ts`、`png.ts` |
 

@@ -157,7 +157,7 @@ async function addFieldInSettings(name, type) {
 
 async function openSettingsForCurrentType() {
   await page.locator('[data-testid="sidebar-settings"]').click();
-  await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+  await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
 }
 
 async function main() {
@@ -308,7 +308,7 @@ async function main() {
       await localizedRow.locator('[data-testid="config-integer-default"]').fill('3');
       await localizedRow.locator('[data-testid="config-localized"]').click();
       await page.locator('[data-testid="settings-save"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
       await waitForFile(
         (file) =>
           file.types['科技']?.['精密装配']?.['颜色'] === '#112233' &&
@@ -354,12 +354,13 @@ async function main() {
 
     await check('卡片样式（宽/高/圆角/颜色）可在设置中调整并应用', async () => {
       await openSettingsForCurrentType();
+      await page.locator('[data-testid="settings-tab-type"]').click();
       await page.locator('[data-testid="config-card-width"]').fill('300');
       await page.locator('[data-testid="config-card-height"]').fill('200');
       await page.locator('[data-testid="config-card-radius"]').fill('20');
       await page.locator('[data-testid="config-card-color"]').fill('#ff8800');
       await page.locator('[data-testid="settings-save"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
       await waitForFile(
         (file) =>
           file.editor.schema['科技']?.cardStyle?.width === 300 &&
@@ -422,11 +423,11 @@ async function main() {
     await check('列头设置按钮打开字段设置面板并定位字段', async () => {
       const table = page.locator('[data-testid="loom-table"]').first();
       await table.locator('[data-testid="table-col-settings"][data-col="每批耗时"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
       const expanded = page.locator('[data-testid="field-expand"][aria-expanded="true"]');
       assert.ok((await expanded.count()) >= 1, '字段设置面板应展开对应字段');
       await page.locator('[data-testid="settings-cancel"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
     });
 
     await check('拖拽列线可调整列宽并写回表格元数据', async () => {
@@ -474,10 +475,10 @@ async function main() {
       await collapseSidebar();
       await page.locator('[data-testid="rail-new-primary"]').click();
       await page.locator('[data-testid="rail-new-primary-item"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
       await page.locator('[data-testid="settings-name"]').fill('资源');
       await page.locator('[data-testid="settings-save"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
       await collapseSidebar();
       await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').waitFor({ timeout: 5000 });
       const file = await waitForFile(
@@ -594,11 +595,11 @@ async function main() {
     await check('枚举类型名 / 字段名允许数字模样字符串', async () => {
       await openEnumRail();
       await page.locator('[data-testid="rail-new-type"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
       await page.locator('[data-testid="settings-name"]').fill('100');
       await addFieldInSettings('1.5', 'integer');
       await page.locator('[data-testid="settings-save"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
       const file = await waitForFile(
         (value) =>
           Boolean(value.types['100']) &&
@@ -639,7 +640,7 @@ async function main() {
       await page.waitForTimeout(120);
       await refRow.locator('[data-testid="config-dict-key-enum-target"]').selectOption('物品');
       await page.locator('[data-testid="settings-save"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
 
       await page.locator('[data-testid="sidebar-item"][data-element-name="2.5"] .sidebar-item-main').click();
       await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });

@@ -535,8 +535,8 @@ async function rightDrag(fromLocator, toLocator) {
   }
 }
 
-async function takeScreenshot(name) {
-  const target = path.join(screenshotsDir, name);
+async function takeScreenshot(name, dir = screenshotsDir) {
+  const target = path.join(dir, name);
   await page.screenshot({ path: target });
   const bytes = fs.readFileSync(target);
   assert.ok(bytes.length > 10000, `截图 ${name} 太小`);
@@ -781,7 +781,7 @@ async function readTableMetrics(table) {
   });
 }
 
-/* ── 设置弹窗操作 ─────────────────────────────────────────── */
+/* ── 左栏设置面板操作 ─────────────────────────────────────── */
 
 async function addFieldInSettings(name, type) {
   await page.locator('[data-testid="settings-add-field"]').click();
@@ -911,16 +911,19 @@ async function main() {
       const gearBox = await gear.boundingBox();
       assert.ok(headBox && gearBox, '侧栏头与齿轮应可见');
       await gear.click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('.modal-backdrop').count(), 0, '设置面板不应再使用独立窗口');
+      const panelBox = await page.locator('[data-testid="settings-panel"]').boundingBox();
+      assert.ok(panelBox && panelBox.x < 400, '设置面板应停在左栏位置');
       assert.ok(gearBox.x + gearBox.width > headBox.x + headBox.width * 0.75, '齿轮应位于侧栏头右侧');
       const gap = headBox.x + headBox.width - (gearBox.x + gearBox.width);
       assert.ok(gap >= 0 && gap <= 24, `齿轮右边距侧栏头右边应不超过 24px（实际 ${gap.toFixed(1)}px）`);
     });
 
     await check('新建枚举类型并添加 8 种字段、配置 cardFields', async () => {
-      // 上一条检查打开的是当前类型「物品」的编辑弹窗；先关闭，再从 Rail 的「新建枚举类型」进入创建模式。
+      // 上一条检查打开的是当前类型「物品」的编辑面板；先关闭，再从 Rail 的「新建枚举类型」进入创建模式。
       await page.locator('[data-testid="settings-cancel"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
       // 资源库大类的展开态没有「新建类型」，先回到枚举列表。
       await openEnumRail();
       assert.equal(
@@ -929,11 +932,13 @@ async function main() {
         '枚举模式不应出现「新建小类」',
       );
       await page.locator('[data-testid="rail-new-type"]').click();
-      await page.locator('[data-testid="enum-settings-dialog"]').waitFor({ timeout: 5000 });
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
       assert.equal(await page.locator('[data-testid="settings-name"]').isDisabled(), false);
-      const dialog = page.locator('[data-testid="enum-settings-dialog"]');
+      const dialog = page.locator('[data-testid="settings-panel"]');
       await page.locator('[data-testid="settings-name"]').fill('测试枚举');
+      await page.locator('[data-testid="settings-tab-type"]').click();
       await page.locator('[data-testid="settings-card-toggle"]').click();
+      await page.locator('[data-testid="settings-tab-fields"]').click();
 
       await addFieldInSettings('整数', 'integer');
       await fillSettingsNumber('整数', 'config-integer-min', 0);
@@ -992,18 +997,7 @@ async function main() {
       await page.waitForTimeout(100);
       await dictRow.locator('[data-testid="dict-override-type"][data-key="铁矿石"]').selectOption('string');
 
-      for (const name of ['整数', '目标', '开关']) {
-        // 该 testid 可能直接落在 checkbox 上，也可能落在 label 上；两种 DOM 都兼容。
-        await page
-          .locator(
-            `input[data-testid="settings-card-field"][data-field-name="${name}"], [data-testid="settings-card-field"][data-field-name="${name}"] input[type="checkbox"]`,
-          )
-          .check();
-      }
-      await page.locator('[data-testid="card-field-move-up"][data-field-name="开关"]').click();
-      await page.waitForTimeout(80);
-
-      // 截一张设置弹窗（收起字段配置、回到顶部，便于看清 8 种字段与卡片字段）。
+      // 收起所有字段，截一张左栏字段面板；卡片显示字段在「类型」页签里配置。
       const expanded = page.locator('[data-testid="field-expand"][aria-expanded="true"]');
       while ((await expanded.count()) > 0) {
         await expanded.first().click();
@@ -1014,7 +1008,19 @@ async function main() {
         if (body) body.scrollTop = 0;
       });
       await page.waitForTimeout(200);
-      await takeScreenshot('31-v2-enum-settings.png');
+      await takeScreenshot('31-v2-enum-settings.png', tempRoot);
+
+      await page.locator('[data-testid="settings-tab-type"]').click();
+      for (const name of ['整数', '目标', '开关']) {
+        // 该 testid 可能直接落在 checkbox 上，也可能落在 label 上；两种 DOM 都兼容。
+        await page
+          .locator(
+            `input[data-testid="settings-card-field"][data-field-name="${name}"], [data-testid="settings-card-field"][data-field-name="${name}"] input[type="checkbox"]`,
+          )
+          .check();
+      }
+      await page.locator('[data-testid="card-field-move-up"][data-field-name="开关"]').click();
+      await page.waitForTimeout(80);
 
       await page.locator('[data-testid="settings-save"]').click();
       await dialog.waitFor({ state: 'detached', timeout: 5000 });
@@ -1645,7 +1651,7 @@ async function main() {
     await check('关闭 autoExtend 后输入未知物品被拒绝并提示', async () => {
       await openTypeFromRail('配方');
       await page.locator('[data-testid="sidebar-settings"]').click();
-      const dialog = page.locator('[data-testid="enum-settings-dialog"]');
+      const dialog = page.locator('[data-testid="settings-panel"]');
       await dialog.waitFor({ timeout: 5000 });
       const row = settingsFieldRow('原料');
       await row.waitFor({ timeout: 5000 });
@@ -2802,10 +2808,10 @@ async function main() {
       );
     });
 
-    await check('设置弹窗显示死区半径；非法刻度保存被拒且保留弹窗，合法相切可保存', async () => {
+    await check('设置面板显示死区半径；非法刻度保存被拒且保留面板，合法相切可保存', async () => {
       await openEnumTypeFromRail('科技');
       await page.locator('[data-testid="sidebar-settings"]').click();
-      const dialog = page.locator('[data-testid="enum-settings-dialog"]');
+      const dialog = page.locator('[data-testid="settings-panel"]');
       await dialog.waitFor({ timeout: 5000 });
       await addFieldInSettings('死区小数', 'decimal');
       await fillSettingsNumber('死区小数', 'config-decimal-min', 0);
@@ -2823,24 +2829,24 @@ async function main() {
       await tickInputs.nth(1).fill('8');
       await tickInputs.nth(2).fill('15');
       const dialogText = await dialog.innerText();
-      assert.ok(dialogText.includes('±2'), `刻度 hint 应显示死区半径 ±2，实际弹窗文本未包含`);
+      assert.ok(dialogText.includes('±2'), `刻度 hint 应显示死区半径 ±2，实际面板文本未包含`);
       assert.ok(dialogText.includes('当前 2'), '帮助文案应显示当前死区半径 2');
 
-      // 8 - 5 = 3 < 2×2 → 死区重叠，保存被拒且弹窗保留。
+      // 8 - 5 = 3 < 2×2 → 死区重叠，保存被拒且面板保留。
       await page.locator('[data-testid="settings-save"]').click();
       const error = page.locator('[data-testid="settings-error"]');
       await error.waitFor({ timeout: 5000 });
       const overlapText = await error.innerText();
       assert.ok(overlapText.includes('刻度「8」') && overlapText.includes('刻度「5」'), `错误应指出 8 与 5 重叠，实际：${overlapText}`);
       assert.ok(overlapText.includes('吸附死区重叠'), `错误应说明吸附死区重叠，实际：${overlapText}`);
-      assert.equal(await dialog.count(), 1, '非法配置保存后弹窗应保留');
+      assert.equal(await dialog.count(), 1, '非法配置保存后面板应保留');
 
       // 1 - 0 = 1 < 死区半径 2 → 与滑动条左值太近。
       await tickInputs.nth(0).fill('1');
       await page.locator('[data-testid="settings-save"]').click();
       await waitFor(async () => (await error.innerText()).includes('滑动条左值太近'), '刻度离左值太近错误');
       assert.ok((await error.innerText()).includes('刻度「1」'), `错误应指出刻度 1，实际：${await error.innerText()}`);
-      assert.equal(await dialog.count(), 1, '非法配置保存后弹窗应保留');
+      assert.equal(await dialog.count(), 1, '非法配置保存后面板应保留');
 
       // 合法边界：2 离左值恰好一个死区、间距恰好 4（相切）、18 离右值恰好 2。
       await tickInputs.nth(0).fill('2');

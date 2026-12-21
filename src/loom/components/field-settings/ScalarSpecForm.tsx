@@ -85,7 +85,7 @@ function IntegerSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsP
   return (
     <>
       <div className="loom-settings-grid">
-        <SettingsField label={t('最小值')} hint={t('留空表示不限')}>
+        <SettingsField label={t('最小值')}>
           <NumberField
             value={spec.min}
             onChange={(min) => onChange({ ...spec, min })}
@@ -96,7 +96,7 @@ function IntegerSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsP
             placeholder={t('不限')}
           />
         </SettingsField>
-        <SettingsField label={t('最大值')} hint={t('留空表示不限')}>
+        <SettingsField label={t('最大值')}>
           <NumberField
             value={spec.max}
             onChange={(max) => onChange({ ...spec, max })}
@@ -107,7 +107,7 @@ function IntegerSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsP
             placeholder={t('不限')}
           />
         </SettingsField>
-        <SettingsField label={t(defaultLabel)} hint={t('必须在上下限内')}>
+        <SettingsField label={t(defaultLabel)}>
           <NumberField
             value={spec.default}
             onChange={(next) => onChange({ ...spec, default: next ?? Number.NaN })}
@@ -117,7 +117,6 @@ function IntegerSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsP
           />
         </SettingsField>
       </div>
-      <p className="loom-settings-help">{t('检查器里的步进固定为 1；默认值必须是整数。')}</p>
     </>
   );
 }
@@ -160,7 +159,7 @@ function DecimalSpecFields({ spec, onChange, prefix, base, defaultLabel }: Decim
   return (
     <>
       <div className="loom-settings-grid">
-        <SettingsField label={t('最小值')} hint={t('留空表示不限')}>
+        <SettingsField label={t('最小值')}>
           <NumberField
             value={spec.min}
             onChange={(min) => onChange({ ...spec, min })}
@@ -170,7 +169,7 @@ function DecimalSpecFields({ spec, onChange, prefix, base, defaultLabel }: Decim
             placeholder={t('不限')}
           />
         </SettingsField>
-        <SettingsField label={t('最大值')} hint={t('留空表示不限')}>
+        <SettingsField label={t('最大值')}>
           <NumberField
             value={spec.max}
             onChange={(max) => onChange({ ...spec, max })}
@@ -180,7 +179,7 @@ function DecimalSpecFields({ spec, onChange, prefix, base, defaultLabel }: Decim
             placeholder={t('不限')}
           />
         </SettingsField>
-        <SettingsField label={t('滑动条左值')} hint={t('必须小于右值')}>
+        <SettingsField label={t('滑动条左值')}>
           <NumberField
             value={spec.sliderLeft}
             onChange={(next) => onChange({ ...spec, sliderLeft: next ?? Number.NaN })}
@@ -188,7 +187,7 @@ function DecimalSpecFields({ spec, onChange, prefix, base, defaultLabel }: Decim
             ariaLabel={t('滑动条左值')}
           />
         </SettingsField>
-        <SettingsField label={t('滑动条右值')} hint={t('必须大于左值')}>
+        <SettingsField label={t('滑动条右值')}>
           <NumberField
             value={spec.sliderRight}
             onChange={(next) => onChange({ ...spec, sliderRight: next ?? Number.NaN })}
@@ -196,7 +195,7 @@ function DecimalSpecFields({ spec, onChange, prefix, base, defaultLabel }: Decim
             ariaLabel={t('滑动条右值')}
           />
         </SettingsField>
-        <SettingsField label={t(defaultLabel)} hint={t('必须在上下限内')}>
+        <SettingsField label={t(defaultLabel)}>
           <NumberField
             value={spec.default}
             onChange={(next) => onChange({ ...spec, default: next ?? Number.NaN })}
@@ -280,7 +279,7 @@ function StringSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPr
             ]}
           />
         </SettingsField>
-        <SettingsField label={t('最长字数')} hint={t('留空表示不限')}>
+        <SettingsField label={t('最长字数')}>
           <NumberField
             value={spec.maxLength}
             onChange={(maxLengthValue) => onChange({ ...spec, maxLength: maxLengthValue })}
@@ -316,7 +315,6 @@ function StringSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPr
           />
         )}
       </SettingsField>
-      <p className="loom-settings-help">{t('长文本在检查器中显示为多行文本域；超出最长字数会在保存时提示。')}</p>
     </>
   );
 }
@@ -334,9 +332,6 @@ function BooleanSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsP
         testId={`${prefix}default`}
         label={t(defaultLabel)}
       />
-      <span className="loom-settings-hint">
-        {spec.default ? t('新元素默认开启') : t('新元素默认关闭')}
-      </span>
     </div>
   );
 }
@@ -388,7 +383,7 @@ function EnumSpecFields({
             ))}
           </select>
         </SettingsField>
-        <SettingsField label={t(defaultLabel)} hint={t('未选择时存空字符串')}>
+        <SettingsField label={t(defaultLabel)}>
           <select
             className="input"
             data-testid={`${prefix}default`}
@@ -422,7 +417,6 @@ function EnumSpecFields({
           testId={`${prefix}allow-cycle`}
           label={t('允许组成引用环')}
         />
-        <span className="loom-settings-hint">{t('允许通过该字段形成逻辑引用环')}</span>
       </div>
 
       {elementNames.length === 0 ? (
@@ -608,7 +602,7 @@ function ColorSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPro
 
   return (
     <>
-      <SettingsField label={t(defaultLabel)} hint={t('新元素默认使用这个颜色')}>
+      <SettingsField label={t(defaultLabel)}>
         <ColorInput
           value={spec.default}
           onChange={(next) => onChange({ ...spec, default: next })}
@@ -625,7 +619,7 @@ function ColorSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPro
         <span className="loom-settings-label">{t('参考颜色')}</span>
         <div className="loom-settings-color-swatch-list">
           {spec.swatches.length === 0 ? (
-            <span className="loom-settings-hint">{t('还没有参考颜色；可以添加，或先用下面的常用色。')}</span>
+            <span className="loom-settings-hint">{t('还没有参考颜色。')}</span>
           ) : null}
           {spec.swatches.map((swatch, index) => (
             <span
@@ -713,9 +707,6 @@ function ColorSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPro
         ) : null}
       </div>
 
-      <p className="loom-settings-help">
-        {t('颜色保存为 #rrggbb（带透明度时 #rrggbbaa）；参考颜色会出现在检查器的调色盘中。')}
-      </p>
     </>
   );
 }

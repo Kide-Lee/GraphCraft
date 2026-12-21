@@ -1,17 +1,22 @@
 /**
- * 枚举类型设置弹窗（新建 / 编辑共用）。
+ * 枚举类型设置面板（新建 / 编辑共用）。
+ *
+ * 面板直接占用左栏位置，不再是独立弹窗：
+ * - 「字段」页签列出并展开编辑所有字段（默认页签）；
+ * - 「类型」页签放卡片开关、资源库大类、图标、卡片显示字段、卡片样式与删除；
+ * - 类型名始终在面板标题处就地编辑，新建时无需先切页签。
  *
  * 职责：
  * - 维护 EnumTypeMeta 的本地草稿（类型名 / 是否可作卡片 / 卡片字段 / 字段定义）；
  * - 提供 8 种字段类型的配置编辑器（标量配置复用 ScalarSpecForm）；
  * - 保存前做本地校验（名称、字段重名、字典默认值键、schema 的完整配置校验），
- *   失败时把错误显示在弹窗内，不关闭；
- * - 调用 onApply / onDelete，由 App 负责真正写入文档、关闭弹窗、toast。
+ *   失败时把错误显示在面板底部，不关闭；
+ * - 调用 onApply / onDelete，由 App 负责真正写入文档、关闭面板、toast。
  *
  * 这里不直接改 doc，也不处理字段改名 / 类型变更对元素数据的迁移，那些属于 core-data。
  */
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ArraySpec,
   CardStyle,
@@ -70,11 +75,15 @@ const SELF_TYPE_TOKEN = '\u0000self';
 /** 内置默认显示在资源库一级菜单的类型（旧数据缺省 primary 时的回退）。 */
 const BUILTIN_PRIMARY_FALLBACK = ['物品', '配方', '建筑'];
 
-export interface EnumSettingsDialogProps {
+export type SettingsPanelTab = 'fields' | 'type';
+
+export interface EnumSettingsPanelProps {
   doc: LoomDoc;
   mode: 'create' | 'edit';
   typeName?: string;
   projectDir: string;
+  /** 打开时默认显示的页签；缺省为「字段」（新建时也一样，类型名就在标题处）。 */
+  initialTab?: SettingsPanelTab;
   /**
    * 打开时自动展开并滚动到可见的字段名称（例如表格列头按钮跳转到字段设置）。
    * 找不到对应字段时忽略。
@@ -252,33 +261,22 @@ function scalarSummary(spec: ScalarSpec, t: TFunc): string {
       return t('{range}，滑条 {left}–{right}，默认 {default}', { range, left, right, default: def });
     }
     case 'string': {
-      const kind = spec.multiline ? t('长文本') : t('短文本');
-      const hasMax = spec.maxLength !== undefined;
-      if (hasMax) {
-        const max = spec.maxLength as number;
-        if (spec.default) {
-          return spec.multiline
-            ? t('长文本，最多 {max} 字，默认「{value}」', { max, value: spec.default })
-            : t('短文本，最多 {max} 字，默认「{value}」', { max, value: spec.default });
-        }
-        return `${t(kind)}${t('，最多 {max} 字', { max })}${t('，默认 {default}', { default: t('（空）') })}`;
-      }
-      if (spec.default) {
-        return spec.multiline
-          ? t('长文本，不限字数，默认「{value}」', { value: spec.default })
-          : t('短文本，不限字数，默认「{value}」', { value: spec.default });
-      }
-      return `${kind}${t('，不限字数')}${t('，默认 {default}', { default: t('（空）') })}`;
+      const sizeText =
+        spec.maxLength !== undefined
+          ? t('最多 {max} 字', { max: spec.maxLength as number })
+          : t('不限字数');
+      return spec.default
+        ? t('{size}，默认「{value}」', { size: sizeText, value: spec.default })
+        : t('{size}，默认（空）', { size: sizeText });
     }
     case 'boolean':
       return t('默认 {default}', { default: spec.default ? t('开启') : t('关闭') });
     case 'enum': {
-      const type = spec.enumType || t('未选择');
       const value = spec.default || t('（空）');
-      if (spec.autoExtend && spec.allowCycle) return t('→ {type}，自动扩展，允许成环，默认 {value}', { type, value });
-      if (spec.autoExtend) return t('→ {type}，自动扩展，默认 {value}', { type, value });
-      if (spec.allowCycle) return t('→ {type}，允许成环，默认 {value}', { type, value });
-      return t('→ {type}，默认 {value}', { type, value });
+      if (spec.autoExtend && spec.allowCycle) return t('自动扩展，允许成环，默认 {value}', { value });
+      if (spec.autoExtend) return t('自动扩展，默认 {value}', { value });
+      if (spec.allowCycle) return t('允许成环，默认 {value}', { value });
+      return t('默认 {value}', { value });
     }
     case 'file': {
       const root =
@@ -308,7 +306,7 @@ function isLocalizedDef(def: FieldDef): boolean {
 
 function summarizeField(def: FieldDef, t: TFunc): string {
   const localized = isLocalizedDef(def);
-  const localizedSuffix = localized ? t('；支持多语言') : '';
+  const localizedSuffix = localized && def.type !== 'string' ? t('；支持多语言') : '';
   if (def.type === 'array') {
     const spec = def as FieldDef & ArraySpec;
     const kind = scalarKindLabel(spec.element, t);
@@ -423,17 +421,18 @@ function withLocalizedDefault(def: FieldDef): FieldDef {
 
 /* ── 组件 ─────────────────────────────────────────────────── */
 
-export function EnumSettingsDialog({
+export function EnumSettingsPanel({
   doc,
   mode,
   typeName,
   projectDir,
+  initialTab = 'fields',
   initialFieldName,
   defaultPrimary = false,
   onApply,
   onDelete,
   onClose,
-}: EnumSettingsDialogProps) {
+}: EnumSettingsPanelProps) {
   const t = useT();
   const editingTypeName = mode === 'edit' ? typeName ?? null : null;
 
@@ -445,6 +444,8 @@ export function EnumSettingsDialog({
       ? draft.fields.find((field) => field.def.name.trim() === initialFieldName.trim())?.key ?? null
       : null,
   );
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [expanded, setExpanded] = useState<Set<string>>(() => {
     const key = initialFieldKeyRef.current;
     return key ? new Set([key]) : new Set();
@@ -456,8 +457,11 @@ export function EnumSettingsDialog({
   const [addFieldError, setAddFieldError] = useState<string | null>(null);
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [tab, setTab] = useState<SettingsPanelTab>(() =>
+    initialFieldName ? 'fields' : initialTab,
+  );
 
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const addFieldNameRef = useRef<HTMLInputElement>(null);
   const fieldRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -469,22 +473,17 @@ export function EnumSettingsDialog({
   /* ── 打开 / 关闭时的键盘与滚动处理 ─────────────────────── */
 
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     const handleEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       // 图标选择器是更内层的浮层：让 IconPicker 自己的 Esc 处理关闭它。
       if (iconPickerOpenRef.current) return;
-      // 设置弹窗是最内层浮层：截获后不再让 App 的全局快捷键处理。
+      // 设置面板打开时优先关闭面板，不再让 App 的全局快捷键处理。
       event.stopImmediatePropagation();
       event.preventDefault();
       onCloseRef.current();
     };
     window.addEventListener('keydown', handleEscape, true);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', handleEscape, true);
-    };
+    return () => window.removeEventListener('keydown', handleEscape, true);
   }, []);
 
   useEffect(() => {
@@ -492,8 +491,8 @@ export function EnumSettingsDialog({
       nameRef.current?.focus();
       nameRef.current?.select();
     } else {
-      // 编辑模式不让焦点留在背后的触发按钮上，Tab 循环才能在弹窗内进行。
-      dialogRef.current?.focus();
+      // 编辑模式把焦点移进面板，键盘操作不再落在背后的列表上。
+      panelRef.current?.focus();
     }
   }, [mode]);
 
@@ -505,12 +504,16 @@ export function EnumSettingsDialog({
 
   // initialFieldName：等布局完成后把目标字段行滚动到可见区域。
   useEffect(() => {
-    const key = initialFieldKeyRef.current;
-    if (!key) return;
+    const fieldName = initialFieldName?.trim();
+    if (!fieldName) return;
+    const field = draftRef.current.fields.find((item) => item.def.name.trim() === fieldName);
+    if (!field) return;
+    setTab('fields');
+    setExpanded((prev) => new Set(prev).add(field.key));
     let secondFrame = 0;
     const firstFrame = requestAnimationFrame(() => {
       secondFrame = requestAnimationFrame(() => {
-        const row = fieldRowRefs.current.get(key);
+        const row = fieldRowRefs.current.get(field.key);
         if (row) row.scrollIntoView({ block: 'center', inline: 'nearest' });
       });
     });
@@ -518,7 +521,11 @@ export function EnumSettingsDialog({
       cancelAnimationFrame(firstFrame);
       if (secondFrame) cancelAnimationFrame(secondFrame);
     };
-  }, []);
+  }, [initialFieldName]);
+
+  useEffect(() => {
+    if (!initialFieldName) setTab(initialTab);
+  }, [initialFieldName, initialTab]);
 
   /* ── 目标类型 / 元素解析 ───────────────────────────────── */
 
@@ -998,37 +1005,9 @@ export function EnumSettingsDialog({
     }
   };
 
-  /* ── Tab 焦点循环 ────────────────────────────────────────── */
-
-  const handleDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Tab') return;
-    const container = dialogRef.current;
-    if (!container) return;
-    const focusable = Array.from(
-      container.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((element) => element.offsetParent !== null);
-    if (focusable.length === 0) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
-
   /* ── 渲染 ─────────────────────────────────────────────────── */
 
   const canDelete = mode === 'edit' && Boolean(onDelete) && !draft.builtin;
-  const headerTitle =
-    mode === 'create'
-      ? t('新建枚举类型')
-      : t('枚举类型设置 · {name}', { name: editingTypeName || draft.name || t('未命名') });
-
   const fieldTypeOptions = FIELD_TYPE_OPTIONS;
   const checkedCardKeySet = new Set(draft.cardFieldKeys);
   const checkedCardFields = draft.cardFieldKeys
@@ -1039,92 +1018,101 @@ export function EnumSettingsDialog({
   const defaultCardColor = typeColor(draft.name.trim(), draft.builtin);
 
   return (
-    <div
-      className="modal-backdrop"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <SettingsContext.Provider value={settingsContext}>
-        <div
-          ref={dialogRef}
-          className="dialog loom-settings-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="enum-settings-title"
-          tabIndex={-1}
-          data-testid="enum-settings-dialog"
-          onKeyDown={handleDialogKeyDown}
-        >
-          <div className="dialog-head loom-settings-head">
-            <div className="loom-settings-head-main">
-              <div className="panel-eyebrow">{mode === 'create' ? 'NEW ENUM TYPE' : 'ENUM TYPE'}</div>
-              <div className="loom-settings-head-title-row">
-                <h2 id="enum-settings-title" className="dialog-title">
-                  {headerTitle}
-                </h2>
-                {draft.builtin ? <span className="loom-settings-badge">{t('内置')}</span> : null}
-                <span className={`loom-settings-pill${draft.card ? ' is-on' : ''}`}>
-                  {draft.card ? t('可作卡片') : t('仅数据分类')}
-                </span>
-                <span className={`loom-settings-pill${draft.primary ? ' is-on' : ''}`}>
-                  {draft.primary ? t('一级菜单') : t('不在资源库')}
-                </span>
-              </div>
-              <p className="dialog-subtitle">{t('字段决定元素能保存什么；卡片显示字段决定画布上显示哪些值。')}</p>
+    <SettingsContext.Provider value={settingsContext}>
+      <aside
+        ref={panelRef}
+        className="recipe-sidebar nav-sidebar settings-panel"
+        aria-label={mode === 'create' ? t('新建枚举类型') : t('枚举类型设置 · {name}', { name: editingTypeName || draft.name || t('未命名') })}
+        tabIndex={-1}
+        data-testid="settings-panel"
+        data-settings-tab={tab}
+      >
+        <header className="settings-panel-head">
+          <button
+            type="button"
+            className="settings-panel-back"
+            onClick={onClose}
+            aria-label={t('返回元素列表')}
+            title={t('返回元素列表（Esc）')}
+            data-testid="settings-close"
+          >
+            <Icon name="chevronLeft" size={17} />
+          </button>
+          <div className="settings-panel-head-main">
+            {mode === 'create' ? (
+              <span className="settings-panel-eyebrow">{t('新建枚举类型')}</span>
+            ) : null}
+            <input
+              ref={nameRef}
+              className={`input settings-panel-name${nameError ? ' has-error' : ''}`}
+              data-testid="settings-name"
+              value={draft.name}
+              onChange={(event) => updateDraft((prev) => ({ ...prev, name: event.target.value }))}
+              onBlur={() => updateDraft((prev) => ({ ...prev, name: prev.name.trim() }))}
+              maxLength={24}
+              placeholder={t('例如：科技')}
+              spellCheck={false}
+              disabled={draft.builtin}
+              aria-invalid={Boolean(nameError) || undefined}
+              aria-label={t('枚举类型名称')}
+            />
+            <div className="settings-panel-badges">
+              {draft.builtin ? (
+                <span className="loom-settings-badge">{t('内置')}</span>
+              ) : null}
+              <span className={`loom-settings-pill${draft.card ? ' is-on' : ''}`}>
+                {draft.card ? t('可作卡片') : t('仅数据分类')}
+              </span>
+              <span className={`loom-settings-pill${draft.primary ? ' is-on' : ''}`}>
+                {draft.primary ? t('一级菜单') : t('不在资源库')}
+              </span>
             </div>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={onClose}
-              aria-label={t('关闭枚举类型设置')}
-              title={t('关闭')}
-              data-testid="settings-close"
-            >
-              <Icon name="close" size={18} />
-            </button>
+            {nameError ? (
+              <span className="loom-settings-field-error" data-testid="settings-name-error">
+                {nameError}
+              </span>
+            ) : null}
           </div>
+        </header>
 
-          {error ? (
-            <div className="loom-settings-error" data-testid="settings-error" role="alert">
-              {error}
-            </div>
-          ) : null}
+        <div className="settings-panel-tabs" role="tablist" aria-label={t('设置分类')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'fields'}
+            className={`settings-panel-tab${tab === 'fields' ? ' is-active' : ''}`}
+            data-testid="settings-tab-fields"
+            onClick={() => setTab('fields')}
+          >
+            {t('字段')}
+            <span className="loom-settings-count">{draft.fields.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'type'}
+            className={`settings-panel-tab${tab === 'type' ? ' is-active' : ''}`}
+            data-testid="settings-tab-type"
+            onClick={() => setTab('type')}
+          >
+            {t('类型')}
+          </button>
+        </div>
 
-          <div className="loom-settings-body">
-            <section className="loom-settings-section">
+        {error ? (
+          <div className="loom-settings-error" data-testid="settings-error" role="alert">
+            {error}
+          </div>
+        ) : null}
+
+        <div className="loom-settings-body settings-panel-body">
+          {tab === 'type' ? (
+            <section className="loom-settings-section settings-type-section">
               <div className="loom-settings-section-head">
-                <h3 className="loom-settings-section-title">{t('类型')}</h3>
-                <span className="loom-settings-section-hint">{t('枚举类型是卡片与表格的分类依据。')}</span>
+                <h3 className="loom-settings-section-title">{t('分类设置')}</h3>
               </div>
 
               <div className="loom-settings-grid">
-                <div className="loom-settings-cell">
-                  <span className="loom-settings-label">{t('枚举类型名称')}</span>
-                  <input
-                    ref={nameRef}
-                    className={`input${nameError ? ' has-error' : ''}`}
-                    data-testid="settings-name"
-                    value={draft.name}
-                    onChange={(event) => updateDraft((prev) => ({ ...prev, name: event.target.value }))}
-                    onBlur={() => updateDraft((prev) => ({ ...prev, name: prev.name.trim() }))}
-                    maxLength={24}
-                    placeholder={t('例如：科技')}
-                    spellCheck={false}
-                    disabled={draft.builtin}
-                    aria-invalid={Boolean(nameError) || undefined}
-                    aria-label={t('枚举类型名称')}
-                  />
-                  {nameError ? (
-                    <span className="loom-settings-field-error" data-testid="settings-name-error">
-                      {nameError}
-                    </span>
-                  ) : null}
-                  {draft.builtin && !nameError ? (
-                    <span className="loom-settings-hint">{t('内置类型名称不可修改')}</span>
-                  ) : null}
-                </div>
-
                 <div className="loom-settings-cell">
                   <span className="loom-settings-label">{t('卡片显示')}</span>
                   <div className="loom-settings-inline-row">
@@ -1134,11 +1122,6 @@ export function EnumSettingsDialog({
                       testId="settings-card-toggle"
                       label={t('允许作为卡片显示在画布上')}
                     />
-                    <span className="loom-settings-hint">
-                      {draft.card
-                        ? t('该类型的元素可以作为卡片放在画布上')
-                        : t('该类型只作为数据分类，不显示卡片')}
-                    </span>
                   </div>
                 </div>
 
@@ -1151,17 +1134,14 @@ export function EnumSettingsDialog({
                       testId="config-primary"
                       label={t('在一级菜单中显示（资源库大类）')}
                     />
-                    <span className="loom-settings-hint">
-                      {draft.primary ? t('显示在资源库左栏一级菜单') : t('不显示在资源库一级菜单')}
-                    </span>
                   </div>
-                  <span className="loom-settings-hint" data-testid="config-primary-hint">
-                    {draft.builtin
-                      ? t('内置物品 / 配方 / 建筑默认开启；内置类型也允许关闭（从资源库移除）。')
-                      : `${t('自定义类型开启后会自动创建「类型」枚举字段指向「{name}类型」，并显示在资源库一级菜单。', {
-                          name: selfDisplayName,
-                        })}${draft.primary ? '' : t('内置物品 / 配方 / 建筑默认开启。')}`}
-                  </span>
+                  {draft.builtin ? null : (
+                    <span className="loom-settings-hint" data-testid="config-primary-hint">
+                      {t('开启后会自动创建「类型」枚举字段指向「{name}类型」。', {
+                        name: selfDisplayName,
+                      })}
+                    </span>
+                  )}
                 </div>
 
                 <div className="loom-settings-cell">
@@ -1198,13 +1178,13 @@ export function EnumSettingsDialog({
                       </button>
                     ) : null}
                   </div>
-                  <span className="loom-settings-hint">
-                    {draft.icon
-                      ? draft.icon.source === 'file'
+                  {draft.icon ? (
+                    <span className="loom-settings-hint">
+                      {draft.icon.source === 'file'
                         ? t('本地图标：{path}', { path: draft.icon.value })
-                        : t('图标库：{name}', { name: draft.icon.value })
-                      : t('未设置图标；留空时使用默认图标')}
-                  </span>
+                        : t('图标库：{name}', { name: draft.icon.value })}
+                    </span>
+                  ) : null}
                 </div>
               </div>
 
@@ -1212,9 +1192,8 @@ export function EnumSettingsDialog({
                 <>
                 <div className="loom-settings-card-fields">
                   <div className="loom-settings-subtitle">{t('卡片显示字段')}</div>
-                  <p className="loom-settings-help">{t('勾选要显示在卡片上的字段；已勾选字段的上下按钮决定显示顺序。')}</p>
                   {draft.fields.length === 0 ? (
-                    <div className="loom-settings-empty">{t('还没有字段。先在下方添加字段，再回来勾选卡片显示。')}</div>
+                    <div className="loom-settings-empty">{t('还没有字段。')}</div>
                   ) : (
                     <div className="loom-settings-card-field-list">
                       {orderedCardFields.map((field) => {
@@ -1270,11 +1249,8 @@ export function EnumSettingsDialog({
 
                 <div className="loom-settings-card-style" data-testid="config-card-style">
                   <div className="loom-settings-subtitle">{t('卡片样式')}</div>
-                  <p className="loom-settings-help">
-                    {t('宽度 / 高度 / 圆角留空使用默认值（宽 216、高自适应、圆角 12）；主色留空使用类型颜色。')}
-                  </p>
                   <div className="loom-settings-grid">
-                    <SettingsField label={t('卡片宽度（px）')} hint={t('留空 = 默认 216；范围 120–800')}>
+                    <SettingsField label={t('卡片宽度（px）')}>
                       <NumberField
                         value={draft.cardStyle?.width}
                         onChange={(next) => updateCardStyle({ width: next })}
@@ -1290,7 +1266,7 @@ export function EnumSettingsDialog({
                         </span>
                       ) : null}
                     </SettingsField>
-                    <SettingsField label={t('卡片高度（px）')} hint={t('留空 = 自动；范围 40–800')}>
+                    <SettingsField label={t('卡片高度（px）')}>
                       <NumberField
                         value={draft.cardStyle?.height}
                         onChange={(next) => updateCardStyle({ height: next })}
@@ -1306,7 +1282,7 @@ export function EnumSettingsDialog({
                         </span>
                       ) : null}
                     </SettingsField>
-                    <SettingsField label={t('圆角（px）')} hint={t('留空 = 默认 12；范围 0–64')}>
+                    <SettingsField label={t('圆角（px）')}>
                       <NumberField
                         value={draft.cardStyle?.radius}
                         onChange={(next) => updateCardStyle({ radius: next })}
@@ -1322,7 +1298,7 @@ export function EnumSettingsDialog({
                         </span>
                       ) : null}
                     </SettingsField>
-                    <SettingsField label={t('主色')} hint={t('留空使用类型颜色')}>
+                    <SettingsField label={t('主色')}>
                       <ColorInput
                         value={draft.cardStyle?.color ?? ''}
                         onChange={(next) => updateCardStyle({ color: next })}
@@ -1355,18 +1331,32 @@ export function EnumSettingsDialog({
                   </div>
                 </div>
                 </>
-              ) : (
-                <p className="loom-settings-help">
-                  {t('关闭后不会显示卡片；再次打开时会保留现有勾选（仅保留仍然存在的字段）。')}
-                </p>
-              )}
-            </section>
+              ) : null}
 
-            <section className="loom-settings-section">
+              {canDelete ? (
+                <div className="settings-panel-danger">
+                  <button
+                    type="button"
+                    className={`btn ${deleteArmed ? 'btn-danger-ghost' : 'btn-subtle'} loom-settings-mini-btn`}
+                    data-testid="settings-delete"
+                    onClick={handleDelete}
+                  >
+                    <Icon name="trash" size={14} />
+                    {deleteArmed ? t('再次点击确认删除') : t('删除该枚举类型')}
+                  </button>
+                  {deleteArmed ? (
+                    <span className="loom-settings-foot-hint">
+                      {t('会删除该类型及其全部元素，且无法撤销')}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+          ) : (
+            <section className="loom-settings-section settings-fields-section">
               <div className="loom-settings-section-head">
                 <h3 className="loom-settings-section-title">
-                  {t('字段')}
-                  <span className="loom-settings-count">{draft.fields.length}</span>
+                  {t('字段列表')}
                 </h3>
                 <button
                   type="button"
@@ -1447,9 +1437,7 @@ export function EnumSettingsDialog({
 
               <div className="loom-settings-fields">
                 {draft.fields.length === 0 ? (
-                  <div className="loom-settings-empty">
-                    {t('这个枚举类型还没有字段。字段会出现在卡片、检查器和表格列里，可以先添加一个试试。')}
-                  </div>
+                  <div className="loom-settings-empty">{t('还没有字段。')}</div>
                 ) : null}
 
                 {draft.fields.map((field, index) => {
@@ -1477,6 +1465,9 @@ export function EnumSettingsDialog({
                           title={isExpanded ? t('收起配置') : t('展开配置')}
                         >
                           <span className="loom-settings-field-title">
+                            <span className="loom-settings-field-chevron" aria-hidden="true">
+                              <Icon name="chevronRight" size={14} />
+                            </span>
                             <span className="loom-settings-field-name">
                               {field.def.name.trim() || t('（未命名字段）')}
                             </span>
@@ -1489,9 +1480,6 @@ export function EnumSettingsDialog({
                             ) : null}
                           </span>
                           <span className="loom-settings-field-summary">{summarizeField(field.def, t)}</span>
-                          <span className="loom-settings-field-chevron" aria-hidden="true">
-                            <Icon name="chevronRight" size={14} />
-                          </span>
                         </button>
 
                         <div className="loom-settings-field-actions">
@@ -1574,7 +1562,7 @@ export function EnumSettingsDialog({
                                 </span>
                               ) : (
                                 <span className="loom-settings-hint">
-                                  {t('改变类型会重置该字段配置，并可能重置元素中已有的值')}
+                                  {t('改变类型会重置该字段配置。')}
                                 </span>
                               )}
                             </div>
@@ -1591,11 +1579,6 @@ export function EnumSettingsDialog({
                                   testId="config-localized"
                                   label={t('支持多语言')}
                                 />
-                                <span className="loom-settings-hint">
-                                  {field.def.type === 'string'
-                                    ? t('文本字段默认支持多语言')
-                                    : t('开启后该字段的值按语言分别保存，可在检查器中切换语言编辑')}
-                                </span>
                               </div>
                             </div>
                           </div>
@@ -1614,37 +1597,19 @@ export function EnumSettingsDialog({
                 })}
               </div>
             </section>
-          </div>
-
-          <div className="dialog-foot loom-settings-foot">
-            <div className="loom-settings-foot-left">
-              {canDelete ? (
-                <button
-                  type="button"
-                  className={`btn ${deleteArmed ? 'btn-danger-ghost' : 'btn-subtle'} loom-settings-mini-btn`}
-                  data-testid="settings-delete"
-                  onClick={handleDelete}
-                >
-                  <Icon name="trash" size={14} />
-                  {deleteArmed ? t('再次点击确认删除') : t('删除该枚举类型')}
-                </button>
-              ) : null}
-              {deleteArmed ? (
-                <span className="loom-settings-foot-hint">{t('会删除该类型及其全部元素，且无法撤销')}</span>
-              ) : (
-                <span className="loom-settings-foot-hint">{t('保存后立即生效，可撤销')}</span>
-              )}
-            </div>
-            <div className="dialog-actions">
-              <button type="button" className="btn btn-subtle" data-testid="settings-cancel" onClick={onClose}>
-                {t('取消')}
-              </button>
-              <button type="button" className="btn btn-primary" data-testid="settings-save" onClick={handleSave}>
-                {t('保存')}
-              </button>
-            </div>
-          </div>
+          )}
         </div>
+
+        <footer className="settings-panel-foot">
+          <div className="settings-panel-foot-actions">
+            <button type="button" className="btn btn-subtle" data-testid="settings-cancel" onClick={onClose}>
+              {t('取消')}
+            </button>
+            <button type="button" className="btn btn-primary" data-testid="settings-save" onClick={handleSave}>
+              {t('保存')}
+            </button>
+          </div>
+        </footer>
         {iconPickerOpen ? (
           <IconPicker
             value={draft.icon}
@@ -1654,7 +1619,7 @@ export function EnumSettingsDialog({
             title={t('选择类型图标')}
           />
         ) : null}
-      </SettingsContext.Provider>
-    </div>
+      </aside>
+    </SettingsContext.Provider>
   );
 }

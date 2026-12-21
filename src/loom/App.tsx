@@ -83,15 +83,15 @@ import { Icon } from './Icon';
 import { I18nProvider, translate, type TranslateParams } from './i18n';
 
 /**
- * 非首屏的大模块按需加载：检查器（8 种字段控件）、设置弹窗（字段配置）、
+ * 非首屏的大模块按需加载：检查器（8 种字段控件）、左栏设置面板（字段配置）、
  * 帮助弹窗走动态 import；PNG 渲染器与示例工程在对应操作时再加载。
  * Electron 从本地磁盘取 chunk，打开时只多一次很短的异步读取。
  */
 const Inspector = lazy(() =>
   import('./components/Inspector').then((module) => ({ default: module.Inspector })),
 );
-const EnumSettingsDialog = lazy(() =>
-  import('./components/EnumSettingsDialog').then((module) => ({ default: module.EnumSettingsDialog })),
+const EnumSettingsPanel = lazy(() =>
+  import('./components/EnumSettingsPanel').then((module) => ({ default: module.EnumSettingsPanel })),
 );
 const HelpDialog = lazy(() =>
   import('./components/HelpDialog').then((module) => ({ default: module.HelpDialog })),
@@ -113,6 +113,7 @@ interface SettingsState {
   typeName?: string;
   fieldName?: string;
   defaultPrimary?: boolean;
+  tab?: 'fields' | 'type';
 }
 
 const MAX_HISTORY = 100;
@@ -383,9 +384,14 @@ export default function App() {
     return sheetFor(snapshotRef.current, viewRef.current.activeSheetId).id;
   }
 
+  /** 左栏可见性：元素列表或设置面板任一打开都会占住左侧画布空间。 */
+  function leftColumnOpen(snap: EditorSnapshot): boolean {
+    return snap.layout.ui.sidebarOpen || settingsRef.current !== null;
+  }
+
   function activeAreaCenterWorld(snap: EditorSnapshot, sheetId: string, panelVisible: boolean): Point {
     const vp = viewportOf(viewRef.current, sheetId);
-    const area = canvasArea(snap.layout.ui.sidebarOpen, panelVisible);
+    const area = canvasArea(leftColumnOpen(snap), panelVisible);
     return {
       x: (area.x + area.w / 2 - vp.x) / vp.zoom,
       y: (area.y + area.h / 2 - vp.y) / vp.zoom,
@@ -478,7 +484,7 @@ export default function App() {
     const sheet = sheetFor(snap, sheetId);
     const bounds = sheetBounds(snap.doc, sheet);
     if (!bounds) return null;
-    return fitViewport(bounds, canvasArea(snap.layout.ui.sidebarOpen, panelWillShow));
+    return fitViewport(bounds, canvasArea(leftColumnOpen(snap), panelWillShow));
   }
 
   function fitActiveSheet(snap?: EditorSnapshot, panelWillShow?: boolean): boolean {
@@ -519,7 +525,7 @@ export default function App() {
     const snap = snapshotRef.current;
     const activeId = currentActiveSheetId();
     const vp = viewportOf(viewRef.current, activeId);
-    const area = canvasArea(snap.layout.ui.sidebarOpen, panelWillShow);
+    const area = canvasArea(leftColumnOpen(snap), panelWillShow);
     const cx = area.x + area.w / 2;
     const cy = area.y + area.h / 2;
     updateViewportFor(activeId, {
@@ -745,12 +751,14 @@ export default function App() {
   /* ── 左侧栏 / 枚举设置 ──────────────────────────────────── */
   function handleRailPrimary(typeName: string): void {
     if (!isResourceBigType(snapshotRef.current.doc, typeName)) return;
+    setSettingsState(null);
     setRailMode('resource');
     setActiveSubcategory(RESOURCE_ALL_KEY);
     updateUI({ sidebarOpen: true, activeType: typeName });
   }
 
   function handleRailEnums(): void {
+    setSettingsState(null);
     const prev = snapshotRef.current;
     const active = prev.layout.ui.activeType;
     const reusable =
@@ -770,6 +778,7 @@ export default function App() {
 
   function handleRailSelectType(typeName: string): void {
     if (isResourceBigType(snapshotRef.current.doc, typeName)) return;
+    setSettingsState(null);
     setRailMode('enum');
     setActiveSubcategory(RESOURCE_ALL_KEY);
     updateUI({ sidebarOpen: true, activeType: typeName });
@@ -779,6 +788,7 @@ export default function App() {
     const prev = snapshotRef.current;
     const activeType = prev.layout.ui.activeType;
     if (!isResourceBigType(prev.doc, activeType)) return;
+    setSettingsState(null);
     setRailMode('resource');
     setActiveSubcategory(key);
     updateUI({ sidebarOpen: true, activeType });
@@ -789,6 +799,7 @@ export default function App() {
     const activeType = snap.layout.ui.activeType;
     const classifier = resourceClassifierFor(snap.doc, activeType);
     if (!activeType || !classifier || !getType(snap.doc, classifier.enumTypeName)) return;
+    setSettingsState(null);
     try {
       const name = suggestElementName(snap.doc, classifier.enumTypeName, '新小类');
       const result = addElement(snap, classifier.enumTypeName, name);
@@ -803,6 +814,7 @@ export default function App() {
   }
 
   function handleRailCollapse(): void {
+    setSettingsState(null);
     updateUI({ sidebarOpen: false });
   }
 
@@ -852,25 +864,25 @@ export default function App() {
   function handleOpenSettings(): void {
     const activeType = snapshotRef.current.layout.ui.activeType;
     if (!activeType || !getType(snapshotRef.current.doc, activeType)) return;
-    setSettingsState({ mode: 'edit', typeName: activeType });
+    setSettingsState({ mode: 'edit', typeName: activeType, tab: 'fields' });
   }
 
   function handleOpenNewType(): void {
-    setSettingsState({ mode: 'create', defaultPrimary: false });
+    setSettingsState({ mode: 'create', defaultPrimary: false, tab: 'fields' });
   }
 
   function handleOpenNewPrimaryType(): void {
-    setSettingsState({ mode: 'create', defaultPrimary: true });
+    setSettingsState({ mode: 'create', defaultPrimary: true, tab: 'fields' });
   }
 
   function handleOpenFieldSettings(typeName: string, fieldName?: string): void {
     if (!getType(snapshotRef.current.doc, typeName)) return;
-    setSettingsState({ mode: 'edit', typeName, fieldName });
+    setSettingsState({ mode: 'edit', typeName, fieldName, tab: 'fields' });
   }
 
   function handleOpenTypeSettings(typeName: string): void {
     if (!getType(snapshotRef.current.doc, typeName)) return;
-    setSettingsState({ mode: 'edit', typeName });
+    setSettingsState({ mode: 'edit', typeName, tab: 'type' });
   }
 
   function metaFromType(typeName: string, patch: Partial<EnumTypeMeta> = {}): EnumTypeMeta | null {
@@ -1817,7 +1829,7 @@ export default function App() {
     [],
   );
 
-  // 撤销/重做、打开工程或设置弹窗改名后，让 Rail 的层级状态跟随当前 activeType。
+  // 撤销/重做、打开工程或设置面板改名后，让 Rail 的层级状态跟随当前 activeType。
   useEffect(() => {
     const typeName = snapshot.layout.ui.activeType;
     if (!typeName) return;
@@ -1975,7 +1987,25 @@ export default function App() {
         onCollapse={handleRailCollapse}
       />
 
-      {sidebarOpen && activeType && (
+      {settingsState && (
+        <Suspense fallback={null}>
+          <EnumSettingsPanel
+            key={`${settingsState.mode}:${settingsState.typeName ?? ''}:${String(settingsState.defaultPrimary ?? false)}`}
+            doc={snapshot.doc}
+            mode={settingsState.mode}
+            typeName={settingsState.typeName}
+            projectDir={projectDir}
+            initialTab={settingsState.tab}
+            initialFieldName={settingsState.fieldName}
+            defaultPrimary={settingsState.defaultPrimary}
+            onApply={handleSettingsApply}
+            onDelete={settingsState.mode === 'edit' ? handleSettingsDelete : undefined}
+            onClose={() => setSettingsState(null)}
+          />
+        </Suspense>
+      )}
+
+      {!settingsState && sidebarOpen && activeType && (
         <Sidebar
           doc={snapshot.doc}
           projectDir={projectDir}
@@ -2107,22 +2137,6 @@ export default function App() {
               onSetElementIcon={handleSetElementIcon}
             />
           </div>
-        </Suspense>
-      )}
-
-      {settingsState && (
-        <Suspense fallback={null}>
-          <EnumSettingsDialog
-            doc={snapshot.doc}
-            mode={settingsState.mode}
-            typeName={settingsState.typeName}
-            projectDir={projectDir}
-            initialFieldName={settingsState.fieldName}
-            defaultPrimary={settingsState.defaultPrimary}
-            onApply={handleSettingsApply}
-            onDelete={settingsState.mode === 'edit' ? handleSettingsDelete : undefined}
-            onClose={() => setSettingsState(null)}
-          />
         </Suspense>
       )}
 

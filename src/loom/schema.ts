@@ -74,7 +74,7 @@ export const BUILTIN_BUILDING_TYPE: string[] = [BUILDING_TYPE, BUILDING_KIND_TYP
 export const FIELD_TYPES: FieldType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'array', 'dict'];
 export const SCALAR_TYPES: ScalarType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color'];
 
-/** 图标库 / 卡片样式 / 表格尺寸的默认与限制常量（设置弹窗、表格拖拽与 core 清洗共用）。 */
+/** 图标库 / 卡片样式 / 表格尺寸的默认与限制常量（设置面板、表格拖拽与 core 清洗共用）。 */
 export const CARD_STYLE_LIMITS = {
   width: { min: 120, max: 800 },
   height: { min: 40, max: 800 },
@@ -1077,7 +1077,7 @@ export function validateElementName(
   return null;
 }
 
-/** 字段名称校验；接受字段列表或枚举类型（设置弹窗里通常用草稿字段列表）。 */
+/** 字段名称校验；接受字段列表或枚举类型（设置面板里通常用草稿字段列表）。 */
 export function validateFieldName(typeOrFields: EnumType | FieldDef[], rawName: string, editingName: string | null = null): string | null {
   const fields = Array.isArray(typeOrFields) ? typeOrFields : typeOrFields.fields;
   const basic = checkDisplayName(rawName, '字段', 60);

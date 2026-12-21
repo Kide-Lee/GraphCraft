@@ -386,7 +386,6 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
               testId="config-dict-key-allow-cycle"
               label={t('字典键允许成环')}
             />
-            <span className="loom-settings-hint">{t('允许通过字典键形成逻辑引用环')}</span>
           </div>
         </>
       ) : null}
@@ -438,9 +437,7 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
                             </option>
                           ))}
                         </select>
-                      ) : (
-                        <span className="loom-settings-hint">{t('使用默认值类型')}</span>
-                      )}
+                      ) : null}
                     </div>
                     {override ? (
                       <div className="loom-settings-override-config">
@@ -539,9 +536,6 @@ function DictConfig({ field, onChange }: { field: DraftField; onChange(next: Dra
         <Icon name="plus" size={13} />
         {t('添加一项')}
       </button>
-      {keyIsEnum && keyElementNames.length > 0 && !unusedElement ? (
-        <span className="loom-settings-hint">{t('目标枚举的全部元素都已有默认项。')}</span>
-      ) : null}
     </div>
   );
 }

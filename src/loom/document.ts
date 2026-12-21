@@ -1290,7 +1290,7 @@ function inferFieldRenames(
   const usedOld = new Set<string>();
   const usedNext = new Set<string>();
 
-  // 设置弹窗会带着字段草稿的原始名，能明确给出「改名 + 重排」时的旧→新映射。
+  // 设置面板会带着字段草稿的原始名，能明确给出「改名 + 重排」时的旧→新映射。
   // 先消费这些提示，避免后面按位置推断把同类型字段配错。
   for (const hint of hints ?? []) {
     const from = hint.from.trim();
@@ -1310,7 +1310,7 @@ function inferFieldRenames(
       usedNext.add(oldField.name);
     }
   }
-  // 同位置配对：设置弹窗里改名后字段对象仍在原索引。
+  // 同位置配对：设置面板里改名后字段对象仍在原索引。
   for (let index = 0; index < Math.min(oldFields.length, nextFields.length); index += 1) {
     const oldField = oldFields[index];
     const nextField = nextFields[index];
@@ -1519,7 +1519,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   const canonicalRequiredNames = new Set(
     builtin ? (createBuiltinType(typeName)?.fields ?? []).filter((field) => field.required).map((field) => field.name) : [],
   );
-  // 设置弹窗里的自引用字段仍指向「旧类型名」。在重建元素值之前先把目标迁移到新名字，
+  // 设置面板里的自引用字段仍指向「旧类型名」。在重建元素值之前先把目标迁移到新名字，
   // 否则 newDocBase 中旧类型名已不存在，normalizeFieldValue 会把自引用值清空。
   const migratedFields: FieldDef[] = validationMeta.fields.map((field) => {
     let nextField = field;
@@ -1574,7 +1574,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   });
 
   // 3. cardFields：先把旧字段名映射到新名字，再过滤。
-  // 设置弹窗可能还带着旧字段名；统一映射到新名字后再过滤。
+  // 设置面板可能还带着旧字段名；统一映射到新名字后再过滤。
   const mappedCardFields = sanitized.cardFields.map((name) => renames.get(name) ?? name);
   const oldTypeForInfer: EnumType = {
     ...oldType,

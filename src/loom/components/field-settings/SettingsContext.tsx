@@ -1,5 +1,5 @@
 /**
- * 设置弹窗内部的共享上下文。
+ * 左栏设置面板内部的共享上下文。
  *
  * 字段配置表单可能嵌套三层（数组元素 / 字典值 / 按键覆盖值），
  * 每一层都需要「目标枚举类型列表」「目标枚举的元素」「枚举类型改名后的显示名」。
@@ -16,7 +16,7 @@ export interface DictDefaultRow {
   value: ScalarValue;
 }
 
-/** 设置弹窗里正在编辑的字段：FieldDef 加上字典默认值的行草稿。 */
+/** 设置面板里正在编辑的字段：FieldDef 加上字典默认值的行草稿。 */
 export interface DraftField {
   /** 仅用于 React 列表 key / 展开状态，不进入文档。 */
   key: string;
@@ -54,7 +54,7 @@ export const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export function useSettingsContext(): SettingsContextValue {
   const value = useContext(SettingsContext);
-  if (!value) throw new Error('SettingsContext 未提供：字段配置表单必须放在 EnumSettingsDialog 内。');
+  if (!value) throw new Error('SettingsContext 未提供：字段配置表单必须放在 EnumSettingsPanel 内。');
   return value;
 }
 

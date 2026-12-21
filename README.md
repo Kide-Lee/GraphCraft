@@ -8,7 +8,7 @@ GraphCraft v2 把「配方、物品、建筑」三张硬编码表重构成**模�
 
 ![GraphCraft v2 Electron 桌面窗口](docs/screenshots/30-v2-canvas.png)
 
-![枚举类型设置](docs/screenshots/31-v2-enum-settings.png)
+![左栏枚举类型设置面板](docs/screenshots/31-v2-enum-settings.png)
 
 ## 快速开始
 
@@ -49,7 +49,7 @@ npm run electron:build   # 生成当前平台安装包到 release/
 
 - 新增 `color` 字段类型，值规范化为 `#rrggbb` / `#rrggbbaa`。
 - 检查器提供调色盘：SV 色块、Hue / 不透明度滑块、R/G/B、H/S/V、不透明度与 16 进制精确输入，以及字段设置里配置的多个参考色和默认色。
-- 字段设置中可编辑默认颜色与参考颜色列表。
+- 左栏「字段」页签中可编辑默认颜色与参考颜色列表。
 
 ### 表格交互
 
@@ -61,7 +61,7 @@ npm run electron:build   # 生成当前平台安装包到 release/
 
 ### 卡片样式与图标
 
-- 允许作为卡片的枚举类型可在设置中配置卡片宽度、高度、圆角与主色；画布卡片与 PNG 导出统一使用 `geometry.cardSize` 计算尺寸。
+- 允许作为卡片的枚举类型可在左栏设置面板的「类型」页签配置卡片宽度、高度、圆角与主色；画布卡片与 PNG 导出统一使用 `geometry.cardSize` 计算尺寸。
 - 枚举类型与元素均可选择图标：内置开源 **Lucide** 图标库（360 个精选图标，支持中文 / 英文 / 名称搜索）或本地图标文件。本地图标按文件地址保存（相对项目 JSON 目录或绝对路径），渲染与校验方式与文件地址字段一致。
 
 ### 资源库大类与枚举扩展
@@ -234,7 +234,7 @@ docs/
 - 渲染层 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；没有 `require` / `process`。
 - preload 只暴露窗口控制、受校验的导出写入、打开工程，以及文件地址字段所需的窄接口（选文件 / 选目录 / 查询存在性 / 在文件管理器中显示 / 默认工程目录）；不暴露任意读写能力。
 - 应用完全本地运行，不登录、不上传、不发起外部网络请求；CSP 禁止内联脚本与远程资源。
-- 非首屏模块按需加载：检查器、枚举设置弹窗、帮助弹窗、表格卡片、PNG 渲染器与示例工程通过 `React.lazy` / 动态 `import()` 拆成独立 chunk；初始 JS 约 390 kB（gzip 120 kB），设置 / 表格 / 导出等操作时再异步读取对应本地 chunk。
+- 非首屏模块按需加载：检查器、左栏枚举设置面板、帮助弹窗、表格卡片、PNG 渲染器与示例工程通过 `React.lazy` / 动态 `import()` 拆成独立 chunk；初始 JS 约 390 kB（gzip 120 kB），设置 / 表格 / 导出等操作时再异步读取对应本地 chunk。
 - 保存位置：本地自动存档在 Electron 用户数据目录的 `recipe-loom:project:v2`；Windows 下为 `%APPDATA%\GraphCraft`。可通过 `GRAPHCRAFT_USER_DATA_DIR` 在启动前覆盖（测试用它隔离数据）。卸载默认保留应用数据，清理或重装前请先导出 JSON。
 
 ## 测试
@@ -245,7 +245,7 @@ npm run test:electron
 npm run test:v3
 ```
 
-`test:electron` 用 Playwright 的 Electron 驱动启动真实主进程与窗口，覆盖 v2 核心回归：表格列宽与拖拽、左栏大类/小类层级、齿轮设置与字段配置、卡片/表格/引用/复制/删除保护/自动扩展、JSON 导出与重开、标签页、撤销重做、主题与重启恢复等。`test:v3` 覆盖 v3 新功能：语言设置与 UI 语言回退、多语言字段与双栏翻译检查器、颜色字段、新字段同步已有元素、元素图标、卡片样式、表格字段设置入口/数值排序/列宽拖拽/加号恢复隐藏列、资源库自定义大类的创建/小类/移除/重新加入、数字模样字符串名称（类型 / 字段 / 元素）、字典枚举键，以及导入时拒绝数字值充当名称。测试通过 `dialog.showSaveDialog` / `showOpenDialog` 的 stub 验证真实本地文件流程与导出文件内容。
+`test:electron` 用 Playwright 的 Electron 驱动启动真实主进程与窗口，覆盖 v2 核心回归：表格列宽与拖拽、左栏大类/小类层级、齿轮打开左栏字段面板、卡片/表格/引用/复制/删除保护/自动扩展、JSON 导出与重开、标签页、撤销重做、主题与重启恢复等。`test:v3` 覆盖 v3 新功能：语言设置与 UI 语言回退、多语言字段与双栏翻译检查器、颜色字段、新字段同步已有元素、元素图标、卡片样式、表格字段设置入口/数值排序/列宽拖拽/加号恢复隐藏列、资源库自定义大类的创建/小类/移除/重新加入、数字模样字符串名称（类型 / 字段 / 元素）、字典枚举键，以及导入时拒绝数字值充当名称。测试通过 `dialog.showSaveDialog` / `showOpenDialog` 的 stub 验证真实本地文件流程与导出文件内容。
 
 当前测试集：`loom-smoke` **78 项** + `loom-v3` **25 项**；设计契约见 `docs/plan-v2.md` 与 `docs/plan-v3.md`。
 
