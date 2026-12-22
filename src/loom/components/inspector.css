@@ -245,7 +245,9 @@
   position: relative;
   display: flex;
   align-items: center;
-  height: 22px;
+  /* 30px = 居中的 22px 滑动条操作区 + 底部 4px 圆点带（与操作区之间留 4px），
+     圆点位于 input 命中区域之外，不挤压拖动/点击范围。 */
+  height: 30px;
 }
 
 .loom-slider-rail {
@@ -275,9 +277,8 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: 50%;
-  height: 12px;
-  margin-top: -6px;
+  bottom: 0;
+  height: 4px;
   z-index: 1;
   pointer-events: none;
 }
@@ -285,11 +286,12 @@
 .loom-slider-tick {
   position: absolute;
   top: 0;
-  width: 2px;
-  height: 12px;
-  margin-left: -1px;
-  border-radius: 1px;
-  background: rgba(238, 242, 248, 0.32);
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  /* 双主题 token 自适应，无需单独的浅色覆盖。 */
+  background: var(--gc-text-3);
 }
 
 .loom-slider-input {
@@ -795,10 +797,6 @@ html[data-theme='light'] .loom-decimal-value {
 
 html[data-theme='light'] .loom-slider-rail {
   background: var(--gc-border-subtle);
-}
-
-html[data-theme='light'] .loom-slider-tick {
-  background: rgba(24, 35, 52, 0.38);
 }
 
 html[data-theme='light'] .loom-slider-input::-webkit-slider-thumb {

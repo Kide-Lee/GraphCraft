@@ -2,7 +2,7 @@
  * 小数字段控件：滑动条 + 刻度 + 吸附 + 精确数字输入。
  *
  * - 滑动条映射 [sliderLeft, sliderRight]；值超出该区间时滑块饱和在端点，输入框仍可写完整值；
- * - 刻度在轨道对应比例处画短竖线（不是原生 datalist）；
+ * - 刻度在滑动条下方对应比例处画小圆点（不是原生 datalist）；
  * - snapToTicks 开启时只有拖动值落在刻度死区（±deadZone）内才吸附到该刻度，否则保留拖动值；
  *   数字输入不受吸附影响；
  * - 当前值与数字输入、存储使用同一个格式化（最多 6 位小数、去掉浮点尾差），
@@ -64,7 +64,7 @@ export function DecimalField({
   const percent = span > 0 ? ((sliderValue - left) / span) * 100 : 0;
   // 与数字输入/存储共用格式化；值缺失时保留原来的占位符。
   const currentText = Number.isFinite(value) ? formatNumberInput(value) : '—';
-  // 极靠近的刻度在 300px 宽滑动条上会黏成一条粗线；按百分比间距过滤过近刻度（不改变配置）。
+  // 极靠近的刻度在窄滑动条上会重叠成一团；按百分比间距过滤过近刻度（不改变配置）。
   const renderTicks: number[] = [];
   for (const tick of [...ticks].sort((a, b) => a - b)) {
     const tickPercent = span > 0 ? ((tick - left) / span) * 100 : 0;
