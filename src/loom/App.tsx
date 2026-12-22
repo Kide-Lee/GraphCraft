@@ -52,6 +52,7 @@ import {
 } from './document';
 import { createBlankProject, parseProjectText, serializeProject } from './serialize';
 import { loadStoredProject, saveStoredProject } from './storage';
+import { commitInspectorFieldValue } from './inspectorWrite';
 import {
   autoLayoutSheet,
   cardSize,
@@ -281,6 +282,10 @@ export default function App() {
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
   const [languageSettingsOpen, setLanguageSettingsOpen] = useState(false);
   const [editLanguage, setEditLanguage] = useState<string | null>(null);
+  /** 双栏对照时左栏的语言；null = 跟随项目的 displayLanguage（不写回 doc）。 */
+  const [referenceLanguage, setReferenceLanguage] = useState<string | null>(null);
+  /** 双栏被两侧关闭按钮退出后为 true；重新选择任一栏语言时复位以再次进入对照。 */
+  const [comparisonDismissed, setComparisonDismissed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState<ToastData | null>(null);
   const [saveState, setSaveState] = useState<{ status: 'saved' | 'saving' | 'error'; at: number | null }>({
@@ -621,6 +626,9 @@ export default function App() {
     setSelection([]);
     tableSelRef.current = [];
     setSelectedTableIds([]);
+    setEditLanguage(null);
+    setReferenceLanguage(null);
+    setComparisonDismissed(false);
     setActiveSubcategory(RESOURCE_ALL_KEY);
     setRailMode('resource');
     setSaveState({ status: 'saving', at: Date.now() });
@@ -944,8 +952,8 @@ export default function App() {
     const res = runMutation((prev) => updateLocalization(prev, next), { silent: true });
     if (res.ok) {
       const languages = snapshotRef.current.doc.localization?.languages ?? [];
-      const display = snapshotRef.current.doc.localization?.displayLanguage ?? languages[0] ?? 'zh-CN';
-      if (editLanguage && !languages.includes(editLanguage)) setEditLanguage(display);
+      if (editLanguage && !languages.includes(editLanguage)) setEditLanguage(null);
+      if (referenceLanguage && !languages.includes(referenceLanguage)) setReferenceLanguage(null);
     }
     return res;
   }
@@ -1155,6 +1163,31 @@ export default function App() {
       historyKey: `value:${typeName}\u0000${elementName}\u0000${fieldName}`,
       showCreatedNear: sourceVisible ? ref : null,
     });
+  }
+
+  /**
+   * Inspector 专用字段写入：Inspector 提交的是「本栏语言 + 原始新值」，这里在
+   * runMutation 的最新快照上合并 localized 字段，避免双栏同批提交时用旧整映射
+   * 互相覆盖。Canvas / Table 仍走 handleChangeValue（整值写入，语义不变）。
+   */
+  function handleInspectorFieldValue(
+    typeName: string,
+    elementName: string,
+    fieldName: string,
+    language: string,
+    value: FieldValue,
+  ): CommitResult {
+    const ref: ElementRef = { type: typeName, name: elementName };
+    const prev = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    const sourceVisible = isVisibleOnSheet(sheetFor(prev, activeId), ref);
+    return runMutation(
+      (state) => commitInspectorFieldValue(state, ref, fieldName, language, value),
+      {
+        historyKey: `value:${typeName}\u0000${elementName}\u0000${fieldName}`,
+        showCreatedNear: sourceVisible ? ref : null,
+      },
+    );
   }
 
   function handleRenameElement(typeName: string, from: string, to: string): CommitResult {
@@ -1869,7 +1902,24 @@ export default function App() {
   const displayLanguage = localization?.displayLanguage || dataLanguages[0];
   const activeEditLanguage =
     editLanguage && dataLanguages.includes(editLanguage) ? editLanguage : displayLanguage;
-  const showReferencePanel = activeEditLanguage !== displayLanguage;
+  // 左栏对照语言是局部选择（默认跟随 displayLanguage），不改写 doc.localization。
+  const activeReferenceLanguage =
+    referenceLanguage && dataLanguages.includes(referenceLanguage) ? referenceLanguage : displayLanguage;
+  // 两栏语言不同且未通过关闭按钮退出双栏时才显示对照栏；重新选择任一栏语言会复位退出标记。
+  const showReferencePanel =
+    activeEditLanguage !== activeReferenceLanguage && !comparisonDismissed;
+  const handleSelectEditLanguage = (language: string): void => {
+    setEditLanguage(language);
+    setComparisonDismissed(false);
+  };
+  const handleSelectReferenceLanguage = (language: string): void => {
+    setReferenceLanguage(language);
+    setComparisonDismissed(false);
+  };
+  /** 双栏两侧的关闭按钮都只退出双栏：保留当前选择、右栏卡片和当前编辑语言。 */
+  const handleComparisonClose = (): void => {
+    setComparisonDismissed(true);
+  };
   const uiLocale = (() => {
     const code = (displayLanguage || '').toLowerCase();
     if (code.startsWith('zh')) return 'zh-CN' as const;
@@ -2120,39 +2170,63 @@ export default function App() {
             className={`inspector-dock${showReferencePanel ? ' is-dual' : ''}`}
             data-testid="inspector-dock"
           >
-            {showReferencePanel && (
+            {showReferencePanel ? (
+              <>
+                <Inspector
+                  key="inspector-reference-pane"
+                  doc={snapshot.doc}
+                  element={primaryRef}
+                  visible={primaryVisible}
+                  projectDir={projectDir}
+                  projectSaved={projectSaved}
+                  language={activeReferenceLanguage}
+                  reference
+                  exitComparison
+                  onCommitFieldValue={handleInspectorFieldValue}
+                  onRename={handleRenameElement}
+                  onRevealElement={handleRevealElement}
+                  onLanguageChange={handleSelectReferenceLanguage}
+                  onClose={handleComparisonClose}
+                  onSetElementIcon={handleSetElementIcon}
+                />
+                <Inspector
+                  key="inspector-editor-pane"
+                  doc={snapshot.doc}
+                  element={primaryRef}
+                  visible={primaryVisible}
+                  projectDir={projectDir}
+                  projectSaved={projectSaved}
+                  language={activeEditLanguage}
+                  exitComparison
+                  onLanguageChange={handleSelectEditLanguage}
+                  onCommitFieldValue={handleInspectorFieldValue}
+                  onRename={handleRenameElement}
+                  onToggleVisible={() => handleToggleVisible(primaryRef)}
+                  onDelete={() => deleteRefs([primaryRef])}
+                  onRevealElement={handleRevealElement}
+                  onClose={handleComparisonClose}
+                  onSetElementIcon={handleSetElementIcon}
+                />
+              </>
+            ) : (
               <Inspector
+                key="inspector-editor-pane"
                 doc={snapshot.doc}
                 element={primaryRef}
                 visible={primaryVisible}
                 projectDir={projectDir}
                 projectSaved={projectSaved}
-                language={displayLanguage}
-                reference
-                onChangeValue={handleChangeValue}
+                language={activeEditLanguage}
+                onLanguageChange={handleSelectEditLanguage}
+                onCommitFieldValue={handleInspectorFieldValue}
                 onRename={handleRenameElement}
                 onToggleVisible={() => handleToggleVisible(primaryRef)}
                 onDelete={() => deleteRefs([primaryRef])}
                 onRevealElement={handleRevealElement}
                 onClose={clearSelectionUI}
+                onSetElementIcon={handleSetElementIcon}
               />
             )}
-            <Inspector
-              doc={snapshot.doc}
-              element={primaryRef}
-              visible={primaryVisible}
-              projectDir={projectDir}
-              projectSaved={projectSaved}
-              language={activeEditLanguage}
-              onLanguageChange={(language) => setEditLanguage(language)}
-              onChangeValue={handleChangeValue}
-              onRename={handleRenameElement}
-              onToggleVisible={() => handleToggleVisible(primaryRef)}
-              onDelete={() => deleteRefs([primaryRef])}
-              onRevealElement={handleRevealElement}
-              onClose={clearSelectionUI}
-              onSetElementIcon={handleSetElementIcon}
-            />
           </div>
         </Suspense>
       )}

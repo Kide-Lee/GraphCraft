@@ -250,27 +250,67 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       await openTypeFromRail('科技');
       await page.locator('[data-testid="sidebar-item"]').filter({ hasText: '精密装配' }).first().click();
       await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('[data-testid="inspector-language-code"]').count(), 0, '单栏语言按钮应为纯图标，不渲染语言代码');
+      assert.equal((await page.locator('[data-testid="inspector-language"]').innerText()).trim(), '', '单栏语言按钮不应有可见文字');
     });
 
-    await check('选择编辑语言后出现两个并列右栏，显示语言栏只读', async () => {
-      await page.locator('[data-testid="inspector-language"]').selectOption('en-US');
+    await check('选择编辑语言后出现两个并列栏：两栏等宽同构且都可写，左栏无隐藏 / 删除与占位', async () => {
+      await page.locator('[data-testid="inspector-language"]').click();
+      await page.locator('[data-testid="inspector-language-option"][data-language="en-US"]').click();
       await page.locator('[data-testid="inspector-reference"]').waitFor({ timeout: 5000 });
+      const reference = page.locator('[data-testid="inspector-reference"]');
+      const editor = page.locator('[data-testid="inspector"]');
       assert.equal(
-        (await page.locator('[data-testid="inspector"]').count()) +
-          (await page.locator('[data-testid="inspector-reference"]').count()),
+        (await editor.count()) + (await reference.count()),
         2,
         '应有两个并列检查器',
       );
-      const reference = page.locator('[data-testid="inspector-reference"]');
-      assert.ok(
-        (await reference.innerText()).includes('高精度装配与电路蚀刻技术。'),
-        '对照栏应显示中文（显示语言）版本',
+      const leftField = reference
+        .locator('[data-testid="inspector-field"][data-field-name="说明"] [data-testid="field-string"]');
+      const rightField = editor
+        .locator('[data-testid="inspector-field"][data-field-name="说明"] [data-testid="field-string"]');
+      assert.equal(await leftField.count(), 1, '左栏应为可写的本地化文本控件（而不是只读文本）');
+      assert.equal(await leftField.inputValue(), '高精度装配与电路蚀刻技术。', '左栏控件应显示 zh-CN 原文');
+      assert.equal(await rightField.count(), 1, '右栏应有本地化文本控件');
+      assert.equal(await reference.locator('[data-testid="inspector-toggle-visible"]').count(), 0, '左栏不显示隐藏按钮');
+      assert.equal(await reference.locator('[data-testid="inspector-delete"]').count(), 0, '左栏不显示删除按钮');
+      assert.equal(await reference.locator('[data-testid="reference-element-name-edit"]').count(), 1, '左栏可编辑名称（共享数据）');
+      assert.equal(await reference.locator('[data-testid="reference-element-icon-picker"]').count(), 1, '左栏可选择图标（共享数据）');
+      assert.equal(await reference.locator('[data-testid="element-name-edit"]').count(), 0, '左栏重命名使用带 reference 前缀的 testid');
+      assert.equal(await reference.locator('[data-testid="element-icon-picker"]').count(), 0, '左栏图标按钮使用带 reference 前缀的 testid');
+      assert.equal(
+        (await reference.locator('[data-testid="inspector-reference-language"]').innerText()).trim(),
+        'zh-CN',
+        '双栏时左栏语言按钮应显示左栏语言代码',
       );
-      assert.equal(await reference.locator('textarea').count(), 0, '对照栏不应有编辑控件');
+      assert.equal(
+        (await editor.locator('[data-testid="inspector-language"]').innerText()).trim(),
+        'en-US',
+        '双栏时右栏语言按钮应显示编辑语言代码',
+      );
+      assert.ok(
+        await reference.locator('[data-testid="inspector-reference-language"]').evaluate((el) => el.classList.contains('loom-language-btn--with-code')),
+        '双栏左栏语言按钮应带 --with-code 自适应宽度类',
+      );
+      assert.ok(
+        await editor.locator('[data-testid="inspector-language"]').evaluate((el) => el.classList.contains('loom-language-btn--with-code')),
+        '双栏右栏语言按钮应带 --with-code 自适应宽度类',
+      );
+      assert.equal(await reference.locator('.loom-inspector-actions > *').count(), 2, '左栏按钮组只有 [语言][关闭]，无隐藏 / 删除占位');
+      assert.equal(await editor.locator('.loom-inspector-actions > *').count(), 4, '右栏按钮组为 [语言][显隐][删除][关闭]');
+      assert.equal(await reference.locator('.loom-head-btn--placeholder, [aria-hidden="true"].loom-head-btn').count(), 0, '左栏不应再渲染占位元素');
+      const leftBox = await reference.boundingBox();
+      const rightBox = await editor.boundingBox();
+      assert.ok(
+        leftBox && rightBox && Math.abs(leftBox.width - rightBox.width) < 0.5,
+        `双栏宽度应一致：左 ${leftBox?.width} / 右 ${rightBox?.width}`,
+      );
+      assert.equal(await reference.locator('[data-testid="inspector-reference-close"]').count(), 1, '左栏有关闭按钮');
+      assert.equal(await editor.locator('[data-testid="inspector-close"]').count(), 1, '右栏有关闭按钮');
     });
 
     await check('编辑英语版本后仅 en-US 值变化，中文保留', async () => {
-      const textarea = page.locator('[data-testid="inspector"]:not([data-testid="inspector-reference"]) [data-testid="field-string"]');
+      const textarea = page.locator('[data-testid="inspector"] [data-testid="inspector-field"][data-field-name="说明"] [data-testid="field-string"]');
       const english = 'High-precision assembly and circuit etching.';
       await textarea.fill(english);
       await textarea.blur();
@@ -282,12 +322,110 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       );
     });
 
-    await check('切回显示语言后恢复单栏', async () => {
-      await page.locator('[data-testid="inspector-language"]').selectOption('zh-CN');
+    await check('左栏字段同样可写：左栏改中文只写 zh-CN，右栏 en-US 不被覆盖', async () => {
+      const reference = page.locator('[data-testid="inspector-reference"]');
+      const editor = page.locator('[data-testid="inspector"]');
+      const leftField = reference
+        .locator('[data-testid="inspector-field"][data-field-name="说明"] [data-testid="field-string"]');
+      const rightField = editor
+        .locator('[data-testid="inspector-field"][data-field-name="说明"] [data-testid="field-string"]');
+      const english = 'High-precision assembly and circuit etching.';
+      const chinese = '左栏更新的中文说明。';
+      await leftField.fill(chinese);
+      await leftField.blur();
+      await waitForFile(
+        (file) =>
+          file.types['科技']?.['精密装配']?.['说明']?.['zh-CN'] === chinese &&
+          file.types['科技']?.['精密装配']?.['说明']?.['en-US'] === english,
+        '左栏写入 zh-CN 且保留右栏 en-US',
+      );
+      assert.equal(await rightField.inputValue(), english, '左栏提交后右栏仍显示自己的 en-US 文本');
+      assert.equal(await leftField.inputValue(), chinese, '左栏应显示刚写入的 zh-CN 文本');
+    });
+
+    await check('左栏语言按钮可切换对照语言，不改右栏编辑语言与项目 displayLanguage', async () => {
+      const reference = page.locator('[data-testid="inspector-reference"]');
+      await reference.locator('[data-testid="inspector-reference-language"]').click();
+      const menu = page.locator('[data-testid="inspector-reference-language-menu"]');
+      await menu.waitFor({ timeout: 5000 });
+      assert.equal(await menu.locator('[role="menuitemradio"]').count(), 2, '对照语言菜单应列出全部数据语言');
+      await page.locator('[data-testid="inspector-reference-language-option"][data-language="en-US"]').click();
       await waitFor(
         async () => (await page.locator('[data-testid="inspector-reference"]').count()) === 0,
-        '双栏合并为单栏',
+        '左右语言相同后合为单栏',
       );
+      assert.equal(await page.locator('[data-testid="inspector"]').count(), 1, '合为单栏后右栏卡片仍保留');
+      assert.equal(await page.locator('[data-testid="inspector-language-code"]').count(), 0, '合为单栏后语言按钮不显示语言代码');
+      assert.equal((await page.locator('[data-testid="inspector-language"]').innerText()).trim(), '', '合为单栏后语言按钮应为纯图标');
+      const singleBtnBox = await page.locator('[data-testid="inspector-language"]').boundingBox();
+      assert.ok(
+        singleBtnBox && Math.abs(singleBtnBox.width - 28) < 0.6,
+        `单栏纯图标语言按钮宽度应为 28px，实际 ${singleBtnBox?.width}`,
+      );
+      const file = await waitForFile(
+        (value) => value.editor.localization?.displayLanguage === 'zh-CN',
+        '切换对照语言后项目 displayLanguage 仍为 zh-CN',
+      );
+      assert.ok(
+        file.editor.localization.languages.includes('zh-CN') && file.editor.localization.languages.includes('en-US'),
+        '数据语言列表不应被对照语言选择改写',
+      );
+    });
+
+    await check('右栏改选显示语言可进入双栏：左栏显示所选对照语言（en-US）的译文', async () => {
+      await page.locator('[data-testid="inspector-language"]').click();
+      await page.locator('[data-testid="inspector-language-option"][data-language="zh-CN"]').click();
+      const reference = page.locator('[data-testid="inspector-reference"]');
+      await reference.waitFor({ timeout: 5000 });
+      assert.equal(
+        await reference
+          .locator('[data-testid="inspector-field"][data-field-name="说明"] [data-testid="field-string"]')
+          .inputValue(),
+        'High-precision assembly and circuit etching.',
+        '左栏可写控件应显示 en-US 译文',
+      );
+      assert.equal((await page.locator('[data-testid="inspector-reference-language-code"]').innerText()).trim(), 'en-US', '左栏语言按钮应显示 en-US');
+      assert.equal((await page.locator('[data-testid="inspector-language-code"]').innerText()).trim(), 'zh-CN', '右栏语言按钮应显示 zh-CN');
+    });
+
+    await check('右栏关闭按钮只退出双栏：保留右栏卡片与编辑语言 zh-CN；重选当前语言可再进双栏', async () => {
+      await page.locator('[data-testid="inspector"] [data-testid="inspector-close"]').click();
+      await page.locator('[data-testid="inspector-reference"]').waitFor({ state: 'detached', timeout: 5000 });
+      assert.equal(await page.locator('[data-testid="inspector"]').count(), 1, '退出双栏后右栏卡片仍保留');
+      assert.equal(await page.locator('[data-testid="inspector-language-code"]').count(), 0, '退出双栏后单栏语言按钮不应显示语言代码');
+      assert.equal((await page.locator('[data-testid="inspector-language"]').innerText()).trim(), '', '退出双栏后语言按钮恢复纯图标');
+      assert.equal(
+        await page.locator('[data-testid="inspector"] [data-testid="inspector-field"][data-field-name="说明"] [data-testid="field-string"]').inputValue(),
+        '左栏更新的中文说明。',
+        '退出双栏后右栏继续显示 zh-CN 中文编辑内容',
+      );
+      // 当前编辑语言就是 zh-CN，重选同一个选项也应复位退出标记，重新进入双栏（左栏仍为 en-US）。
+      await page.locator('[data-testid="inspector-language"]').click();
+      await page.locator('[data-testid="inspector-language-option"][data-language="zh-CN"]').click();
+      await page.locator('[data-testid="inspector-reference"]').waitFor({ timeout: 5000 });
+      assert.equal(
+        (await page.locator('[data-testid="inspector-reference-language-code"]').innerText()).trim(),
+        'en-US',
+        '重新进入双栏后保留对照语言 en-US',
+      );
+    });
+
+    await check('左栏关闭按钮只退出双栏；之后单栏关闭仍正常关闭检查器', async () => {
+      await page.locator('[data-testid="inspector-reference-close"]').click();
+      await page.locator('[data-testid="inspector-reference"]').waitFor({ state: 'detached', timeout: 5000 });
+      assert.equal(await page.locator('[data-testid="inspector"]').count(), 1, '左栏关闭后右栏卡片仍保留');
+      assert.equal(await page.locator('[data-testid="inspector-language-code"]').count(), 0, '左栏关闭后单栏语言按钮不应显示语言代码');
+      assert.equal((await page.locator('[data-testid="inspector-language"]').innerText()).trim(), '', '左栏关闭后语言按钮恢复纯图标');
+      await page.locator('[data-testid="inspector"] [data-testid="inspector-close"]').click();
+      await waitFor(
+        async () => (await page.locator('[data-testid="inspector"]').count()) === 0,
+        '单栏关闭检查器',
+      );
+      assert.equal(await page.locator('[data-testid="inspector-reference"]').count(), 0, '单栏关闭不应残留对照栏');
+      // 为后续字段测试重新选中该卡片；退出双栏标记保持，重新选中后的检查器仍为可用单栏。
+      await page.locator('[data-testid="sidebar-item"]').filter({ hasText: '精密装配' }).first().click();
+      await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('[data-testid="inspector-reference"]').count(), 0, '重新选中卡片后不应自动重开双栏');
     });
   });
 

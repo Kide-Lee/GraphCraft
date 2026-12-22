@@ -1,22 +1,38 @@
 /**
- * 通用枚举检查器（右栏）。
+ * 通用枚举检查器（右栏 / 双栏模式下的左栏）。
  *
- * 按元素所属枚举类型的字段顺序渲染全部字段控件；头部显示类型色点 / 字段数、
- * 元素图标（点击打开 IconPicker）与语言选择器，名称默认是文字标题 + 紧挨标题的
- * 笔形按钮（旧版 .panel-title-row 风格），点笔才变成输入框编辑（Enter / 失焦提交，
- * Esc 取消）；失败显示行内错误并保留标题 / 笔按钮，可再次点击重试。另提供显隐切换、
- * 删除与关闭。这里不直接改文档：所有写入都通过 props 回调交给 App，并依据
- * CommitResult.ok 决定是否回退草稿。
+ * 按元素所属枚举类型的字段顺序渲染全部字段控件。两栏共用同一个头部结构
+ * （`loom-inspector-head`）与同一套可写字段控件：左侧是 48px 大图标位 + 类型附注 /
+ * 名称主体两行（不等高，名称字号更大）+ 紧邻名称的编辑按钮；右侧是按钮组，语言按钮
+ * 在双栏对照时右侧显示当前语言代码（如 zh-CN），单栏时只显示图标，点击后展开语言
+ * 菜单（所有数据语言可选、当前语言带勾选标记；Esc / 选择后关闭并把焦点还给触发按钮）。
+ * - 右栏（`reference !== true`）按钮组：[语言][显隐][删除][关闭]；名称点笔才变成
+ *   输入框编辑（Enter / 失焦提交，Esc 取消）；失败显示行内错误并保留标题 / 笔按钮，
+ *   可再次点击重试。
+ * - 左栏（`reference === true`）只表示左位置：按钮组 [语言][关闭]，不渲染隐藏 / 删除
+ *   按钮也不为它们留占位。图标选择、重命名、字段编辑与右栏一样可用（名称 / 图标
+ *   是共享数据）。
+ * 这里不直接改文档：所有写入都通过 props 回调交给 App，并依据 CommitResult.ok
+ * 决定是否回退草稿。
  *
  * 多语言：
- * - 当前编辑语言由 `language` prop 指定，缺省 `doc.localization.displayLanguage`；
+ * - 本栏语言由 `language` prop 指定，缺省 `doc.localization.displayLanguage`；
  * - 字段是否多语言由 `isLocalizedField` 判断（文本恒为 true，其它字段看 `localized`）；
- * - 读取用 `localizedValueFor`，提交用 `withLocalizedValue` 包回完整语言映射；
- * - `reference === true` 时渲染只读对照栏：只显示标题 / 字段名 / 格式化值，不渲染
- *   任何编辑控件（显隐、删除、重命名、语言选择、选图标等）。
+ * - 读取用 `localizedValueFor`；提交时只把「本栏语言 + 控件原始新值」交给
+ *   `onCommitFieldValue`，由 App 在最新快照上合并完整语言映射（避免双栏同批提交时
+ *   用各自渲染时的旧 raw 整映射互相覆盖）；非 localized 字段直接写入共享值。
+ * - 双栏时两侧关闭按钮都只退出双栏（由 App 的 onClose 处理）；单栏关闭正常关闭检查器。
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import type {
   CommitResult,
   ElementRef,
@@ -28,23 +44,20 @@ import type {
   ScalarValue,
 } from '../types';
 import {
-  formatFieldValue,
   getElement,
   getType,
   isLocalizedField,
   localizedValueFor,
   normalizeFieldValue,
   typeColor,
-  withLocalizedValue,
 } from '../schema';
-import { normalizeColor } from '../color';
 import { languageDisplayName, useT } from '../i18n';
 import { Icon } from '../Icon';
 import { IconDisplay, IconPicker } from './IconChoice';
 import { ScalarValueControl } from './fields/ScalarValueControl';
 import { ArrayField } from './fields/ArrayField';
 import { DictField } from './fields/DictField';
-import { Button, FieldRow } from '../ui';
+import { FieldRow } from '../ui';
 // Vite 负责处理 CSS 副作用导入；`*.css` 的全局类型声明由 lead 的 shell / vite-env 统一提供。
 // @ts-ignore -- CSS side-effect import
 import './inspector.css';
@@ -57,18 +70,34 @@ export interface InspectorProps {
   projectDir: string;
   /** 项目是否已有 JSON 路径（用于文件字段提示）。 */
   projectSaved: boolean;
-  onChangeValue(typeName: string, elementName: string, fieldName: string, value: FieldValue): CommitResult;
+  /**
+   * 字段写入：`language` 是本栏语言，`value` 是控件产生的本栏原始新值。
+   * localized 字段由 App 在最新快照上按语言合并，不能传渲染时组装好的整映射。
+   */
+  onCommitFieldValue(
+    typeName: string,
+    elementName: string,
+    fieldName: string,
+    language: string,
+    value: FieldValue,
+  ): CommitResult;
+  /** 重命名（共享数据，两栏都可用）。 */
   onRename(typeName: string, from: string, to: string): CommitResult;
-  onToggleVisible(): void;
-  onDelete(): void;
+  /** 显隐切换；仅右栏渲染该按钮（左栏可不传）。 */
+  onToggleVisible?(): void;
+  /** 删除；仅右栏渲染该按钮（左栏可不传）。 */
+  onDelete?(): void;
   onRevealElement(ref: ElementRef): void;
   onClose(): void;
-  /** 当前编辑语言；缺省 doc.localization?.displayLanguage ?? 'zh-CN'。 */
+  /** 本栏语言：右栏是编辑语言，左栏是左栏语言；缺省 displayLanguage。 */
   language?: string;
-  /** true = 只读「显示语言对照」栏（不渲染编辑控件）。 */
+  /** true = 左栏位置（不渲染隐藏 / 删除按钮与占位；字段 / 名称 / 图标都可写）。 */
   reference?: boolean;
   onLanguageChange?(language: string): void;
-  onSetElementIcon?(typeName: string, elementName: string, icon: IconRef | null): CommitResult;
+  /** 双栏模式下语言按钮显示语言代码，关闭按钮的语义是退出对照（保留右栏卡片与当前编辑语言）。 */
+  exitComparison?: boolean;
+  /** 选图标（共享数据，两栏都可用）。 */
+  onSetElementIcon(typeName: string, elementName: string, icon: IconRef | null): CommitResult;
 }
 
 /** 顶层标量控件的 data-testid 前缀（决定 decimal/file/enum 等控件的具体 testid）。 */
@@ -131,19 +160,13 @@ function collectionCount(field: FieldDef, value: unknown): number | null {
   return null;
 }
 
-/** 语言下拉菜单的可读标签：`zh-CN · 简体中文`。 */
-function languageLabel(code: string): string {
-  const name = languageDisplayName(code);
-  return name && name !== code ? `${code} · ${name}` : code;
-}
-
 export function Inspector({
   doc,
   element,
   visible,
   projectDir,
   projectSaved,
-  onChangeValue,
+  onCommitFieldValue,
   onRename,
   onToggleVisible,
   onDelete,
@@ -152,6 +175,7 @@ export function Inspector({
   language,
   reference = false,
   onLanguageChange,
+  exitComparison = false,
   onSetElementIcon,
 }: InspectorProps) {
   const t = useT();
@@ -160,6 +184,7 @@ export function Inspector({
 
   const displayLanguage = doc.localization?.displayLanguage ?? 'zh-CN';
   const activeLanguage = language ?? displayLanguage;
+  const activeLanguageLabel = languageDisplayName(activeLanguage) || activeLanguage;
   const languageOptions = useMemo(() => {
     const configured =
       Array.isArray(doc.localization?.languages) && doc.localization.languages.length > 0
@@ -169,14 +194,17 @@ export function Inspector({
     if (!configured.includes(activeLanguage)) configured.push(activeLanguage);
     return configured;
   }, [doc.localization, displayLanguage, activeLanguage]);
-  const languageMismatch = activeLanguage !== displayLanguage;
-
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(element.name);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const [iconError, setIconError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const languageAnchorRef = useRef<HTMLDivElement>(null);
+  const languageButtonRef = useRef<HTMLButtonElement>(null);
+  const languageMenuRef = useRef<HTMLDivElement>(null);
+  const languageMenuId = useId();
   /** 与 editingName 同步的即时标记：避免提交成功 / 取消后残留的 blur 回调重复提交。 */
   const editingRef = useRef(false);
 
@@ -190,7 +218,13 @@ export function Inspector({
 
   useEffect(() => {
     setIconPickerOpen(false);
+    setLanguageMenuOpen(false);
   }, [element.type, element.name]);
+
+  // 语言切换回调被移除（按钮变为不可用）时，收起已经展开的菜单。
+  useEffect(() => {
+    if (!onLanguageChange) setLanguageMenuOpen(false);
+  }, [onLanguageChange]);
 
   // 进入编辑后聚焦并全选，方便直接覆盖旧名称。
   useEffect(() => {
@@ -200,6 +234,30 @@ export function Inspector({
     input.focus();
     input.select();
   }, [editingName]);
+
+  // 展开语言菜单后把焦点放到当前语言项（没有匹配时落到第一项），键盘可直接上下选择；
+  // 选项列表可滚动，聚焦当前项时浏览器会把当前语言滚到可见区域，保证当前值可辨认。
+  useEffect(() => {
+    if (!languageMenuOpen) return;
+    const menu = languageMenuRef.current;
+    if (!menu) return;
+    const options = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+    const target = options.find((option) => option.getAttribute('aria-checked') === 'true') ?? options[0];
+    target?.focus();
+  }, [languageMenuOpen]);
+
+  // 点击菜单与触发按钮之外的任何位置时收起语言菜单（对应原生下拉的失焦收起）。
+  useEffect(() => {
+    if (!languageMenuOpen) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (languageAnchorRef.current?.contains(target)) return;
+      setLanguageMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [languageMenuOpen]);
 
   if (!type || !elementData) return null;
 
@@ -254,12 +312,66 @@ export function Inspector({
   };
 
   const setElementIcon = (next: IconRef | null) => {
-    if (!onSetElementIcon) return;
     const result = onSetElementIcon(element.type, element.name, next);
     if (result.ok) {
       setIconError(null);
     } else {
       setIconError(result.error || t('设置图标失败'));
+    }
+  };
+
+  /** 关闭语言菜单；`returnFocus` 为 true 时把焦点还给触发按钮（Esc / Tab / 选择后）。 */
+  const closeLanguageMenu = (returnFocus: boolean) => {
+    setLanguageMenuOpen(false);
+    if (returnFocus) languageButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  /**
+   * 选中一种语言：先收起菜单，再提交选择（即使选的是当前语言也提交——上层据此
+   * 重新进入已退出的双栏对照），最后把焦点还给触发按钮。
+   */
+  const chooseLanguage = (code: string) => {
+    setLanguageMenuOpen(false);
+    onLanguageChange?.(code);
+    languageButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  /** 语言菜单的键盘操作：↑/↓/Home/End 移动选项，Esc 关闭，Tab 关闭后按正常顺序离开。 */
+  const handleLanguageKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!languageMenuOpen) return;
+    const menu = languageMenuRef.current;
+    if (!menu) return;
+    const options = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+    if (options.length === 0) return;
+    const activeIndex = options.indexOf(document.activeElement as HTMLButtonElement);
+    switch (event.key) {
+      case 'Escape':
+        event.preventDefault();
+        event.stopPropagation();
+        closeLanguageMenu(true);
+        break;
+      case 'Tab':
+        // 不拦截 Tab：焦点先回到触发按钮，浏览器默认行为再从它继续前进 / 后退。
+        closeLanguageMenu(true);
+        break;
+      case 'ArrowDown':
+        event.preventDefault();
+        options[(activeIndex + 1 + options.length) % options.length]?.focus();
+        break;
+      case 'ArrowUp':
+        event.preventDefault();
+        options[(activeIndex <= 0 ? options.length : activeIndex) - 1]?.focus();
+        break;
+      case 'Home':
+        event.preventDefault();
+        options[0]?.focus();
+        break;
+      case 'End':
+        event.preventDefault();
+        options[options.length - 1]?.focus();
+        break;
+      default:
+        break;
     }
   };
 
@@ -273,13 +385,10 @@ export function Inspector({
     const normalized = localized ? fieldRaw : normalizeFieldValue(field, raw, doc);
     // 多语言字段的语言徽标已移除，把当前编辑语言保留在控件的可访问名称里。
     const controlLabel = localized ? `${field.name}（${activeLanguage}）` : field.name;
+    // 只提交「本栏语言 + 控件原始新值」，绝不在组件里用渲染时 raw 组装整映射；
+    // App 在 runMutation 的最新快照上合并，两栏同批提交不会互相覆盖其它语言。
     const commit = (value: FieldValue): CommitResult =>
-      onChangeValue(
-        element.type,
-        element.name,
-        field.name,
-        localized ? withLocalizedValue(field, raw, doc, activeLanguage, value) : value,
-      );
+      onCommitFieldValue(element.type, element.name, field.name, activeLanguage, value);
 
     if (field.type === 'array') {
       const list = (Array.isArray(normalized) ? normalized : []) as ScalarValue[];
@@ -335,138 +444,260 @@ export function Inspector({
     );
   };
 
-  const elementIcon = (
+  const editorIcon = (
     <IconDisplay
       icon={elementData.icon}
-      size={20}
+      size={24}
       projectDir={projectDir}
       className="loom-element-icon-glyph"
     />
   );
 
-  /* ── 只读对照栏 ─────────────────────────────────────────── */
-  if (reference) {
-    const referenceLanguage = displayLanguage;
-    return (
-      <aside
-        className="side-panel inspector-panel inspector-panel--reference loom-inspector-reference"
-        data-testid="inspector-reference"
-        aria-label={t('显示语言对照：{name}', { name: element.name })}
-      >
-        <div className="panel-head">
-          <div className="panel-head-main">
-            <div className="panel-eyebrow loom-inspector-eyebrow">
-              <span
-                className="loom-type-dot"
-                style={{ background: typeColor(type.name, type.builtin) }}
-                aria-hidden="true"
-              />
-              <span className="loom-eyebrow-type">{type.name}</span>
-              <span className="loom-eyebrow-sep">·</span>
-              <span>{t('{count} 个字段', { count: type.fields.length })}</span>
-            </div>
-            <div className="panel-title-row loom-title-row">
-              <span className="loom-element-icon loom-element-icon--static" aria-hidden="true">
-                {elementIcon}
-              </span>
-              <h2
-                className="panel-title"
-                data-testid="reference-element-name"
-                title={element.name}
-              >
-                {element.name}
-              </h2>
-              <span className="loom-reference-tag">{t('显示语言对照')}</span>
-            </div>
-            <div className="loom-reference-language">
-              <Icon name="languages" size={12} />
-              {languageLabel(referenceLanguage)}
+  // 左栏（reference）只代表左位置：testid 带 reference- 前缀以便双栏 DOM 区分；
+  // 字段 / 名称 / 图标的可写能力与右栏相同，不再有只读分支。
+  const languageButtonTestId = reference ? 'inspector-reference-language' : 'inspector-language';
+  const languageMenuTestId = reference ? 'inspector-reference-language-menu' : 'inspector-language-menu';
+  const languageOptionTestId = reference
+    ? 'inspector-reference-language-option'
+    : 'inspector-language-option';
+  const languageCodeTestId = reference ? 'inspector-reference-language-code' : 'inspector-language-code';
+  const closeButtonTestId = reference ? 'inspector-reference-close' : 'inspector-close';
+  const iconPickerTestId = reference ? 'reference-element-icon-picker' : 'element-icon-picker';
+  const iconGlyphTestId = reference ? 'reference-element-icon' : 'element-icon';
+  const nameTextTestId = reference ? 'reference-element-name' : 'element-name';
+  const nameInputTestId = reference ? 'reference-element-name-input' : 'element-name-input';
+  const nameEditTestId = reference ? 'reference-element-name-edit' : 'element-name-edit';
+  const nameErrorTestId = reference ? 'reference-element-name-error' : 'element-name-error';
+  const iconErrorTestId = reference ? 'reference-element-icon-error' : 'element-icon-error';
+  const paneClassName = reference
+    ? 'side-panel inspector-panel inspector-panel--reference loom-inspector-reference loom-inspector-panel'
+    : 'side-panel inspector-panel loom-inspector-editor loom-inspector-panel';
+  const paneTestId = reference ? 'inspector-reference' : 'inspector';
+  const paneMode = reference ? 'reference' : 'edit';
+  const paneAriaLabel = reference
+    ? t('左栏「{name}」', { name: element.name })
+    : t('编辑「{name}」', { name: element.name });
+  const closeText = exitComparison ? t('退出对照模式') : t('关闭检查器');
+  const languageAriaLabel = onLanguageChange
+    ? reference
+      ? t('对照语言：{language}', { language: activeLanguageLabel })
+      : t('编辑语言：{language}', { language: activeLanguageLabel })
+    : t('当前语言：{language}（切换不可用）', { language: activeLanguageLabel });
+  const languageTitle = onLanguageChange
+    ? t('当前语言：{language}，点击切换', { language: activeLanguageLabel })
+    : t('当前语言：{language}（切换不可用）', { language: activeLanguageLabel });
+
+  /* ── 共享头部：两栏使用同一 DOM 结构 / 同一 CSS 宽度，仅左栏不渲染隐藏 / 删除 ── */
+  const inspectorHead = (
+    <div className="panel-head loom-inspector-head">
+      <div className="loom-inspector-identity">
+        <button
+          type="button"
+          className="loom-element-icon-btn"
+          data-testid={iconPickerTestId}
+          onClick={() => setIconPickerOpen(true)}
+          aria-label={t('选择元素图标')}
+          title={t('选择元素图标')}
+          aria-haspopup="dialog"
+        >
+          <span className="loom-element-icon-glyph" data-testid={iconGlyphTestId} aria-hidden="true">
+            {editorIcon}
+          </span>
+        </button>
+        <div className="loom-inspector-head-main">
+          <div className="loom-inspector-type-row">
+            <span
+              className="loom-type-dot"
+              style={{ background: typeColor(type.name, type.builtin) }}
+              aria-hidden="true"
+            />
+            <span className="loom-eyebrow-type loom-inspector-type" title={type.name}>
+              {type.name}
+            </span>
+          </div>
+          <div className="loom-inspector-title-row">
+            <div className="loom-inspector-name-group">
+              {editingName ? (
+                <input
+                  ref={nameInputRef}
+                  className="input input-name panel-title-input loom-name-input"
+                  type="text"
+                  value={nameDraft}
+                  maxLength={60}
+                  spellCheck={false}
+                  data-testid={nameInputTestId}
+                  aria-label={t('元素名称')}
+                  aria-invalid={renameError ? true : undefined}
+                  onChange={(event) => {
+                    setNameDraft(event.target.value);
+                    if (renameError) setRenameError(null);
+                  }}
+                  onBlur={() => commitName('blur')}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      commitName('enter');
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setNameDraft(element.name);
+                      setRenameError(null);
+                      stopEditing();
+                    }
+                  }}
+                />
+              ) : (
+                <h2
+                  className="panel-title loom-inspector-name"
+                  data-testid={nameTextTestId}
+                  title={element.name}
+                >
+                  {element.name}
+                </h2>
+              )}
+              {!editingName && (
+                <button
+                  type="button"
+                  className="icon-btn panel-title-edit loom-title-edit"
+                  data-testid={nameEditTestId}
+                  onClick={startEditing}
+                  aria-label={t('重命名「{name}」', { name: element.name })}
+                  title={t('重命名')}
+                >
+                  <Icon name="edit" size={14} />
+                </button>
+              )}
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn panel-close loom-close"
-            data-testid="inspector-reference-close"
-            onClick={onClose}
-            aria-label={t('关闭检查器')}
-            title={t('关闭检查器')}
-          >
-            <Icon name="close" size={17} />
-          </button>
+          {renameError && (
+            <div className="field-error loom-name-error" data-testid={nameErrorTestId} role="alert">
+              {renameError}
+            </div>
+          )}
+          {iconError && (
+            <div className="field-error loom-name-error" data-testid={iconErrorTestId} role="alert">
+              {iconError}
+            </div>
+          )}
         </div>
+      </div>
 
-        <div className="panel-body inspector-body loom-inspector-body">
-          {type.fields.length === 0 ? (
-            <div className="loom-empty-hint">{t('这个枚举类型还没有字段，可在左栏齿轮里添加。')}</div>
-          ) : (
-            <div className="loom-field-list">
-              {type.fields.map((field) => {
-                const raw = (elementData.values as Record<string, FieldValue>)[field.name];
-                const localized = isLocalizedField(field);
-                const displayRaw = localized
-                  ? localizedValueFor(field, raw, doc, referenceLanguage)
-                  : raw;
-                const normalized = localized
-                  ? displayRaw
-                  : normalizeFieldValue(field, raw, doc);
-                const text = formatFieldValue(field, raw, doc, referenceLanguage).trim();
-                const isColor = field.type === 'color';
-                const colorText =
-                  isColor && typeof displayRaw === 'string'
-                    ? normalizeColor(displayRaw, normalizeColor(field.default, '#ffffff'))
-                    : '';
-                const count = collectionCount(field, normalized);
+      <div className="loom-inspector-actions">
+        <div
+          ref={languageAnchorRef}
+          className="loom-language-anchor"
+          onKeyDown={handleLanguageKeyDown}
+        >
+          <button
+            ref={languageButtonRef}
+            type="button"
+            className={`icon-btn loom-head-btn loom-language-btn${exitComparison ? ' loom-language-btn--with-code' : ''}`}
+            data-testid={languageButtonTestId}
+            disabled={!onLanguageChange}
+            aria-haspopup="menu"
+            aria-expanded={languageMenuOpen}
+            aria-controls={languageMenuOpen ? languageMenuId : undefined}
+            aria-label={languageAriaLabel}
+            title={languageTitle}
+            onClick={() => {
+              if (!onLanguageChange) return;
+              setLanguageMenuOpen((open) => !open);
+            }}
+          >
+            <Icon name="languages" size={16} />
+            {exitComparison && (
+              <span className="loom-language-code" data-testid={languageCodeTestId}>
+                {activeLanguage}
+              </span>
+            )}
+          </button>
+          {languageMenuOpen && (
+            <div
+              ref={languageMenuRef}
+              id={languageMenuId}
+              className="loom-language-menu"
+              role="menu"
+              aria-label={t('语言')}
+              data-testid={languageMenuTestId}
+            >
+              {languageOptions.map((code) => {
+                const active = code === activeLanguage;
                 return (
-                  <div
-                    key={`${element.type}\u0000${element.name}\u0000${field.name}`}
-                    className="field loom-inspector-field loom-reference-field"
-                    data-testid="reference-field"
-                    data-field-name={field.name}
-                    data-field-type={field.type}
-                    data-localized={localized ? 'true' : undefined}
+                  <button
+                    key={code}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    tabIndex={-1}
+                    className={`loom-language-option${active ? ' is-active' : ''}`}
+                    data-testid={languageOptionTestId}
+                    data-language={code}
+                    onClick={() => chooseLanguage(code)}
                   >
-                    <div className="loom-field-head">
-                      <span className="field-label loom-field-label">{field.name}</span>
-                      {count !== null && (
-                        <span className="loom-field-count" data-testid="reference-field-count">
-                          {t('{count} 项', { count })}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      className={`loom-reference-value ${isColor ? 'is-color' : ''}`}
-                      data-testid="reference-field-value"
-                      data-field-name={field.name}
-                    >
-                      {isColor && (
-                        <span className="loom-reference-color-chip" aria-hidden="true">
-                          <i style={{ backgroundColor: colorText }} />
-                        </span>
-                      )}
-                      <span className="loom-reference-value-text">{text || colorText || '—'}</span>
-                    </div>
-                  </div>
+                    <span className="loom-language-option-mark" aria-hidden="true">
+                      {active && <Icon name="check" size={13} />}
+                    </span>
+                    <span className="loom-language-option-label">
+                      {languageDisplayName(code) || code}
+                    </span>
+                  </button>
                 );
               })}
             </div>
           )}
         </div>
-      </aside>
-    );
-  }
+        {!reference && onToggleVisible && onDelete && (
+          <>
+            <button
+              type="button"
+              className="icon-btn loom-head-btn loom-visibility-toggle"
+              data-testid="inspector-toggle-visible"
+              aria-pressed={visible}
+              aria-label={visible ? t('在当前页隐藏这张卡片') : t('在当前页显示这张卡片')}
+              title={visible ? t('在当前页隐藏这张卡片') : t('在当前页显示这张卡片')}
+              onClick={onToggleVisible}
+            >
+              <Icon name={visible ? 'eyeOff' : 'eye'} size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn loom-head-btn loom-head-btn--danger"
+              data-testid="inspector-delete"
+              aria-label={t('删除这个元素')}
+              title={t('删除这个元素')}
+              onClick={onDelete}
+            >
+              <Icon name="trash" size={16} />
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="icon-btn panel-close loom-close loom-head-btn"
+          data-testid={closeButtonTestId}
+          aria-label={closeText}
+          title={closeText}
+          onClick={onClose}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+    </div>
+  );
 
-  /* ── 编辑栏 ─────────────────────────────────────────────── */
+  /* ── 两栏共用的可写面板：reference 只决定左位置 / testid / 无隐藏删除 ── */
   return (
     <aside
-      className="side-panel inspector-panel"
-      data-testid="inspector"
-      aria-label={t('编辑「{name}」', { name: element.name })}
+      className={paneClassName}
+      data-testid={paneTestId}
+      data-mode={paneMode}
+      aria-label={paneAriaLabel}
       onPointerDownCapture={(event) => {
         if (!renameError) return;
         const target = event.target as HTMLElement | null;
         if (
-          target?.closest('[data-testid="element-name-input"]') ||
-          target?.closest('[data-testid="element-name-edit"]')
+          target?.closest(`[data-testid="${nameInputTestId}"]`) ||
+          target?.closest(`[data-testid="${nameEditTestId}"]`)
         ) {
           return;
         }
@@ -474,164 +705,9 @@ export function Inspector({
         setRenameError(null);
       }}
     >
-      <div className="panel-head">
-        <div className="panel-head-main">
-          <div className="panel-eyebrow loom-inspector-eyebrow">
-            <span
-              className="loom-type-dot"
-              style={{ background: typeColor(type.name, type.builtin) }}
-              aria-hidden="true"
-            />
-            <span className="loom-eyebrow-type">{type.name}</span>
-            <span className="loom-eyebrow-sep">·</span>
-            <span>{t('{count} 个字段', { count: type.fields.length })}</span>
-          </div>
-          <div className="panel-title-row loom-title-row">
-            <span
-              className="loom-element-icon loom-element-icon--static"
-              data-testid="element-icon"
-              aria-hidden="true"
-            >
-              {elementIcon}
-            </span>
-            {editingName ? (
-              <input
-                ref={nameInputRef}
-                className="input input-name panel-title-input loom-name-input"
-                type="text"
-                value={nameDraft}
-                maxLength={60}
-                spellCheck={false}
-                data-testid="element-name-input"
-                aria-label={t('元素名称')}
-                aria-invalid={renameError ? true : undefined}
-                onChange={(event) => {
-                  setNameDraft(event.target.value);
-                  if (renameError) setRenameError(null);
-                }}
-                onBlur={() => commitName('blur')}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    commitName('enter');
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setNameDraft(element.name);
-                    setRenameError(null);
-                    stopEditing();
-                  }
-                }}
-              />
-            ) : (
-              <h2 className="panel-title" data-testid="element-name" title={element.name}>
-                {element.name}
-              </h2>
-            )}
-            {!editingName && (
-              <button
-                type="button"
-                className="icon-btn panel-title-edit loom-title-edit"
-                data-testid="element-name-edit"
-                onClick={startEditing}
-                aria-label={t('重命名「{name}」', { name: element.name })}
-                title={t('重命名')}
-              >
-                <Icon name="edit" size={14} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="loom-icon-pick-btn"
-              data-testid="element-icon-picker"
-              onClick={() => setIconPickerOpen(true)}
-            >
-              <Icon name="image" size={12} />
-              <span>{t('选择图标')}</span>
-            </button>
-          </div>
-          {renameError && (
-            <div className="field-error loom-name-error" data-testid="element-name-error" role="alert">
-              {renameError}
-            </div>
-          )}
-          {iconError && (
-            <div className="field-error loom-name-error" data-testid="element-icon-error" role="alert">
-              {iconError}
-            </div>
-          )}
-        </div>
-        <button
-          type="button"
-          className="icon-btn panel-close loom-close"
-          data-testid="inspector-close"
-          onClick={onClose}
-          aria-label={t('关闭检查器')}
-          title={t('关闭检查器')}
-        >
-          <Icon name="close" size={17} />
-        </button>
-      </div>
+      {inspectorHead}
 
       <div className="panel-body inspector-body loom-inspector-body">
-        <div className="loom-inspector-language">
-          <label className="loom-inspector-language-label" htmlFor="loom-inspector-language-select">
-            <Icon name="languages" size={13} />
-            {t('编辑语言')}
-          </label>
-          <select
-            id="loom-inspector-language-select"
-            className="input loom-language-select"
-            data-testid="inspector-language"
-            value={activeLanguage}
-            disabled={!onLanguageChange}
-            aria-label={t('编辑语言')}
-            title={onLanguageChange ? t('选择要编辑的数据语言') : t('语言切换不可用')}
-            onChange={(event) => onLanguageChange?.(event.target.value)}
-          >
-            {languageOptions.map((code) => (
-              <option key={code} value={code}>
-                {languageLabel(code)}
-              </option>
-            ))}
-          </select>
-        </div>
-        {languageMismatch && (
-          <div className="loom-inspector-language-hint" data-testid="inspector-language-hint">
-            {t('对照翻译：左栏显示语言，右栏 {language}', {
-              language: languageLabel(activeLanguage),
-            })}
-          </div>
-        )}
-
-        <div className="loom-inspector-toolbar">
-          <span className={`loom-visibility ${visible ? 'is-visible' : ''}`}>
-            <i className="loom-visibility-dot" aria-hidden="true" />
-            {visible ? t('当前页可见') : t('当前页隐藏')}
-          </span>
-          <Button
-            variant="subtle"
-            className="loom-toolbar-btn"
-            data-testid="inspector-toggle-visible"
-            aria-pressed={visible}
-            onClick={onToggleVisible}
-            title={visible ? t('在当前页隐藏这张卡片') : t('在当前页显示这张卡片')}
-          >
-            <Icon name={visible ? 'eyeOff' : 'eye'} size={14} />
-            {visible ? t('隐藏') : t('显示')}
-          </Button>
-          <Button
-            variant="danger"
-            className="loom-toolbar-btn"
-            data-testid="inspector-delete"
-            onClick={onDelete}
-            title={t('删除这个元素')}
-          >
-            <Icon name="trash" size={14} />
-            {t('删除')}
-          </Button>
-        </div>
-
         {type.fields.length === 0 ? (
           <div className="loom-empty-hint">{t('这个枚举类型还没有字段，可在左栏齿轮里添加。')}</div>
         ) : (
@@ -657,9 +733,15 @@ export function Inspector({
                   labelClassName="loom-field-label"
                   trailing={
                     count !== null ? (
-                      <span className="loom-field-count" data-testid="field-count">
-                        {t('{count} 项', { count })}
-                      </span>
+                      reference ? (
+                        <span className="loom-field-count" data-testid="reference-field-count">
+                          {t('{count} 项', { count })}
+                        </span>
+                      ) : (
+                        <span className="loom-field-count" data-testid="field-count">
+                          {t('{count} 项', { count })}
+                        </span>
+                      )
                     ) : undefined
                   }
                   data-testid="inspector-field"

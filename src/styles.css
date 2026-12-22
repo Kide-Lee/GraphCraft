@@ -2911,6 +2911,8 @@ html[data-theme="light"] .item-node.is-selected {
 
 /* ── 双栏检查器（显示语言对照 + 编辑语言） ─────────────────── */
 .inspector-dock {
+  /* 双栏左右两栏共用的唯一宽度来源（含只读对照栏，不得单独改窄）。 */
+  --loom-inspector-pane-w: 352px;
   position: fixed;
   top: 78px;
   right: 16px;
@@ -2932,11 +2934,8 @@ html[data-theme="light"] .item-node.is-selected {
 }
 
 .inspector-dock.is-dual .side-panel.inspector-panel {
-  width: 352px;
-}
-
-.inspector-dock.is-dual .side-panel.inspector-panel--reference {
-  width: 300px;
+  flex: 0 0 var(--loom-inspector-pane-w);
+  width: var(--loom-inspector-pane-w);
 }
 
 @media (max-width: 1180px) {
@@ -2965,8 +2964,7 @@ html[data-theme="light"] .item-node.is-selected {
     left: calc(var(--rail-edge) + var(--rail-w) + 8px);
     overflow-x: auto;
   }
-  .inspector-dock .side-panel.inspector-panel,
-  .inspector-dock.is-dual .side-panel.inspector-panel--reference {
+  .inspector-dock .side-panel.inspector-panel {
     top: auto;
     right: auto;
     bottom: auto;
@@ -2978,7 +2976,7 @@ html[data-theme="light"] .item-node.is-selected {
     flex: 1;
   }
   .inspector-dock.is-dual .side-panel.inspector-panel {
-    width: min(320px, 82vw);
+    width: min(336px, 82vw);
     flex: none;
   }
 }
