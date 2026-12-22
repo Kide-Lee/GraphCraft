@@ -299,6 +299,18 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       assert.equal(await reference.locator('.loom-inspector-actions > *').count(), 2, '左栏按钮组只有 [语言][关闭]，无隐藏 / 删除占位');
       assert.equal(await editor.locator('.loom-inspector-actions > *').count(), 4, '右栏按钮组为 [语言][显隐][删除][关闭]');
       assert.equal(await reference.locator('.loom-head-btn--placeholder, [aria-hidden="true"].loom-head-btn').count(), 0, '左栏不应再渲染占位元素');
+      // 左栏挂载时带 .side-panel 的 panelIn 入场动画（0.26s，scale 0.985 → 1）；
+      // 等瞬态缩放收敛后再比较 boundingBox 宽度，避免把动画中间帧误判为布局不等宽。
+      await waitFor(
+        async () => {
+          const leftBox = await reference.boundingBox();
+          const rightBox = await editor.boundingBox();
+          return Boolean(leftBox && rightBox && Math.abs(leftBox.width - rightBox.width) < 0.5);
+        },
+        '双栏入场动画结束后两栏等宽',
+        3000,
+        60,
+      );
       const leftBox = await reference.boundingBox();
       const rightBox = await editor.boundingBox();
       assert.ok(
