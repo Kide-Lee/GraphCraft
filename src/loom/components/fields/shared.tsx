@@ -86,7 +86,9 @@ export function scalarTypeLabel(spec: ScalarSpec, t: Translate): string {
     case 'boolean':
       return t('开关');
     case 'enum':
-      return t('枚举 → {type}', { type: spec.enumType });
+      return spec.source === 'inline'
+        ? t('自定义选项')
+        : t('选择 → {type}', { type: spec.enumType });
     case 'file':
       return t('文件地址');
     case 'color':

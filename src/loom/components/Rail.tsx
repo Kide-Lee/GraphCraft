@@ -18,14 +18,14 @@ import './nav.css';
 
 export type RailMode = 'resource' | 'enum';
 
-/** 左侧常驻类型按钮列（收起 / 资源库大类展开 / 枚举列表展开）。 */
+/** 左侧常驻类型按钮列（收起 / 资源库大类展开 / 选择类型列表展开）。 */
 export interface RailProps {
   doc: LoomDoc;
-  /** true = 左栏已打开；false = 显示资源库大类 / 枚举 / 新增大类入口。 */
+  /** true = 左栏已打开；false = 显示资源库大类 / 选择 / 新增大类入口。 */
   expanded: boolean;
-  /** resource = 当前在资源库大类下（显示该大类的小类）；enum = 在枚举列表下（只显示自定义枚举类型）。 */
+  /** resource = 当前在资源库大类下（显示该大类的小类）；enum = 在选择类型列表下（只显示自定义选择类型）。 */
   mode: RailMode;
-  /** 当前选中的枚举类型；resource 模式下是某个 primary 类型，enum 模式下是自定义枚举类型。 */
+  /** 当前选中的选择类型；resource 模式下是某个 primary 类型，enum 模式下是自定义选择类型。 */
   activeType: string | null;
   /** resource 模式下当前选中的小类 key（全部/某个小类/未分类）。 */
   activeSubcategory: string | null;
@@ -33,15 +33,15 @@ export interface RailProps {
   projectDir?: string;
   /** 打开某个资源库大类的全部元素。 */
   onOpenPrimary(typeName: string): void;
-  /** 枚举按钮：打开枚举类型列表。 */
+  /** 选择按钮：打开选择类型列表。 */
   onOpenEnums(): void;
-  /** enum 模式点选自定义枚举类型。 */
+  /** enum 模式点选自定义选择类型。 */
   onSelectType(typeName: string): void;
   /** resource 模式点选小类（全部 / 小类 / 未分类）。 */
   onSelectSubcategory(key: string): void;
-  /** resource 模式新建一个分类枚举元素（小类）。 */
+  /** resource 模式新建一个分类选项（小类）。 */
   onCreateSubcategory(): void;
-  /** enum 模式新建枚举类型。 */
+  /** enum 模式新建选择类型。 */
   onNewType(): void;
   /** 新增大类按钮：创建一个勾选「在一级菜单中显示」的新类型。 */
   onNewPrimaryType(): void;
@@ -56,7 +56,7 @@ export interface RailProps {
    * Rail 自己不再触发它。
    */
   onRemovePrimary(typeName: string): void;
-  /** 小类拖拽排序（仅真实小类元素名，按新顺序；全部/未分类不参与）。 */
+  /** 小类拖拽排序（仅真实小类选项名，按新顺序；全部/未分类不参与）。 */
   onReorderSubcategories(orderedNames: string[]): void;
   /** 收起左栏 / 返回常驻按钮。 */
   onCollapse(): void;
@@ -73,9 +73,9 @@ function typeIconRef(type: EnumType): IconRef {
 
 /**
  * 左侧按钮列（收起态与展开态是两个同构的导航条：行高、字号、角标与「新增」入口一致）。
- * - 收起：资源库大类（doc.types 中 primary 的类型，可拖拽排序）+ 枚举 + 新增。
- * - 资源库大类展开：顶部返回 + 该大类的小类列表（全部、分类元素、未分类；真实小类可拖拽排序）+ 新增。
- * - 枚举展开：顶部返回 + 仅非内置且非 primary 的自定义枚举类型 + 新建类型。
+ * - 收起：资源库大类（doc.types 中 primary 的类型，可拖拽排序）+ 选择 + 新增。
+ * - 资源库大类展开：顶部返回 + 该大类的小类列表（全部、分类字段的自定义选项、未分类；真实小类可拖拽排序）+ 新增。
+ * - 选择展开：顶部返回 + 仅非内置且非 primary 的自定义选择类型 + 新建类型。
  * 大类的显隐只在设置面板里切换，导航条上不再有移除角标。
  */
 export function Rail({
@@ -283,22 +283,22 @@ export function Rail({
             </div>
           );
         })}
-        <button
-          type="button"
-          className="library-rail-btn"
-          data-testid="rail-kind"
-          data-rail-kind="枚举"
-          aria-label={t('打开枚举类型列表')}
-          title={t('打开枚举类型列表')}
-          onClick={onOpenEnums}
-        >
-          {/* 图标内再挂一个 rail-enum，测试点它也能冒泡触发按钮。 */}
-          <span className="library-rail-icon" data-testid="rail-enum">
-            <Icon name="list" size={17} />
-          </span>
-          <span className="library-rail-label">{t('枚举')}</span>
-          <span className="library-rail-count">{enumTypes.length}</span>
-        </button>
+          <button
+            type="button"
+            className="library-rail-btn"
+            data-testid="rail-kind"
+            data-rail-kind="枚举"
+            aria-label={t('打开选择类型列表')}
+            title={t('打开选择类型列表')}
+            onClick={onOpenEnums}
+          >
+            {/* 图标内再挂一个 rail-enum，测试点它也能冒泡触发按钮。 */}
+            <span className="library-rail-icon" data-testid="rail-enum">
+              <Icon name="list" size={17} />
+            </span>
+            <span className="library-rail-label">{t('选择')}</span>
+            <span className="library-rail-count">{enumTypes.length}</span>
+          </button>
         <div className="menu-anchor rail-new-primary-anchor">
           <button
             ref={newPrimaryRef}
@@ -379,7 +379,7 @@ export function Rail({
     );
   }
 
-  const backLabel = resourceMode ? (activeType as string) : t('枚举');
+  const backLabel = resourceMode ? (activeType as string) : t('选择');
 
   // 小类显示顺序：全部固定在最前、未分类固定在最后，真实小类按拖拽预览顺序。
   const allCategory = subcategories.find((category) => category.kind === 'all');
@@ -402,7 +402,7 @@ export function Rail({
     <nav
       ref={navRef}
       className="library-rail library-rail-categories"
-      aria-label={resourceMode ? t('{type}小类', { type: activeType as string }) : t('枚举类型')}
+      aria-label={resourceMode ? t('{type}小类', { type: activeType as string }) : t('选择类型')}
       aria-orientation="vertical"
       data-rail-mode={resourceMode ? 'resource' : 'enum'}
     >
@@ -519,7 +519,7 @@ export function Rail({
             })}
             {enumTypes.length === 0 && (
               <div className="rail-empty-hint" data-testid="rail-enum-empty">
-                {t('还没有自定义枚举类型')}
+                {t('还没有自定义选择类型')}
               </div>
             )}
           </div>
@@ -527,8 +527,8 @@ export function Rail({
             type="button"
             className="library-rail-btn rail-new-type"
             data-testid="rail-new-type"
-            aria-label={t('新建枚举类型')}
-            title={t('新建枚举类型')}
+            aria-label={t('新建选择类型')}
+            title={t('新建选择类型')}
             onClick={onNewType}
           >
             <span className="library-rail-icon">

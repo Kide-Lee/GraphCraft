@@ -39,7 +39,7 @@ import { createBlankEditorSnapshot, reconcileDoc, reconcileEditor, uid } from '.
 
 /** 工程文件标识与版本。 */
 export const PROJECT_FORMAT = 'recipe-loom';
-export const PROJECT_VERSION = 2;
+export const PROJECT_VERSION = 3;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -111,11 +111,14 @@ function serializeScalarSpec(spec: ScalarSpec): Record<string, unknown> {
     case 'enum':
       return {
         type: 'enum',
+        source: spec.source,
         enumType: spec.enumType,
+        multiple: spec.multiple,
+        options: [...spec.options],
         autoExtend: spec.autoExtend,
         allowCycle: spec.allowCycle,
         direction: spec.direction,
-        default: spec.default,
+        default: Array.isArray(spec.default) ? [...spec.default] : spec.default,
       };
     case 'file':
       return {
@@ -157,7 +160,17 @@ function serializeField(field: FieldDef): Record<string, unknown> {
   if (field.type === 'dict') {
     const spec = field as FieldDef & {
       type: 'dict';
-      key: { kind: 'string' } | { kind: 'enum'; enumType: string; autoExtend: boolean; allowCycle: boolean; direction: 'in' | 'out' };
+      key:
+        | { kind: 'string' }
+        | {
+            kind: 'enum';
+            source: 'reference' | 'inline';
+            enumType: string;
+            options: string[];
+            autoExtend: boolean;
+            allowCycle: boolean;
+            direction: 'in' | 'out';
+          };
       value: ScalarSpec;
       valueByKey: Record<string, ScalarSpec>;
       default: Record<string, ScalarValue>;
@@ -167,7 +180,9 @@ function serializeField(field: FieldDef): Record<string, unknown> {
       spec.key.kind === 'enum'
         ? {
             kind: 'enum',
+            source: spec.key.source,
             enumType: spec.key.enumType,
+            options: [...spec.key.options],
             autoExtend: spec.key.autoExtend,
             allowCycle: spec.key.allowCycle,
             direction: spec.key.direction,
@@ -349,7 +364,7 @@ function sanitizeViewport(raw: unknown): Viewport {
 }
 
 function badProject(detail: string): never {
-  throw new LoomError(`不是 GraphCraft v2 工程文件：${detail}`);
+  throw new LoomError(`不是 GraphCraft 工程文件：${detail}`);
 }
 
 /** 名称 / 键必须是字符串；JSON 里的数字值（整数、小数）不允许充当名称。 */
@@ -400,20 +415,20 @@ export function parseProject(raw: unknown): ImportedProject {
   for (const [typeName, meta] of Object.entries(schemaRaw)) {
     if (!isPlainObject(meta)) continue;
     if (meta.fields !== undefined && !Array.isArray(meta.fields)) {
-      badProject(`枚举类型「${typeName}」的 fields 必须是数组`);
+      badProject(`选择类型「${typeName}」的 fields 必须是数组`);
     }
     if (Array.isArray(meta.fields)) {
       meta.fields.forEach((field, index) => {
         if (!isPlainObject(field)) {
-          badProject(`枚举类型「${typeName}」第 ${index + 1} 个字段配置必须是对象`);
+          badProject(`选择类型「${typeName}」第 ${index + 1} 个字段配置必须是对象`);
         }
         if (Object.prototype.hasOwnProperty.call(field, 'name')) {
-          assertNameString(field.name, `枚举类型「${typeName}」第 ${index + 1} 个字段名`);
+          assertNameString(field.name, `选择类型「${typeName}」第 ${index + 1} 个字段名`);
         }
       });
     }
     if (meta.cardFields !== undefined) {
-      assertNameStringArray(meta.cardFields, `枚举类型「${typeName}」的卡片显示字段名`);
+      assertNameStringArray(meta.cardFields, `选择类型「${typeName}」的卡片显示字段名`);
     }
   }
 
@@ -436,9 +451,9 @@ export function parseProject(raw: unknown): ImportedProject {
       }
       const typeName = assertNameString(
         entry.type,
-        `editor.order.elements 第 ${entryIndex + 1} 项的枚举类型名`,
+        `editor.order.elements 第 ${entryIndex + 1} 项的选择类型名`,
       );
-      if (!typeName) badProject(`editor.order.elements 第 ${entryIndex + 1} 项缺少枚举类型名`);
+      if (!typeName) badProject(`editor.order.elements 第 ${entryIndex + 1} 项缺少选择类型名`);
       const checkedNames = assertNameStringArray(
         entry.names,
         `editor.order.elements 第 ${entryIndex + 1} 项的元素名`,
@@ -484,7 +499,7 @@ export function parseProject(raw: unknown): ImportedProject {
   if (Array.isArray(editorRaw.elementIcons)) {
     for (const entry of editorRaw.elementIcons) {
       if (!isPlainObject(entry)) badProject('editor.elementIcons 的项必须是对象');
-      assertNameString(entry.type, 'editor.elementIcons 的枚举类型名');
+      assertNameString(entry.type, 'editor.elementIcons 的选择类型名');
       assertNameString(entry.name, 'editor.elementIcons 的元素名');
       const icon = normalizeIconRef(entry.icon);
       if (!icon) continue;
@@ -538,7 +553,7 @@ export function parseProject(raw: unknown): ImportedProject {
     if (entry.visible !== undefined) {
       if (!isPlainObject(entry.visible)) badProject(`第 ${sheetIndex + 1} 个标签页的 visible 必须是对象`);
       for (const [typeName, names] of Object.entries(entry.visible)) {
-        assertNameString(typeName, `第 ${sheetIndex + 1} 个标签页 visible 的枚举类型名`);
+        assertNameString(typeName, `第 ${sheetIndex + 1} 个标签页 visible 的选择类型名`);
         assertNameStringArray(names, `第 ${sheetIndex + 1} 个标签页 visible 中「${typeName}」的元素名`);
       }
     }
@@ -549,7 +564,7 @@ export function parseProject(raw: unknown): ImportedProject {
     entry.tables.forEach((table, tableIndex) => {
       if (!isPlainObject(table)) badProject(`第 ${sheetIndex + 1} 个标签页第 ${tableIndex + 1} 张表格必须是对象`);
       if (table.enumType !== undefined) {
-        assertNameString(table.enumType, `第 ${sheetIndex + 1} 个标签页第 ${tableIndex + 1} 张表格的枚举类型名`);
+        assertNameString(table.enumType, `第 ${sheetIndex + 1} 个标签页第 ${tableIndex + 1} 张表格的选择类型名`);
       }
       for (const key of ['columnOrder', 'hiddenColumns', 'rowOrder', 'hiddenRows']) {
         if (table[key] !== undefined) {
@@ -635,7 +650,7 @@ export function buildInitialView(layout: LayoutState): ViewState {
   };
 }
 
-/** 新建空白工程：六个内置枚举类型、一个空白标签页。 */
+/** 新建空白工程：六个内置选择类型、一个空白标签页。 */
 export function createBlankProject(): ImportedProject {
   const snapshot = createBlankEditorSnapshot();
   return { snapshot, view: buildInitialView(snapshot.layout) };

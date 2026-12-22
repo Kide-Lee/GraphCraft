@@ -709,7 +709,7 @@ export function Inspector({
 
       <div className="panel-body inspector-body loom-inspector-body">
         {type.fields.length === 0 ? (
-          <div className="loom-empty-hint">{t('这个枚举类型还没有字段，可在左栏齿轮里添加。')}</div>
+          <div className="loom-empty-hint">{t('这个选择类型还没有字段，可在左栏齿轮里添加。')}</div>
         ) : (
           <div className="loom-field-list">
             {type.fields.map((field) => {

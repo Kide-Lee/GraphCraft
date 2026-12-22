@@ -532,7 +532,7 @@ check('validateEnumTypeMeta：枚举键字典 valueByKey 的向量覆盖 spec �
       {
         name: '点位',
         type: 'dict',
-        key: { kind: 'enum', enumType: '键类型', autoExtend: true, allowCycle: true, direction: 'out' },
+        key: { kind: 'enum', source: 'reference', enumType: '键类型', options: [], autoExtend: true, allowCycle: true, direction: 'out' },
         value: vecSpec(),
         valueByKey,
         default: {},
@@ -552,7 +552,7 @@ check('validateEnumTypeMeta：枚举键字典 valueByKey 的向量覆盖 spec �
   );
   expectThrows(
     () => schema.validateEnumTypeMeta(doc, make({ default: { 丙: { x: 0, y: 0, z: 0 } } }, {}), null),
-    /默认值键「丙」在目标枚举中不存在/,
+    /默认值键「丙」在目标选择类型中不存在/,
   );
 });
 
@@ -756,7 +756,7 @@ check('setFieldValue：枚举键字典 + 向量值覆盖 spec / 自动扩展新�
     {
       name: '点位',
       type: 'dict',
-      key: { kind: 'enum', enumType: '标签', autoExtend: true, allowCycle: true, direction: 'out' },
+      key: { kind: 'enum', source: 'reference', enumType: '标签', options: [], autoExtend: true, allowCycle: true, direction: 'out' },
       value: { type: 'vector3', min: 0, max: 10, step: 0.5, default: { x: 1, y: 2, z: 3 } },
       valueByKey: {
         甲: { type: 'vector3', min: -1, max: 1, step: 0.1, default: { x: 0, y: 0, z: 0 } },
@@ -1074,7 +1074,7 @@ check('引用写入 / 引用图 / 引用计数：字典枚举键值为向量时�
     {
       name: '点位',
       type: 'dict',
-      key: { kind: 'enum', enumType: '标签', autoExtend: false, allowCycle: true, direction: 'out' },
+      key: { kind: 'enum', source: 'reference', enumType: '标签', options: [], autoExtend: false, allowCycle: true, direction: 'out' },
       value: { type: 'vector3', min: 0, max: 10, step: 0.5, default: { x: 1, y: 2, z: 3 } },
       valueByKey: {},
       default: {},
@@ -1279,7 +1279,7 @@ check('serializeProject / parseProject：多语言集合与枚举键向量覆盖
     {
       name: '点位',
       type: 'dict',
-      key: { kind: 'enum', enumType: '覆盖标签', autoExtend: false, allowCycle: true, direction: 'out' },
+      key: { kind: 'enum', source: 'reference', enumType: '覆盖标签', options: [], autoExtend: false, allowCycle: true, direction: 'out' },
       value: { type: 'vector3', step: 1, default: { x: 1, y: 2, z: 3 } },
       valueByKey: { 甲: override },
       default: {},
@@ -1335,7 +1335,7 @@ check('serializeProject / parseProject：多语言集合与枚举键向量覆盖
   assert.deepEqual(byName('点位'), {
     name: '点位',
     type: 'dict',
-    key: { kind: 'enum', enumType: '覆盖标签', autoExtend: false, allowCycle: true, direction: 'out' },
+    key: { kind: 'enum', source: 'reference', enumType: '覆盖标签', options: [], autoExtend: false, allowCycle: true, direction: 'out' },
     value: { type: 'vector3', step: 1, default: { x: 1, y: 2, z: 3 } },
     valueByKey: {
       甲: { type: 'vector3', min: 0, max: 1, step: 0.1, default: { x: 0.5, y: 0.5, z: 0.5 } },

@@ -45,18 +45,16 @@ import { normalizeColor } from './color';
 export const ITEM_TYPE = '物品';
 export const RECIPE_TYPE = '配方';
 export const BUILDING_TYPE = '建筑';
+/** 内置分类字段名（不再是对应的独立枚举类型）。 */
 export const ITEM_KIND_TYPE = '物品类型';
 export const RECIPE_KIND_TYPE = '配方类型';
 export const BUILDING_KIND_TYPE = '建筑类型';
 
-/** 新建文档中枚举类型的固定顺序。 */
+/** 新建文档中枚举类型的固定顺序（仅三个内置主类型，不再有独立分类枚举类型）。 */
 export const BUILTIN_TYPE_NAMES: string[] = [
   ITEM_TYPE,
   RECIPE_TYPE,
   BUILDING_TYPE,
-  ITEM_KIND_TYPE,
-  RECIPE_KIND_TYPE,
-  BUILDING_KIND_TYPE,
 ];
 
 /** 画布左栏常驻的三种卡片类型。 */
@@ -64,14 +62,36 @@ export const PRIMARY_TYPE_NAMES: string[] = [ITEM_TYPE, RECIPE_TYPE, BUILDING_TY
 export const PRIMARY_TYPES: string[] = PRIMARY_TYPE_NAMES;
 export const BUILTIN_TYPES: string[] = BUILTIN_TYPE_NAMES;
 
+/** 每个业务分类对应的内置类型集合（分类改为字段级内联选项后只剩主类型本身）。 */
+export const BUILTIN_ITEM_TYPE: string[] = [ITEM_TYPE];
+export const BUILTIN_RECIPE_TYPE: string[] = [RECIPE_TYPE];
+export const BUILTIN_BUILDING_TYPE: string[] = [BUILDING_TYPE];
+
+/** 自定义 primary 类型的分类字段名。 */
+export const CLASSIFIER_FIELD_NAME = '类型';
+
+/** 内置资源大类的分类字段名（字段级内联单选）。 */
+export const BUILTIN_CATEGORY_FIELDS: Record<string, string> = {
+  [ITEM_TYPE]: ITEM_KIND_TYPE,
+  [RECIPE_TYPE]: RECIPE_KIND_TYPE,
+  [BUILDING_TYPE]: BUILDING_KIND_TYPE,
+};
+
 /**
- * 每个业务分类对应的内置类型集合（主类型 + 它的分类枚举类型）。
- * 契约里写作 `BUILTIN_ITEM_TYPE: string[]`，因此保留为数组；
- * 需要单个名称时使用上面的字面量常量。
+ * 某类型在给定 primary 状态下的分类字段名：
+ * - 内置 物品 / 配方 / 建筑 恒为各自的 物品类型 / 配方类型 / 建筑类型（即使已移出资源库）；
+ * - 其它类型只在 primary=true 时为 `类型`，否则没有分类字段。
  */
-export const BUILTIN_ITEM_TYPE: string[] = [ITEM_TYPE, ITEM_KIND_TYPE];
-export const BUILTIN_RECIPE_TYPE: string[] = [RECIPE_TYPE, RECIPE_KIND_TYPE];
-export const BUILTIN_BUILDING_TYPE: string[] = [BUILDING_TYPE, BUILDING_KIND_TYPE];
+export function categoryFieldNameFor(typeName: string, primary: boolean): string | null {
+  if (BUILTIN_CATEGORY_FIELDS[typeName]) return BUILTIN_CATEGORY_FIELDS[typeName];
+  return primary ? CLASSIFIER_FIELD_NAME : null;
+}
+
+/** 字段是否为资源分类字段（固定 inline 单选，设置面板与 core 校验共用）。 */
+export function isCategoryField(typeName: string, fieldName: string, primary: boolean): boolean {
+  const expected = categoryFieldNameFor(typeName, primary);
+  return expected !== null && expected === fieldName;
+}
 
 export const FIELD_TYPES: FieldType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'vector3', 'array', 'dict'];
 export const SCALAR_TYPES: ScalarType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'vector3'];
@@ -94,9 +114,6 @@ const BUILTIN_TYPE_ICON_VALUES: Record<string, string> = {
   [ITEM_TYPE]: 'box',
   [RECIPE_TYPE]: 'book',
   [BUILDING_TYPE]: 'factory',
-  [ITEM_KIND_TYPE]: 'layers',
-  [RECIPE_KIND_TYPE]: 'layers',
-  [BUILDING_KIND_TYPE]: 'layers',
 };
 
 /** 内置类型默认卡片图标（每次返回全新对象）。 */
@@ -200,7 +217,7 @@ export function isLocalizedValue(raw: unknown, doc: LoomDoc): boolean {
  * 标量字段的语言值是标量，array 字段是数组，dict 字段是键值表。
  */
 export function isLocalizedFieldValue(
-  field: FieldDef,
+  field: Pick<FieldDef, 'type'> & { multiple?: boolean },
   raw: unknown,
   doc: LoomDoc,
 ): raw is Record<string, unknown> {
@@ -211,6 +228,8 @@ export function isLocalizedFieldValue(
   if (!keys.every((key) => isLanguageLikeKey(key, languages))) return false;
   if (field.type === 'dict') return keys.every((key) => isPlainObject(raw[key]));
   if (field.type === 'array') return keys.every((key) => Array.isArray(raw[key]));
+  // 多选选择字段的语言值是名称数组；单选仍是字符串。
+  if (field.type === 'enum' && field.multiple === true) return keys.every((key) => Array.isArray(raw[key]));
   // 三维向量的语言值本身就是普通对象 { x, y, z }，不能按「非对象」的标量规则排除；
   // 只要键全是语言代码就按语言映射处理，某个语言的坏值由 normalizePlainFieldValue
   // 逐语言清洗 / 回退，不会连累其它语言；旧纯值 { x, y, z } 的键不是语言代码，仍走迁移。
@@ -400,8 +419,52 @@ function defaultBooleanSpec(): BooleanSpec {
   return { type: 'boolean', default: false };
 }
 
+/** 清洗内联选项列表：去除非字符串、trim 后去空、去重保序，过滤超长 / 含控制字符项。 */
+export function normalizeChoiceOptions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const text = item.trim();
+    if (!text || text.length > 60 || /[\u0000-\u001f\u007f]/.test(text)) continue;
+    if (out.includes(text)) continue;
+    out.push(text);
+  }
+  return out;
+}
+
+/** 新建内联选择字段配置（单选默认 ''，多选默认 []）。 */
+export function makeInlineEnumSpec(options: string[] = [], multiple = false): EnumSpec {
+  return {
+    type: 'enum',
+    source: 'inline',
+    enumType: '',
+    multiple,
+    options: normalizeChoiceOptions(options),
+    autoExtend: false,
+    allowCycle: true,
+    direction: 'out',
+    default: multiple ? [] : '',
+  };
+}
+
+/** 新建引用选择字段配置（目标类型必填；autoExtend / allowCycle 可调）。 */
+export function makeReferenceEnumSpec(enumType: string, multiple = false): EnumSpec {
+  return {
+    type: 'enum',
+    source: 'reference',
+    enumType: enumType ?? '',
+    multiple,
+    options: [],
+    autoExtend: true,
+    allowCycle: true,
+    direction: 'out',
+    default: multiple ? [] : '',
+  };
+}
+
 function defaultEnumSpec(enumType: string): EnumSpec {
-  return { type: 'enum', enumType, autoExtend: true, allowCycle: true, direction: 'out', default: '' };
+  return makeReferenceEnumSpec(enumType, false);
 }
 
 function defaultFileSpec(): FileSpec {
@@ -444,7 +507,11 @@ function clonableScalarSpec(spec: ScalarSpec): ScalarSpec {
     case 'boolean':
       return { ...spec };
     case 'enum':
-      return { ...spec };
+      return {
+        ...spec,
+        options: Array.isArray(spec.options) ? [...spec.options] : [],
+        default: Array.isArray(spec.default) ? [...spec.default] : spec.default,
+      };
     case 'file':
       return { ...spec, allowedExtensions: [...spec.allowedExtensions] };
     case 'color':
@@ -465,7 +532,10 @@ function cloneField(field: FieldDef): FieldDef {
     } as FieldDef;
   }
   if (field.type === 'dict') {
-    const key: DictKeySpec = field.key.kind === 'enum' ? { ...field.key } : { ...field.key };
+    const key: DictKeySpec =
+      field.key.kind === 'enum'
+        ? { ...field.key, options: Array.isArray(field.key.options) ? [...field.key.options] : [] }
+        : { ...field.key };
     const valueByKey: Record<string, ScalarSpec> = {};
     for (const [keyName, valueSpec] of Object.entries(field.valueByKey)) {
       valueByKey[keyName] = clonableScalarSpec(valueSpec);
@@ -480,21 +550,20 @@ function cloneSpec(spec: ScalarSpec): ScalarSpec {
   return clonableScalarSpec(spec);
 }
 
+/** 内置资源分类字段：字段级内联单选选择（初始无选项，由用户 / 示例填写）。 */
+function builtinCategoryField(fieldName: string): FieldDef {
+  return { ...makeInlineEnumSpec([], false), name: fieldName, required: true };
+}
+
 /** 内置字段定义（每次调用返回全新对象）。 */
 function builtinFieldsFor(typeName: string): FieldDef[] {
   switch (typeName) {
     case ITEM_TYPE:
-      return [
-        {
-          ...defaultEnumSpec(ITEM_KIND_TYPE),
-          name: ITEM_KIND_TYPE,
-          required: true,
-        },
-      ];
+      return [builtinCategoryField(ITEM_KIND_TYPE)];
     case RECIPE_TYPE:
       return [
-        { ...defaultEnumSpec(RECIPE_KIND_TYPE), name: RECIPE_KIND_TYPE, required: true },
-        { ...defaultEnumSpec(BUILDING_TYPE), name: '生产建筑', required: true },
+        builtinCategoryField(RECIPE_KIND_TYPE),
+        { ...makeReferenceEnumSpec(BUILDING_TYPE, false), name: '生产建筑', required: true },
         {
           type: 'decimal',
           name: '每批耗时',
@@ -511,7 +580,15 @@ function builtinFieldsFor(typeName: string): FieldDef[] {
         {
           type: 'dict',
           name: '原料',
-          key: { kind: 'enum', enumType: ITEM_TYPE, autoExtend: true, allowCycle: true, direction: 'in' },
+          key: {
+            kind: 'enum',
+            source: 'reference',
+            enumType: ITEM_TYPE,
+            options: [],
+            autoExtend: true,
+            allowCycle: true,
+            direction: 'in',
+          },
           value: { type: 'integer', min: 0, max: 999999, step: 1, default: 1 },
           valueByKey: {},
           default: {},
@@ -520,7 +597,15 @@ function builtinFieldsFor(typeName: string): FieldDef[] {
         {
           type: 'dict',
           name: '产物',
-          key: { kind: 'enum', enumType: ITEM_TYPE, autoExtend: true, allowCycle: true, direction: 'out' },
+          key: {
+            kind: 'enum',
+            source: 'reference',
+            enumType: ITEM_TYPE,
+            options: [],
+            autoExtend: true,
+            allowCycle: true,
+            direction: 'out',
+          },
           value: { type: 'integer', min: 0, max: 999999, step: 1, default: 1 },
           valueByKey: {},
           default: {},
@@ -528,11 +613,7 @@ function builtinFieldsFor(typeName: string): FieldDef[] {
         },
       ];
     case BUILDING_TYPE:
-      return [{ ...defaultEnumSpec(BUILDING_KIND_TYPE), name: BUILDING_KIND_TYPE, required: true }];
-    case ITEM_KIND_TYPE:
-    case RECIPE_KIND_TYPE:
-    case BUILDING_KIND_TYPE:
-      return [];
+      return [builtinCategoryField(BUILDING_KIND_TYPE)];
     default:
       return [];
   }
@@ -711,6 +792,97 @@ function clampNumber(value: number, min?: number, max?: number): number {
   return result;
 }
 
+/* ── 选择字段（enum）选项 / 值与工具 ──────────────────────── */
+
+/**
+ * 校验单个内联选项名称（供 addEnumOption / renameEnumOption 等复用）。
+ * 合法返回 null；非法返回中文原因，文本按 trim 后规范化。
+ */
+export function checkChoiceOptionText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return '选项名称不能为空';
+  const text = raw.trim();
+  if (!text) return '选项名称不能为空';
+  if (text.length > 60) return '选项名称不能超过 60 个字符';
+  if (/[\u0000-\u001f\u007f]/.test(text)) return '选项名称不能包含控制字符';
+  return null;
+}
+
+/**
+ * 选择字段可用的选项名（按显示顺序）：
+ * - inline：字段自己的 `options` 副本；
+ * - reference：目标枚举类型的有序元素名（目标不存在返回 []）。
+ */
+export function enumOptionNames(
+  spec: Pick<EnumSpec, 'source' | 'enumType' | 'options'>,
+  doc: LoomDoc,
+): string[] {
+  if (spec.source === 'inline') return Array.isArray(spec.options) ? spec.options.slice() : [];
+  const target = doc ? getType(doc, spec.enumType) : undefined;
+  return target ? orderedElementNames(target) : [];
+}
+
+/** 字典键的可选名称：字符串键 []；内联枚举键 options；引用枚举键目标元素。 */
+export function dictKeyOptionNames(key: DictKeySpec, doc: LoomDoc): string[] {
+  if (!key || key.kind !== 'enum') return [];
+  if (key.source === 'inline') return Array.isArray(key.options) ? key.options.slice() : [];
+  const target = doc ? getType(doc, key.enumType) : undefined;
+  return target ? orderedElementNames(target) : [];
+}
+
+/**
+ * 从原始字段值提取「有效选中项」名称：
+ * - multiple=false：仅接受 string，返回 [name] 或 []；
+ * - multiple=true：仅接受 string[]，过滤不属于有效选项（inline=options；reference=目标元素）
+ *   的项，去重并保留原有顺序。
+ */
+export function selectedEnumNames(
+  spec: Pick<EnumSpec, 'source' | 'enumType' | 'multiple' | 'options'>,
+  raw: unknown,
+  doc: LoomDoc,
+): string[] {
+  let valid: string[];
+  if (spec.source === 'inline') {
+    valid = Array.isArray(spec.options) ? spec.options : [];
+  } else {
+    const target = doc ? getType(doc, spec.enumType) : undefined;
+    valid = target ? orderedElementNames(target) : [];
+  }
+  const validSet = new Set(valid);
+  const out: string[] = [];
+  const push = (item: unknown): void => {
+    if (typeof item !== 'string' || !item || !validSet.has(item) || out.includes(item)) return;
+    out.push(item);
+  };
+  if (spec.multiple === true) {
+    if (Array.isArray(raw)) for (const item of raw) push(item);
+  } else if (typeof raw === 'string') {
+    push(raw);
+  }
+  return out;
+}
+
+function normalizeEnumSingle(raw: unknown, valid: string[], fallbackDefault: unknown): string {
+  const fallback = typeof fallbackDefault === 'string' && fallbackDefault && valid.includes(fallbackDefault) ? fallbackDefault : '';
+  if (typeof raw !== 'string') return fallback;
+  if (raw === '') return '';
+  if (valid.includes(raw)) return raw;
+  return fallback;
+}
+
+function normalizeEnumMultiple(raw: unknown, valid: string[], fallbackDefault: unknown): string[] {
+  if (!Array.isArray(raw)) return normalizeEnumMultiple(fallbackDefault, valid, []);
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item || !valid.includes(item) || out.includes(item)) continue;
+    out.push(item);
+  }
+  return out;
+}
+
+function enumSpecValidNames(spec: EnumSpec, doc: LoomDoc): string[] {
+  return enumOptionNames(spec, doc);
+}
+
 /* ── 默认值 / 规范化 / 格式化 ─────────────────────────────── */
 
 /** 标量 spec 的默认值。 */
@@ -735,12 +907,6 @@ export function scalarDefaultValue(spec: ScalarSpec, doc: LoomDoc): ScalarValue 
     default:
       return '';
   }
-}
-
-function enumDefaultName(spec: EnumSpec, doc: LoomDoc): string {
-  if (typeof spec.default !== 'string' || !spec.default) return '';
-  const target = getType(doc, spec.enumType);
-  return target && hasOwnKey(target.elements, spec.default) ? spec.default : '';
 }
 
 /** 把任意原始值规范化为标量 spec 允许的值。 */
@@ -785,11 +951,9 @@ export function normalizeScalarValue(spec: ScalarSpec, raw: unknown, doc: LoomDo
       return spec.default === true;
     }
     case 'enum': {
-      if (typeof raw !== 'string') return enumDefaultName(spec, doc);
-      if (raw === '') return '';
-      const target = getType(doc, spec.enumType);
-      if (target && hasOwnKey(target.elements, raw)) return raw;
-      return enumDefaultName(spec, doc);
+      const valid = enumSpecValidNames(spec, doc);
+      if (spec.multiple === true) return normalizeEnumMultiple(raw, valid, spec.default);
+      return normalizeEnumSingle(raw, valid, spec.default);
     }
     case 'file': {
       let value: string;
@@ -816,14 +980,16 @@ function normalizeDictValue(field: DictSpec, raw: unknown, doc: LoomDoc): Record
   const result: Record<string, ScalarValue> = {};
   if (!source || typeof source !== 'object' || Array.isArray(source)) return result;
 
-  const enumKeyTarget = field.key.kind === 'enum' ? getType(doc, field.key.enumType) : undefined;
+  const enumKeyTarget = field.key.kind === 'enum' && field.key.source !== 'inline' ? getType(doc, field.key.enumType) : undefined;
+  const inlineKeyOptions = field.key.kind === 'enum' && field.key.source === 'inline' ? field.key.options : null;
   for (const [key, value] of Object.entries(source)) {
     if (!key) continue;
-    if (
-      field.key.kind === 'enum' &&
-      (!enumKeyTarget || !hasOwnKey(enumKeyTarget.elements, key))
-    ) {
-      continue;
+    if (field.key.kind === 'enum') {
+      if (inlineKeyOptions) {
+        if (!inlineKeyOptions.includes(key)) continue;
+      } else if (!enumKeyTarget || !hasOwnKey(enumKeyTarget.elements, key)) {
+        continue;
+      }
     }
     setRecordKey(result, key, normalizeScalarValue(dictValueSpec(field, key), value, doc));
   }
@@ -1009,10 +1175,9 @@ export function formatScalarValue(spec: ScalarSpec, value: ScalarValue, doc: Loo
     case 'boolean':
       return value === true ? '是' : '否';
     case 'enum': {
-      if (typeof value !== 'string' || !value) return '未分类';
-      const target = getType(doc, spec.enumType);
-      if (!target || !hasOwnKey(target.elements, value)) return '未分类';
-      return value;
+      const names = selectedEnumNames(spec, value, doc);
+      if (names.length === 0) return '未分类';
+      return names.join('、');
     }
     case 'file':
       return typeof value === 'string' && value ? toForwardSlashes(value) : '';
@@ -1143,12 +1308,12 @@ export function validateElementName(
   editingName: string | null = null,
 ): string | null {
   const type = getType(doc, typeName);
-  if (!type) return `枚举类型「${typeName}」不存在`;
+  if (!type) return `选择类型「${typeName}」不存在`;
   const basic = checkDisplayName(rawName, '元素', 60);
   if (basic) return basic;
   const name = rawName.trim();
   if (hasOwnKey(type.elements, name) && name !== editingName) {
-    return `同一枚举类型下已有元素「${name}」`;
+    return `同一选择类型下已有元素「${name}」`;
   }
   return null;
 }
@@ -1160,7 +1325,7 @@ export function validateFieldName(typeOrFields: EnumType | FieldDef[], rawName: 
   if (basic) return basic;
   const name = rawName.trim();
   if (fields.some((field) => field.name === name && field.name !== editingName)) {
-    return `同一枚举类型下已有字段「${name}」`;
+    return `同一选择类型下已有字段「${name}」`;
   }
   return null;
 }
@@ -1217,6 +1382,31 @@ function checkNumberInRange(
   return value;
 }
 
+/** 规范化后的内联选项名（trim 后）；用于校验时比较默认值。 */
+function canonicalInlineOptions(options: string[]): string[] {
+  const out: string[] = [];
+  for (const option of options) {
+    const text = option.trim();
+    if (!out.includes(text)) out.push(text);
+  }
+  return out;
+}
+
+function enumValidNamesForValidation(
+  spec: Pick<EnumSpec, 'source' | 'enumType' | 'options'>,
+  doc: LoomDoc,
+  targetContext?: { metaName: string; editingTypeName: string | null },
+): string[] {
+  if (spec.source === 'inline') return canonicalInlineOptions(spec.options);
+  let elements: Record<string, LoomElement> | null;
+  if (targetContext) {
+    elements = elementsOfTargetForValidation(spec.enumType, targetContext.metaName, targetContext.editingTypeName, doc);
+  } else {
+    elements = getType(doc, spec.enumType)?.elements ?? null;
+  }
+  return elements ? Object.keys(elements) : [];
+}
+
 function checkScalarDefault(
   spec: ScalarSpec,
   raw: unknown,
@@ -1242,12 +1432,35 @@ function checkScalarDefault(
       if (typeof raw !== 'boolean') fail(`${label}的默认值必须是布尔值`);
       return;
     case 'enum': {
-      if (typeof raw !== 'string') fail(`${label}的默认值必须是目标元素名称`);
+      const valid = enumValidNamesForValidation(spec, doc, targetContext);
+      if (spec.multiple === true) {
+        if (!Array.isArray(raw)) fail(`${label}的默认值必须是选项列表`);
+        const seen = new Set<string>();
+        for (const item of raw) {
+          if (typeof item !== 'string') fail(`${label}的默认值必须是选项列表`);
+          if (!valid.includes(item)) {
+            fail(
+              spec.source === 'inline'
+                ? `${label}的默认值「${item}」不在选项中`
+                : `${label}的默认值「${item}」在目标选择类型中不存在`,
+            );
+          }
+          if (seen.has(item)) fail(`${label}的默认值存在重复选项「${item}」`);
+          seen.add(item);
+        }
+        return;
+      }
+      if (typeof raw !== 'string') {
+        fail(spec.source === 'inline' ? `${label}的默认值必须是选项文本` : `${label}的默认值必须是目标元素名称`);
+      }
       if (raw === '') return;
-      const elements = targetContext
-        ? elementsOfTargetForValidation(spec.enumType, targetContext.metaName, targetContext.editingTypeName, doc)
-        : getType(doc, spec.enumType)?.elements ?? null;
-      if (!elements || !elements[raw]) fail(`${label}的默认值「${raw}」在目标枚举中不存在`);
+      if (!valid.includes(raw)) {
+        fail(
+          spec.source === 'inline'
+            ? `${label}的默认值「${raw}」不在选项中`
+            : `${label}的默认值「${raw}」在目标选择类型中不存在`,
+        );
+      }
       return;
     }
     case 'file': {
@@ -1277,6 +1490,25 @@ function checkScalarDefault(
     default:
       return;
   }
+}
+
+/**
+ * 校验内联选项列表并返回 trim 后的规范列表。
+ * `prefix` 例如 `字段「F」` 或 `字段「F」的字典键`。
+ */
+function validateInlineOptionList(rawOptions: unknown, prefix: string): string[] {
+  if (!Array.isArray(rawOptions)) fail(`${prefix}选项列表不合法`);
+  const out: string[] = [];
+  for (const option of rawOptions) {
+    if (typeof option !== 'string') fail(`${prefix}选项不能为空`);
+    const text = option.trim();
+    if (!text) fail(`${prefix}选项不能为空`);
+    if (text.length > 60) fail(`${prefix}选项「${text}」不能超过 60 个字符`);
+    if (CONTROL_CHAR_PATTERN.test(text)) fail(`${prefix}选项「${text}」不能包含控制字符`);
+    if (out.includes(text)) fail(`${prefix}选项「${text}」重复`);
+    out.push(text);
+  }
+  return out;
 }
 
 function validateScalarSpecConfig(
@@ -1355,9 +1587,19 @@ function validateScalarSpecConfig(
       return;
     }
     case 'enum': {
-      if (typeof spec.enumType !== 'string' || !spec.enumType) fail(`${label}需要选择目标枚举类型`);
+      if (spec.source !== 'reference' && spec.source !== 'inline') fail(`${label}的选项来源不合法`);
+      if (typeof spec.multiple !== 'boolean') fail(`${label}的多选开关必须是布尔值`);
+      if (!Array.isArray(spec.options)) fail(`${label}的选项列表不合法`);
+      if (spec.source === 'inline') {
+        if (spec.enumType !== '') fail(`${label}的内联选项模式不需要指定目标选择类型`);
+        const canonical = validateInlineOptionList(spec.options, `${label}的`);
+        const specForDefault: EnumSpec = { ...spec, options: canonical };
+        checkScalarDefault(specForDefault, spec.default, doc, label, targetContext);
+        return;
+      }
+      if (typeof spec.enumType !== 'string' || !spec.enumType) fail(`${label}需要选择目标选择类型`);
       if (!checkKnownTargetType(spec.enumType, targetContext.metaName, targetContext.editingTypeName, doc)) {
-        fail(`${label}的目标枚举类型「${spec.enumType}」不存在`);
+        fail(`${label}的目标选择类型「${spec.enumType}」不存在`);
       }
       if (typeof spec.autoExtend !== 'boolean') fail(`${label}的自动扩展开关必须是布尔值`);
       if (typeof spec.allowCycle !== 'boolean') fail(`${label}的允许成环开关必须是布尔值`);
@@ -1445,14 +1687,26 @@ function validateFieldDef(
     case 'dict': {
       if (!field.key || typeof field.key !== 'object') fail(`${label}缺少字典键类型`);
       if (field.key.kind !== 'string' && field.key.kind !== 'enum') fail(`${label}的字典键类型不合法`);
+      let canonicalKeyOptions: string[] | null = null;
       if (field.key.kind === 'enum') {
-        if (typeof field.key.enumType !== 'string' || !field.key.enumType) fail(`${label}需要选择字典键的目标枚举类型`);
-        if (!checkKnownTargetType(field.key.enumType, metaName, editingTypeName, doc)) {
-          fail(`${label}的字典键目标枚举类型「${field.key.enumType}」不存在`);
+        if (field.key.source !== 'reference' && field.key.source !== 'inline') {
+          fail(`${label}的字典键选项来源不合法`);
         }
-        if (typeof field.key.autoExtend !== 'boolean') fail(`${label}的字典键自动扩展开关必须是布尔值`);
-        if (typeof field.key.allowCycle !== 'boolean') fail(`${label}的字典键允许成环开关必须是布尔值`);
-        if (field.key.direction !== 'in' && field.key.direction !== 'out') fail(`${label}的字典键引用方向不合法`);
+        if (!Array.isArray(field.key.options)) fail(`${label}的字典键选项列表不合法`);
+        if (field.key.source === 'inline') {
+          if (field.key.enumType !== '') fail(`${label}的字典键内联选项模式不需要指定目标选择类型`);
+          canonicalKeyOptions = validateInlineOptionList(field.key.options, `${label}的字典键`);
+        } else {
+          if (typeof field.key.enumType !== 'string' || !field.key.enumType) {
+            fail(`${label}需要选择字典键的目标选择类型`);
+          }
+          if (!checkKnownTargetType(field.key.enumType, metaName, editingTypeName, doc)) {
+            fail(`${label}的字典键目标选择类型「${field.key.enumType}」不存在`);
+          }
+          if (typeof field.key.autoExtend !== 'boolean') fail(`${label}的字典键自动扩展开关必须是布尔值`);
+          if (typeof field.key.allowCycle !== 'boolean') fail(`${label}的字典键允许成环开关必须是布尔值`);
+          if (field.key.direction !== 'in' && field.key.direction !== 'out') fail(`${label}的字典键引用方向不合法`);
+        }
       }
       if (!field.value || typeof field.value !== 'object') fail(`${label}缺少字典值类型`);
       if (field.value.type === ('array' as unknown) || field.value.type === ('dict' as unknown)) {
@@ -1463,13 +1717,18 @@ function validateFieldDef(
         fail(`${label}的按键覆盖值类型配置不合法`);
       }
       const keyElements =
-        field.key.kind === 'enum'
+        field.key.kind === 'enum' && field.key.source !== 'inline'
           ? elementsOfTargetForValidation(field.key.enumType, metaName, editingTypeName, doc)
           : null;
+      const inlineKeyOptions = field.key.kind === 'enum' && field.key.source === 'inline' ? canonicalKeyOptions ?? [] : null;
       for (const [keyName, valueSpec] of Object.entries(field.valueByKey)) {
-        if (field.key.kind !== 'enum') fail(`${label}只有枚举键才能按元素覆盖值类型`);
+        if (field.key.kind !== 'enum') fail(`${label}只有选择键才能按元素覆盖值类型`);
         if (!keyName) fail(`${label}的按键覆盖值类型存在空键`);
-        if (!keyElements || !keyElements[keyName]) {
+        if (inlineKeyOptions) {
+          if (!inlineKeyOptions.includes(keyName)) {
+            fail(`${label}的按键覆盖值类型引用了不存在的字典键选项「${keyName}」`);
+          }
+        } else if (!keyElements || !keyElements[keyName]) {
           fail(`${label}的按键覆盖值类型引用了不存在的元素「${keyName}」`);
         }
         if (!valueSpec || typeof valueSpec !== 'object') fail(`${label}对「${keyName}」的值类型配置不合法`);
@@ -1483,8 +1742,12 @@ function validateFieldDef(
       }
       for (const [keyName, defaultValue] of Object.entries(field.default)) {
         if (!keyName) fail(`${label}的默认值存在空键`);
-        if (field.key.kind === 'enum' && (!keyElements || !keyElements[keyName])) {
-          fail(`${label}的默认值键「${keyName}」在目标枚举中不存在`);
+        if (field.key.kind === 'enum') {
+          if (inlineKeyOptions) {
+            if (!inlineKeyOptions.includes(keyName)) fail(`${label}的默认值键「${keyName}」不在字典键选项中`);
+          } else if (!keyElements || !keyElements[keyName]) {
+            fail(`${label}的默认值键「${keyName}」在目标选择类型中不存在`);
+          }
         }
         const valueSpec = dictValueSpec(field, keyName);
         checkScalarDefault(valueSpec, defaultValue, doc, `${label}的默认值「${keyName}」`, context);
@@ -1530,22 +1793,22 @@ function validateCardStyleConfig(raw: unknown): void {
  * 非法时抛带中文原因的 LoomError；成功时返回 void。
  */
 export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTypeName: string | null): void {
-  if (!meta || typeof meta !== 'object') fail('枚举类型配置不合法');
-  const basic = checkDisplayName(String(meta.name ?? ''), '枚举类型', 60);
+  if (!meta || typeof meta !== 'object') fail('选择类型配置不合法');
+  const basic = checkDisplayName(String(meta.name ?? ''), '选择类型', 60);
   if (basic) fail(basic);
   const name = meta.name.trim();
 
   const editingType = editingTypeName !== null ? getType(doc, editingTypeName) : undefined;
-  if (editingType?.builtin && name !== editingTypeName) fail('内置枚举类型不能改名');
+  if (editingType?.builtin && name !== editingTypeName) fail('内置选择类型不能改名');
   if (doc.types.some((type) => type.name === name && type.name !== editingTypeName)) {
-    fail(`已有同名枚举类型「${name}」`);
+    fail(`已有同名选择类型「${name}」`);
   }
-  if (typeof meta.card !== 'boolean') fail('枚举类型的卡片显示开关必须是布尔值');
-  if (typeof meta.primary !== 'boolean') fail('枚举类型的「在一级菜单中显示」开关必须是布尔值');
+  if (typeof meta.card !== 'boolean') fail('选择类型的卡片显示开关必须是布尔值');
+  if (typeof meta.primary !== 'boolean') fail('选择类型的「在一级菜单中显示」开关必须是布尔值');
   validateIconConfig(meta.icon, '类型图标');
   validateCardStyleConfig(meta.cardStyle);
-  if (!Array.isArray(meta.fields)) fail('枚举类型的字段列表不合法');
-  if (!Array.isArray(meta.cardFields)) fail('枚举类型的卡片显示字段列表不合法');
+  if (!Array.isArray(meta.fields)) fail('选择类型的字段列表不合法');
+  if (!Array.isArray(meta.cardFields)) fail('选择类型的卡片显示字段列表不合法');
 
   const seen = new Set<string>();
   for (const field of meta.fields) {
@@ -1553,7 +1816,7 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
     const basicField = checkDisplayName(String(field.name ?? ''), '字段', 60);
     if (basicField) fail(basicField);
     const fieldName = field.name.trim();
-    if (seen.has(fieldName)) fail(`同一枚举类型下已有字段「${fieldName}」`);
+    if (seen.has(fieldName)) fail(`同一选择类型下已有字段「${fieldName}」`);
     seen.add(fieldName);
     if (!FIELD_TYPES.includes(field.type)) fail(`字段「${fieldName}」的类型不合法`);
     if (field.localized !== undefined && typeof field.localized !== 'boolean') {
@@ -1568,8 +1831,19 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
     for (const canonicalField of canonical?.fields ?? []) {
       if (!canonicalField.required || canonicalField.type !== 'enum') continue;
       const nextField = meta.fields.find((field) => field && field.name.trim() === canonicalField.name);
-      if (nextField && nextField.type === 'enum' && nextField.enumType !== canonicalField.enumType) {
-        fail(`内置字段「${canonicalField.name}」不能改变目标枚举类型`);
+      if (!nextField) continue;
+      if (canonicalField.source === 'inline') {
+        // 内置资源分类字段：固定字段级内联单选（options / default 可编辑）。
+        if (
+          nextField.type !== 'enum' ||
+          nextField.source !== 'inline' ||
+          nextField.multiple !== false ||
+          nextField.enumType !== ''
+        ) {
+          fail(`内置分类字段「${canonicalField.name}」必须保持内联单选`);
+        }
+      } else if (nextField.type === 'enum' && nextField.enumType !== canonicalField.enumType) {
+        fail(`内置字段「${canonicalField.name}」不能改变目标选择类型`);
       }
     }
   }

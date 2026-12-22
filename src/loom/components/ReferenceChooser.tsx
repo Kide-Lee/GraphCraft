@@ -20,7 +20,7 @@ function kindLabel(
   kind: ReferenceWrite['kind'],
   t: (source: string, params?: TranslateParams) => string,
 ): string {
-  if (kind === 'enum') return t('枚举字段');
+  if (kind === 'enum') return t('选择字段');
   if (kind === 'dict-key') return t('字典键');
   return t('数组项');
 }

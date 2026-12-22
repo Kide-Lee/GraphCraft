@@ -33,7 +33,7 @@ const exportPngPath = path.join(tempRoot, 'export-v2.png');
 const legacyFixture = path.join(root, 'tests', 'fixtures', 'v1-legacy.json');
 const screenshotsDir = path.join(root, 'docs', 'screenshots');
 
-const BUILTIN_TYPE_NAMES = ['物品', '配方', '建筑', '物品类型', '配方类型', '建筑类型'];
+const BUILTIN_TYPE_NAMES = ['物品', '配方', '建筑'];
 const RESOURCE_BIG_TYPES = ['物品', '配方', '建筑'];
 
 const results = [];
@@ -113,7 +113,7 @@ async function waitFor(predicate, description, timeoutMs = 15000, intervalMs = 1
 
 async function storedRecord() {
   return page.evaluate(() => {
-    const raw = window.localStorage.getItem('recipe-loom:project:v2');
+    const raw = window.localStorage.getItem('recipe-loom:project:v3');
     if (!raw) return null;
     try {
       return JSON.parse(raw);
@@ -853,7 +853,7 @@ async function main() {
       );
       assert.deepEqual(buttons, ['物品', '配方', '建筑', '枚举']);
     });
-    await check('空白工程点「枚举」展开：不列六个内置类型且显示空提示', async () => {
+    await check('空白工程点「枚举」展开：不列三个内置类型且显示空提示', async () => {
       await openEnumRail();
       assert.equal(
         await page.locator('.library-rail-categories[data-rail-mode="enum"]').count(),
@@ -1033,7 +1033,7 @@ async function main() {
     await check('设置保存后的 schema 与 cardFields 正确', async () => {
       await waitForFile((file) => Boolean(file.types['测试枚举']), '自定义枚举类型保存');
       const file = await storedFile();
-      assert.deepEqual(Object.keys(file.types), ['物品', '配方', '建筑', '物品类型', '配方类型', '建筑类型', '测试枚举']);
+      assert.deepEqual(Object.keys(file.types), ['物品', '配方', '建筑', '测试枚举']);
       const schema = file.editor.schema['测试枚举'];
       assert.equal(schema.card, true);
       assert.deepEqual(schema.cardFields, ['整数', '开关', '目标']);
@@ -1368,7 +1368,7 @@ async function main() {
       const tableOptions = await page
         .locator('[data-testid="create-table-option"]')
         .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-create-type')));
-      assert.ok(tableOptions.includes('物品类型'), '创建表格菜单应包含不可作卡片的类型');
+      assert.deepEqual(tableOptions.slice().sort(), ['物品', '配方', '建筑', '测试枚举'].sort(), '创建表格菜单应列出全部类型');
       await page.locator('[data-testid="create-card-option"][data-create-type="测试枚举"]').click();
       await page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 3000 });
       await page.waitForTimeout(250);
@@ -1530,13 +1530,13 @@ async function main() {
       await table.waitFor({ timeout: 5000 });
       const file = await storedFile();
       const recipeNames = Object.keys(file.types['配方']);
-      assert.equal(await table.getAttribute('data-table-columns'), '5');
+      assert.equal(await table.getAttribute('data-table-columns'), '7');
       assert.equal(await table.getAttribute('data-table-rows'), String(recipeNames.length));
       assert.deepEqual(
         await table.locator('[data-testid="table-col-header"]').evaluateAll((elements) =>
           elements.map((element) => element.getAttribute('data-col')),
         ),
-        ['配方类型', '生产建筑', '每批耗时', '原料', '产物'],
+        ['配方类型', '生产建筑', '每批耗时', '原料', '产物', '优先级', '所需科技'],
       );
       const rowHeads = await table.locator('[data-testid="table-row-head"]').evaluateAll((elements) =>
         elements.map((element) => element.getAttribute('data-row')),
@@ -1569,7 +1569,7 @@ async function main() {
       const order = await table.locator('[data-testid="table-col-header"]').evaluateAll((elements) =>
         elements.map((element) => element.getAttribute('data-col')),
       );
-      assert.deepEqual(order, ['生产建筑', '配方类型', '每批耗时', '原料', '产物']);
+      assert.deepEqual(order, ['生产建筑', '配方类型', '每批耗时', '原料', '产物', '优先级', '所需科技']);
       await waitForFile(
         (file) => JSON.stringify(tableFromFile(file, '配方矩阵', '配方')?.columnOrder) === JSON.stringify(order),
         '列顺序写回 editor.tables',
@@ -1602,7 +1602,7 @@ async function main() {
       const totalRows = Number(await table.getAttribute('data-table-rows'));
       await table.locator('[data-testid="table-col-hide"][data-col="每批耗时"]').click();
       await waitFor(
-        async () => (await table.locator('[data-testid="table-col-header"]').count()) === 4,
+        async () => (await table.locator('[data-testid="table-col-header"]').count()) === 6,
         '隐藏「每批耗时」列',
       );
       await table.locator('[data-testid="table-settings-btn"]').click();
@@ -1610,7 +1610,7 @@ async function main() {
       await popover.waitFor({ timeout: 5000 });
       await popover.locator('[data-testid="table-settings-col-toggle"][data-col="每批耗时"]').click();
       await waitFor(
-        async () => (await table.locator('[data-testid="table-col-header"]').count()) === 5,
+        async () => (await table.locator('[data-testid="table-col-header"]').count()) === 7,
         '恢复「每批耗时」列',
       );
       await popover.locator('[data-testid="table-settings-close"]').click();
@@ -1799,14 +1799,11 @@ async function main() {
         '物品',
         '配方',
         '建筑',
-        '物品类型',
-        '配方类型',
-        '建筑类型',
         '科技',
       ]);
       assert.deepEqual(Object.keys(exported.editor.schema), Object.keys(exported.types));
       assert.equal(exported.editor.format, 'recipe-loom');
-      assert.equal(exported.editor.version, 2);
+      assert.equal(exported.editor.version, 3);
       assert.ok(Array.isArray(exported.editor.sheets));
       for (const type of Object.values(exported.types)) {
         for (const values of Object.values(type)) {
@@ -1820,7 +1817,7 @@ async function main() {
       assert.ok(matrixSheet, 'editor.sheets 应包含「配方矩阵」');
       const recipeTable = matrixSheet.tables.find((table) => table.enumType === '配方');
       assert.ok(recipeTable, '表格元数据应在 editor.sheets[].tables');
-      assert.equal(recipeTable.columnOrder.length, 5);
+      assert.equal(recipeTable.columnOrder.length, 7);
       assert.equal(recipeTable.rowOrder.length, Object.keys(exported.types['配方']).length);
       assert.deepEqual(recipeTable.hiddenColumns, []);
       assert.deepEqual(recipeTable.hiddenRows, []);
@@ -2135,17 +2132,17 @@ async function main() {
     await recipeTable.waitFor({ timeout: 5000 });
     await collapseSidebar();
 
-    await check('示例「配方」表按字段类型分配列宽（根宽 868）且表头/单元格严格对齐', async () => {
+    await check('示例「配方」表按字段类型分配列宽（根宽 1088）且表头/单元格严格对齐', async () => {
       const metrics = await readTableMetrics(recipeTable);
       assert.deepEqual(
         metrics.headers.map((header) => header.col),
-        ['生产建筑', '配方类型', '每批耗时', '原料', '产物'],
+        ['生产建筑', '配方类型', '每批耗时', '原料', '产物', '优先级', '所需科技'],
       );
-      assert.equal(metrics.width, 868, `根宽应为 168 + 124 + 124 + 100 + 176 + 176 = 868，实际 ${metrics.width}`);
+      assert.equal(metrics.width, 1088, `根宽应为 168 + 124 + 124 + 100 + 176 + 176 + 96 + 124 = 1088，实际 ${metrics.width}`);
       assert.deepEqual(
         metrics.headers.map((header) => header.width),
-        [124, 124, 100, 176, 176],
-        `列宽应按字段类型分配（enum/decimal/dict），实际 ${metrics.headers.map((header) => header.width).join('/')}`,
+        [124, 124, 100, 176, 176, 96, 124],
+        `列宽应按字段类型分配（enum/decimal/dict/integer），实际 ${metrics.headers.map((header) => header.width).join('/')}`,
       );
       assert.equal(metrics.rowHeadWidth, 168, '元素名列固定宽 168');
       assert.equal(metrics.cells.length, metrics.headers.length);
@@ -2164,39 +2161,39 @@ async function main() {
         assert.ok(Math.abs(header.left - cursor) < 1, `第 ${index + 1} 列左边界应为 ${cursor}，实际 ${header.left}`);
         cursor += header.width;
       });
-      assert.equal(cursor, 868, '所有可见列宽度之和应等于表格根宽');
+      assert.equal(cursor, 1088, '所有可见列宽度之和应等于表格根宽');
     });
 
-    await check('隐藏 100px 的「每批耗时」列后根宽减少 100，恢复后回到 868', async () => {
+    await check('隐藏 100px 的「每批耗时」列后根宽减少 100，恢复后回到 1088', async () => {
       await recipeTable.locator('[data-testid="table-col-hide"][data-col="每批耗时"]').click();
       await waitFor(
-        async () => (await recipeTable.locator('[data-testid="table-col-header"]').count()) === 4,
+        async () => (await recipeTable.locator('[data-testid="table-col-header"]').count()) === 6,
         '隐藏「每批耗时」列',
       );
       const hidden = await readTableMetrics(recipeTable);
-      assert.equal(hidden.width, 768, `隐藏 100px 列后根宽应为 768，实际 ${hidden.width}`);
+      assert.equal(hidden.width, 988, `隐藏 100px 列后根宽应为 988，实际 ${hidden.width}`);
       assert.deepEqual(
         hidden.headers.map((header) => header.width),
-        [124, 124, 176, 176],
+        [124, 124, 176, 176, 96, 124],
       );
-      assert.equal(hidden.headers.reduce((sum, header) => sum + header.width, 168), 768);
+      assert.equal(hidden.headers.reduce((sum, header) => sum + header.width, 168), 988);
 
       await recipeTable.locator('[data-testid="table-settings-btn"]').click();
       const popover = page.locator('[data-testid="table-settings-popover"]');
       await popover.waitFor({ timeout: 5000 });
       await popover.locator('[data-testid="table-settings-col-toggle"][data-col="每批耗时"]').click();
       await waitFor(
-        async () => (await recipeTable.locator('[data-testid="table-col-header"]').count()) === 5,
+        async () => (await recipeTable.locator('[data-testid="table-col-header"]').count()) === 7,
         '恢复「每批耗时」列',
       );
       await popover.locator('[data-testid="table-settings-close"]').click();
       await popover.waitFor({ state: 'detached', timeout: 3000 });
 
       const restored = await readTableMetrics(recipeTable);
-      assert.equal(restored.width, 868);
+      assert.equal(restored.width, 1088);
       assert.deepEqual(
         restored.headers.map((header) => header.width),
-        [124, 124, 100, 176, 176],
+        [124, 124, 100, 176, 176, 96, 124],
       );
       await waitForFile(
         (file) => (tableFromFile(file, '配方矩阵', '配方')?.hiddenColumns?.length ?? -1) === 0,
@@ -2219,16 +2216,16 @@ async function main() {
       await page.mouse.up();
       await page.waitForTimeout(350);
 
-      const expectedOrder = ['生产建筑', '每批耗时', '原料', '产物', '配方类型'];
+      const expectedOrder = ['生产建筑', '每批耗时', '原料', '产物', '配方类型', '优先级', '所需科技'];
       const order = await recipeTable
         .locator('[data-testid="table-col-header"]')
         .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-col')));
       assert.deepEqual(order, expectedOrder);
       const metrics = await readTableMetrics(recipeTable);
-      assert.equal(metrics.width, 868, '列顺序改变不应改变表格根宽');
+      assert.equal(metrics.width, 1088, '列顺序改变不应改变表格根宽');
       assert.deepEqual(
         metrics.headers.map((header) => header.width),
-        [124, 100, 176, 176, 124],
+        [124, 100, 176, 176, 124, 96, 124],
         '列宽应跟随各列字段类型，而不是跟随位置',
       );
       metrics.headers.forEach((header, index) => {
@@ -2416,7 +2413,7 @@ async function main() {
       assert.ok((await sidebarHeaderText()).includes('建筑 / 采集设施'));
     });
 
-    await check('枚举模式只列自定义类型「科技」，六个内置类型全部排除', async () => {
+    await check('枚举模式只列自定义类型「科技」，三个内置类型全部排除', async () => {
       await openEnumRail();
       assert.equal(await page.locator('.library-rail-categories[data-rail-mode="enum"]').count(), 1);
       assert.deepEqual(await railTypeNames(), ['科技']);
@@ -2485,8 +2482,11 @@ async function main() {
         'Rail 小类名更新',
       );
       await waitForFile(
-        (file) => Boolean(file.types['物品类型']?.['测试小类']) && !file.types['物品类型']?.['新小类'],
-        '物品类型枚举元素随小类改名',
+        (file) => {
+          const options = file.editor.schema['物品']?.fields?.find((field) => field.name === '物品类型')?.options ?? [];
+          return options.includes('测试小类') && !options.includes('新小类');
+        },
+        '物品类型分类字段 options 随小类改名（不再有独立分类枚举类型）',
       );
       await waitForFile(
         (file) => fieldValue(file, '物品', round3.subItemName, '物品类型') === '测试小类',
@@ -2503,7 +2503,10 @@ async function main() {
         (await railSubcategories()).some((entry) => entry.key === '测试小类'),
         '被引用的小类应保留',
       );
-      await waitForFile((file) => Boolean(file.types['物品类型']?.['测试小类']), '被拒后小类仍存在');
+      await waitForFile(
+        (file) => (file.editor.schema['物品']?.fields?.find((field) => field.name === '物品类型')?.options ?? []).includes('测试小类'),
+        '被拒后小类仍存在',
+      );
 
       await sidebarItem('物品', round3.subItemName).locator('[data-testid="sidebar-delete"]').click();
       await waitForFile((file) => !file.types['物品']?.[round3.subItemName], '删除被小类引用的元素');
@@ -2512,7 +2515,10 @@ async function main() {
         async () => !(await railSubcategories()).some((entry) => entry.key === '测试小类'),
         '空小类被删除',
       );
-      await waitForFile((file) => !file.types['物品类型']?.['测试小类'], '分类枚举元素被删除');
+      await waitForFile(
+        (file) => !(file.editor.schema['物品']?.fields?.find((field) => field.name === '物品类型')?.options ?? []).includes('测试小类'),
+        '空小类从分类字段 options 删除',
+      );
       await waitFor(async () => (await sidebarHeaderText()).includes('物品 / 全部'), '删除小类后回到全部');
       assert.deepEqual(
         (await railSubcategories()).map((entry) => entry.key),
@@ -2640,8 +2646,8 @@ async function main() {
 
     await check('右键空白创建表格成功；右键卡片 / 表格不弹创建菜单', async () => {
       const beforeTables = await page.locator('[data-testid="loom-table"]').count();
-      const { table, point } = await rightClickCreateTable('物品类型', { x: 980, y: 260 });
-      assert.equal(await table.getAttribute('data-table-type'), '物品类型');
+      const { table, point } = await rightClickCreateTable('科技', { x: 980, y: 260 });
+      assert.equal(await table.getAttribute('data-table-type'), '科技');
       assert.equal(await page.locator('[data-testid="loom-table"]').count(), beforeTables + 1);
       const tableBox = await table.boundingBox();
       assert.ok(tableBox, '新建表格应可见');
@@ -2650,7 +2656,7 @@ async function main() {
         `表格应靠近右键位置 ${point.x},${point.y}，实际 ${tableBox.x},${tableBox.y}`,
       );
       await waitForFile(
-        (file) => (sheetFromFile(file, '配方图')?.tables ?? []).some((entry) => entry.enumType === '物品类型'),
+        (file) => (sheetFromFile(file, '配方图')?.tables ?? []).some((entry) => entry.enumType === '科技'),
         '右键新建表格写回文件',
       );
 

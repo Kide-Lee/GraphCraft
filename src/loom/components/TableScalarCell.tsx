@@ -1,11 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { createPortal } from 'react-dom';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import type {
   BooleanSpec,
   ColorSpec,
   CommitResult,
   DecimalSpec,
-  EnumSpec,
   FileSpec,
   IntegerSpec,
   LoomDoc,
@@ -15,10 +19,10 @@ import type {
   Vector3Spec,
   Vector3Value,
 } from '../types';
-import { getType, isVector3Value, orderedElementNames } from '../schema';
+import { isVector3Value } from '../schema';
 import { normalizeColor } from '../color';
-import { Icon } from '../Icon';
 import { useT } from '../i18n';
+import { EnumCell, MultiEnumCell } from './fields/TableEnumCells';
 
 /**
  * 表格 / 字典行内共用的「紧凑标量单元格」。
@@ -28,15 +32,18 @@ import { useT } from '../i18n';
  *   失焦 / Enter 再做一次校验提交；非法或越界值回退到原值。
  * - 字符串 / 文件：`table-scalar-input`，输入时即时提交；文件路径统一转为正斜杠。
  * - 布尔：`table-switch`，点击直接翻转。
- * - 枚举：`table-enum-input` + `table-enum-option`，可输入新值（是否允许由 core 的 autoExtend
- *   决定，失败时回退），建议列表用 portal + fixed 定位，避免被表体 / 画布 transform 裁剪。
+ * - 选择（单选）：`table-enum-input` + `table-enum-option`；引用资源时可输入新值（是否允许由
+ *   core 的 autoExtend 决定，失败时回退），自定义选项只能从列表中选择。建议列表用
+ *   portal + fixed 定位，避免被表体 / 画布 transform 裁剪。
+ * - 选择（多选）：`table-multi-enum-trigger` 显示已选摘要，点击打开 `table-multi-enum-menu`
+ *   弹层；弹层里的 `table-enum-option` 点击即切换选中（添加 / 去掉），可连续操作、不重复。
  */
 export interface TableScalarCellProps {
   doc: LoomDoc;
   spec: ScalarSpec;
   value: ScalarValue;
   onCommit(next: ScalarValue): CommitResult;
-  /** 输入框占位文本；不传按类型给默认值（枚举固定为「未分类」）。 */
+  /** 输入框占位文本；不传按类型给默认值（选择固定为「未选择」）。 */
   placeholder?: string;
   /** 可访问名称中的字段名（三维向量的三个坐标输入使用）。 */
   ariaLabel?: string;
@@ -89,6 +96,18 @@ export function TableScalarCell(props: TableScalarCellProps) {
     );
   }
   if (spec.type === 'enum') {
+    if (spec.multiple) {
+      return (
+        <MultiEnumCell
+          doc={props.doc}
+          spec={spec}
+          value={props.value}
+          onCommit={props.onCommit}
+          placeholder={props.placeholder}
+          ariaLabel={props.ariaLabel}
+        />
+      );
+    }
     return (
       <EnumCell
         doc={props.doc}
@@ -96,6 +115,7 @@ export function TableScalarCell(props: TableScalarCellProps) {
         value={props.value}
         onCommit={props.onCommit}
         placeholder={props.placeholder}
+        ariaLabel={props.ariaLabel}
       />
     );
   }
@@ -589,250 +609,5 @@ function BooleanCell({ spec, value, onCommit }: BaseCellProps & { spec: BooleanS
         onCommit(!checked);
       }}
     />
-  );
-}
-
-/* ── 枚举 combobox ─────────────────────────────────────────── */
-
-interface MenuPosition {
-  left: number;
-  top: number;
-  width: number;
-}
-
-const ENUM_OPTION_LIMIT = 200;
-
-function EnumCell({ doc, spec, value, onCommit, placeholder }: BaseCellProps & { spec: EnumSpec }) {
-  const t = useT();
-  const currentText = textOf(value);
-  const [draft, setDraft] = useState(currentText);
-  const [focused, setFocused] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const [menuPos, setMenuPos] = useState<MenuPosition | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const suppressBlurRef = useRef(false);
-
-  useEffect(() => {
-    if (!focused) setDraft(currentText);
-  }, [currentText, focused]);
-
-  const target = getType(doc, spec.enumType);
-  const allNames = target ? orderedElementNames(target) : [];
-  const lowered = query.trim().toLowerCase();
-  const filtered = lowered ? allNames.filter((name) => name.toLowerCase().includes(lowered)) : allNames;
-  const options = filtered.slice(0, ENUM_OPTION_LIMIT);
-  const optionsLengthRef = useRef(options.length);
-  optionsLengthRef.current = options.length;
-
-  useLayoutEffect(() => {
-    if (!open) {
-      setMenuPos(null);
-      return;
-    }
-    const update = (): void => {
-      const input = inputRef.current;
-      if (!input) return;
-      const rect = input.getBoundingClientRect();
-      const width = Math.min(Math.max(rect.width, 160), Math.max(160, window.innerWidth - 16));
-      const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
-      const estimate = Math.min(200, optionsLengthRef.current * 26 + 8);
-      let top = rect.bottom + 3;
-      if (top + estimate > window.innerHeight - 8) {
-        top = Math.max(8, rect.top - 3 - estimate);
-      }
-      setMenuPos({ left, top, width });
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    return () => {
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-    };
-  }, [open, query, doc, spec.enumType]);
-
-  useEffect(() => {
-    if (!open || activeIndex < 0) return;
-    const menu = menuRef.current;
-    if (!menu) return;
-    const item = menu.querySelector<HTMLElement>(`[data-loom-enum-index="${activeIndex}"]`);
-    item?.scrollIntoView({ block: 'nearest' });
-  }, [activeIndex, open]);
-
-  const commitText = (raw: string): boolean => {
-    const next = raw.trim();
-    if (next === currentText) {
-      setDraft(currentText);
-      setOpen(false);
-      return true;
-    }
-    const result = onCommit(next);
-    if (!result.ok) {
-      setDraft(currentText);
-      setOpen(false);
-      return false;
-    }
-    setDraft(next);
-    setOpen(false);
-    return true;
-  };
-
-  const openMenu = (): void => {
-    setQuery('');
-    setActiveIndex(-1);
-    setOpen(true);
-  };
-
-  const handleFocus = (): void => {
-    setFocused(true);
-    setDraft(currentText);
-    openMenu();
-  };
-
-  const handleChange = (raw: string): void => {
-    setDraft(raw);
-    setQuery(raw);
-    setActiveIndex(-1);
-    setOpen(true);
-  };
-
-  const handleBlur = (): void => {
-    if (suppressBlurRef.current) {
-      suppressBlurRef.current = false;
-      setFocused(false);
-      setOpen(false);
-      return;
-    }
-    commitText(draft);
-    setFocused(false);
-    setOpen(false);
-  };
-
-  const finishWithSuccess = (): void => {
-    suppressBlurRef.current = true;
-    inputRef.current?.blur();
-    setFocused(false);
-  };
-
-  const chooseOption = (name: string): void => {
-    if (commitText(name)) finishWithSuccess();
-  };
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      const chosen = open && activeIndex >= 0 && options[activeIndex] ? options[activeIndex] : draft;
-      if (commitText(chosen)) finishWithSuccess();
-      return;
-    }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (options.length === 0) return;
-      event.preventDefault();
-      if (!open) {
-        openMenu();
-        setActiveIndex(event.key === 'ArrowDown' ? 0 : options.length - 1);
-        return;
-      }
-      const delta = event.key === 'ArrowDown' ? 1 : -1;
-      setActiveIndex((previous) => {
-        if (previous < 0) return delta > 0 ? 0 : options.length - 1;
-        return (previous + delta + options.length) % options.length;
-      });
-      return;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      setDraft(currentText);
-      setOpen(false);
-      suppressBlurRef.current = true;
-      inputRef.current?.blur();
-      setFocused(false);
-    }
-  };
-
-  return (
-    <>
-      <input
-        ref={inputRef}
-        type="text"
-        role="combobox"
-        aria-expanded={open}
-        aria-autocomplete="list"
-        aria-label={t('枚举值')}
-        className="loom-table-input"
-        data-testid="table-enum-input"
-        value={draft}
-        placeholder={placeholder ?? t('未分类')}
-        spellCheck={false}
-        autoComplete="off"
-        onFocus={handleFocus}
-        onBlur={handleBlur}
-        onChange={(event) => handleChange(event.target.value)}
-        onKeyDown={handleKeyDown}
-        onClick={() => {
-          if (!open) openMenu();
-        }}
-        onPointerDown={stopEvent}
-      />
-      {open && menuPos
-        ? createPortal(
-            <div
-              ref={menuRef}
-              className="loom-table-popover loom-table-enum-menu"
-              data-testid="table-enum-menu"
-              style={{ left: menuPos.left, top: menuPos.top, width: menuPos.width }}
-              onPointerDown={stopEvent}
-              onMouseDown={stopEvent}
-              onClick={stopEvent}
-              onDoubleClick={stopEvent}
-              onContextMenu={stopEvent}
-              onWheel={stopEvent}
-            >
-              {options.length === 0 ? (
-                <div className="loom-table-enum-empty">
-                  {!target
-                    ? t('目标枚举不存在')
-                    : allNames.length === 0
-                      ? t('该枚举还没有元素')
-                      : t('没有匹配的元素')}
-                </div>
-              ) : (
-                options.map((name, index) => (
-                  <button
-                    key={name}
-                    type="button"
-                    role="option"
-                    aria-selected={name === currentText}
-                    className={`loom-table-enum-option${index === activeIndex ? ' is-active' : ''}${
-                      name === currentText ? ' is-current' : ''
-                    }`}
-                    data-testid="table-enum-option"
-                    data-value={name}
-                    data-loom-enum-index={index}
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      chooseOption(name);
-                    }}
-                  >
-                    <span className="loom-table-enum-option-text">{name}</span>
-                    {name === currentText ? <Icon name="check" size={11} /> : null}
-                  </button>
-                ))
-              )}
-              {filtered.length > options.length ? (
-                <div className="loom-table-enum-more">
-                  {t('还有')} {filtered.length - options.length} {t('项，继续输入筛选')}
-                </div>
-              ) : null}
-            </div>,
-            document.body,
-          )
-        : null}
-    </>
   );
 }

@@ -18,7 +18,8 @@ import { TableScalarCell } from './TableScalarCell';
  * 表格里的字典单元格：显示紧凑摘要，点击打开 fixed 定位的键值对编辑器。
  *
  * - 字符串键：输入框；新增行自动取唯一「新键」；空键 / 重复键在失焦时回退。
- * - 枚举键：复用可输入 combobox（自动扩展交给 core），新行先留空键让用户选择。
+ * - 选择键：复用单选 combobox；引用资源时新值交给 core 自动扩展，自定义选项只能从
+ *   key.options 里选；新行先留空键让用户选择。
  * - 值控件按 `dictValueSpec(field, 实际键)` 的有效 spec 渲染；键变化且 spec 类型配置
  *   改变时，值重置为新 spec 的默认值。
  * - 支持拖拽把手排序（松手整表提交一次）与上下移动按钮。
@@ -239,7 +240,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
     };
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return;
-      // 枚举建议列表自己会先处理 Esc
+      // 选择建议列表自己会先处理 Esc
       if (document.querySelector('.loom-table-enum-menu')) return;
       event.preventDefault();
       event.stopPropagation();
@@ -464,7 +465,11 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
     keySpec.kind === 'enum'
       ? {
           type: 'enum',
+          source: keySpec.source,
           enumType: keySpec.enumType,
+          // 字典键恒为单选。
+          multiple: false,
+          options: keySpec.options,
           autoExtend: keySpec.autoExtend,
           allowCycle: keySpec.allowCycle,
           direction: keySpec.direction,
@@ -520,7 +525,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                   {field.name}
                 </span>
                 <span className="loom-table-pop-sub">
-                  {t('{count} 项', { count: rows.length })} {keyIsEnum ? t('· 枚举键') : t('· 文本键')}
+                  {t('{count} 项', { count: rows.length })} {keyIsEnum ? t('· 选择键') : t('· 文本键')}
                 </span>
                 <button
                   type="button"
@@ -564,7 +569,9 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                               spec={keyEnumSpec}
                               value={row.committedKey}
                               placeholder={t('选择键…')}
-                              onCommit={(nextKey) => commitEnumKey(row.uid, String(nextKey))}
+                              onCommit={(nextKey) =>
+                                commitEnumKey(row.uid, typeof nextKey === 'string' ? nextKey : '')
+                              }
                             />
                           ) : (
                             <input

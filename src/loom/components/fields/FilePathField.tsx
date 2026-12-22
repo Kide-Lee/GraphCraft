@@ -260,7 +260,7 @@ export function FilePathField({
           title={t('用系统文件选择器选择文件')}
         >
           <Icon name="folderOpen" size={13} />
-          {busy ? t('选择中…') : t('选择')}
+          {busy ? t('选择中…') : t('选择文件')}
         </Button>
         <button
           type="button"

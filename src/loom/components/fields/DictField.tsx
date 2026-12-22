@@ -2,11 +2,12 @@
  * 字典字段控件：键值对列表，每行 = 拖拽把手 + 键控件 + 值控件 + 删除。
  *
  * - 字符串键：文本输入；非空且不重复，失焦 / Enter 提交；
- * - 枚举键：与枚举字段同款可输入 combobox（目标 key.enumType），未知值交给 App 自动扩展；
- *   空键行只是本地草稿，不提交；键旁提供「查看卡片」；
+ * - 选择键：与选择字段同款单选 combobox；引用资源时未知值交给 App 自动扩展、键旁提供
+ *   「查看卡片」，自定义选项时只能从 key.options 里选、不创建资源；
+ *   空键行只是本地草稿，不提交；
  * - 值控件按 `dictValueSpec(spec, key)` 的有效 spec 渲染；键改变导致有效 spec 改变时，
  *   该行值重置为新 spec 默认值；
- * - 拖拽排序后按新顺序一次提交整个字典；添加枚举键时先加一行空键草稿。
+ * - 拖拽排序后按新顺序一次提交整个字典；添加选择键时先加一行空键草稿。
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -130,7 +131,17 @@ export function DictField({
   const [pendingKeyId, setPendingKeyId] = useState<number | null>(null);
   const pendingSeq = useRef(0);
 
-  const keySignature = spec.key.kind === 'enum' ? `enum:${spec.key.enumType}` : 'string';
+  // 键的来源 / 目标 / 选项变化时，丢弃未提交的新增草稿行（避免沿用旧候选）。
+  const keySignature =
+    spec.key.kind === 'enum'
+      ? JSON.stringify([
+          spec.key.kind,
+          spec.key.source,
+          spec.key.enumType,
+          spec.key.options,
+          spec.key.autoExtend,
+        ])
+      : 'string';
   useEffect(() => {
     setPendingKeyId(null);
   }, [keySignature]);
@@ -262,10 +273,12 @@ export function DictField({
                     <EnumCombo
                       doc={doc}
                       enumType={spec.key.enumType}
+                      source={spec.key.source}
+                      options={spec.key.options}
                       value={key}
                       anchorId={`${anchorId}-key-${index}`}
                       ariaLabel={t('第 {index} 个字典键', { index: index + 1 })}
-                      allowNew={spec.key.autoExtend}
+                      allowNew={spec.key.source === 'reference' && spec.key.autoExtend}
                       compact
                       disabled={disabled}
                       onCommit={(nextKey) => commitKey(index, nextKey)}
@@ -311,14 +324,18 @@ export function DictField({
                   key={pendingKeyId}
                   doc={doc}
                   enumType={spec.key.enumType}
+                  source={spec.key.source}
+                  options={spec.key.options}
                   value=""
                   anchorId={`${anchorId}-new-key`}
-                   ariaLabel={t('新字典键')}
-                  allowNew={spec.key.autoExtend}
+                  ariaLabel={t('新字典键')}
+                  allowNew={spec.key.source === 'reference' && spec.key.autoExtend}
                   compact
                   autoFocus
                   disabled={disabled}
-                   placeholder={t('选择或输入新键')}
+                  placeholder={
+                    spec.key.source === 'inline' ? t('选择键…') : t('选择或输入新键')
+                  }
                   onCommit={commitPendingKey}
                   onRevealElement={onRevealElement}
                 />

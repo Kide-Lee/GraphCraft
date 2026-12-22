@@ -33,6 +33,7 @@ import {
   type LoomElement,
   type LocalizedValue,
   type MutationResult,
+  type OptionRenameHint,
   type Point,
   type ReferenceArrow,
   type ReferenceDirection,
@@ -53,6 +54,7 @@ import {
 import {
   BUILTIN_TYPE_NAMES,
   CARD_STYLE_LIMITS,
+  CLASSIFIER_FIELD_NAME,
   DEFAULT_COLOR_SWATCHES,
   DEFAULT_LOCALIZATION,
   FIELD_TYPES,
@@ -60,12 +62,14 @@ import {
   TABLE_SIZE_LIMITS,
   builtinCardFields,
   builtinTypeIcon,
+  checkChoiceOptionText,
   copyFieldDef,
   copyScalarSpec,
   createBlankDoc,
   createBuiltinType,
   dictValueSpec,
   ensureFieldLocalized,
+  enumOptionNames,
   fieldDefaultValue,
   fieldLanguageCodes,
   formatScalarValue,
@@ -80,13 +84,16 @@ import {
   isLocalizedValue,
   isScalarField,
   localizedValueFor,
+  makeInlineEnumSpec,
   normalizeCardStyle,
+  normalizeChoiceOptions,
   normalizeFieldValue,
   normalizeIconRef,
   normalizeLocalization,
   normalizeScalarValue,
   orderedElementNames,
   scalarDefaultValue,
+  selectedEnumNames,
   validateElementName,
   validateEnumTypeMeta,
   withLocalizedValue,
@@ -212,7 +219,7 @@ function updateSheet(state: EditorSnapshot, sheetId: string, updater: (sheet: Sh
 
 function requireElement(doc: LoomDoc, ref: ElementRef): { type: EnumType; element: LoomElement } {
   const type = getType(doc, ref.type);
-  if (!type) throw new LoomError(`枚举类型「${ref.type}」不存在`);
+  if (!type) throw new LoomError(`选择类型「${ref.type}」不存在`);
   const element = hasOwnKey(type.elements, ref.name) ? type.elements[ref.name] : undefined;
   if (!element) throw new LoomError(`元素「${ref.name}」不存在`);
   return { type, element };
@@ -268,7 +275,7 @@ export function moveElements(state: EditorSnapshot, sheetId: string, updates: El
       const x = finiteNumber(update.x);
       const y = finiteNumber(update.y);
       const type = getType(state.doc, update.type);
-      if (!type) throw new LoomError(`枚举类型「${update.type}」不存在`);
+      if (!type) throw new LoomError(`选择类型「${update.type}」不存在`);
       if (!type.elements[update.name]) throw new LoomError(`元素「${update.name}」不存在`);
       if (x === undefined || y === undefined) throw new LoomError('元素位置必须是数字');
       const existing = nextPositions[update.type]?.[update.name];
@@ -326,7 +333,7 @@ function uniqueNameWithUsed(base: string, used: Set<string>): string {
 
 export function suggestElementName(doc: LoomDoc, typeName: string, base?: string): string {
   const type = getType(doc, typeName);
-  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
   const stem = (base ?? '新元素').trim() || '新元素';
   if (!type.elements[stem]) return stem;
   for (let index = 2; index < 100000; index += 1) {
@@ -344,7 +351,7 @@ function defaultValueForElement(doc: LoomDoc, type: EnumType): Record<string, Fi
 
 export function addElement(state: EditorSnapshot, typeName: string, name?: string): MutationResult {
   const type = getType(state.doc, typeName);
-  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
   let finalName: string;
   if (name === undefined) {
     finalName = suggestElementName(state.doc, typeName);
@@ -366,9 +373,34 @@ export function addElement(state: EditorSnapshot, typeName: string, name?: strin
   return { state: nextState, created: [{ type: typeName, name: finalName }] };
 }
 
+/** 在选择字段的值 / 默认值里把元素旧名替换为新名（仅引用来源；多选逐个替换并去重保序）。 */
+function renameEnumPlainValue(
+  spec: Pick<EnumSpec, 'source' | 'enumType' | 'multiple'>,
+  value: unknown,
+  typeName: string,
+  from: string,
+  to: string,
+): unknown {
+  if (spec.source !== 'reference' || spec.enumType !== typeName) return value;
+  if (spec.multiple) {
+    if (!Array.isArray(value)) return value;
+    let changed = false;
+    const mapped: unknown[] = [];
+    for (const item of value) {
+      const next = item === from ? to : item;
+      if (next !== item) changed = true;
+      if (!mapped.includes(next)) mapped.push(next);
+    }
+    return changed ? mapped : value;
+  }
+  return value === from ? to : value;
+}
+
 function migrateScalarSpecForElementRename(spec: ScalarSpec, typeName: string, from: string, to: string): ScalarSpec {
-  if (spec.type === 'enum' && spec.enumType === typeName && spec.default === from) {
-    return { ...spec, default: to };
+  if (spec.type === 'enum' && spec.source === 'reference' && spec.enumType === typeName) {
+    const nextDefault = renameEnumPlainValue(spec, spec.default, typeName, from, to);
+    if (nextDefault === spec.default) return spec;
+    return { ...spec, default: nextDefault as string | string[] };
   }
   return spec;
 }
@@ -377,14 +409,21 @@ function migrateFieldSchemaForElementRename(field: FieldDef, typeName: string, f
   if (field.type === 'array') {
     const nextElement = migrateScalarSpecForElementRename(field.element, typeName, from, to);
     let nextDefault = field.default;
-    if (field.element.type === 'enum' && field.element.enumType === typeName && field.default.includes(from)) {
-      nextDefault = field.default.map((value) => (value === from ? to : value));
+    if (field.element.type === 'enum' && field.element.source === 'reference' && field.element.enumType === typeName) {
+      let changed = false;
+      const mapped = field.default.map((value) => {
+        const nextValue = renameEnumPlainValue(field.element as EnumSpec, value, typeName, from, to);
+        if (nextValue !== value) changed = true;
+        return nextValue as ScalarValue;
+      });
+      if (changed) nextDefault = mapped;
     }
     if (nextElement === field.element && nextDefault === field.default) return field;
     return { ...field, element: nextElement, default: nextDefault };
   }
   if (field.type === 'dict') {
-    const keyRenames = field.key.kind === 'enum' && field.key.enumType === typeName;
+    const keyRenames =
+      field.key.kind === 'enum' && field.key.source === 'reference' && field.key.enumType === typeName;
     const nextValue = migrateScalarSpecForElementRename(field.value, typeName, from, to);
     let changed = nextValue !== field.value;
     let nextValueByKey = field.valueByKey;
@@ -411,9 +450,11 @@ function migrateFieldSchemaForElementRename(field: FieldDef, typeName: string, f
         const nextKey = keyRenames && key === from ? to : key;
         const effectiveSpec = dictValueSpec({ ...field, valueByKey: nextValueByKey }, nextKey);
         const nextVal =
-          effectiveSpec.type === 'enum' && effectiveSpec.enumType === typeName && value === from ? to : value;
+          effectiveSpec.type === 'enum'
+            ? renameEnumPlainValue(effectiveSpec, value, typeName, from, to)
+            : value;
         if (nextKey !== key || nextVal !== value) localChanged = true;
-        rebuilt[nextKey] = nextVal;
+        rebuilt[nextKey] = nextVal as ScalarValue;
       }
       if (localChanged) {
         nextDefault = rebuilt;
@@ -443,33 +484,38 @@ function migratePlainFieldValueForElementRename(
   to: string,
 ): unknown {
   if (field.type === 'enum') {
-    if (field.enumType === typeName && value === from) return to;
-    return value;
+    return renameEnumPlainValue(field, value, typeName, from, to);
   }
   if (field.type === 'array') {
-    if (field.element.type !== 'enum' || field.element.enumType !== typeName || !Array.isArray(value)) return value;
+    if (
+      field.element.type !== 'enum' ||
+      field.element.source !== 'reference' ||
+      field.element.enumType !== typeName ||
+      !Array.isArray(value)
+    ) {
+      return value;
+    }
     let changed = false;
     const next = value.map((item) => {
-      if (item === from) {
-        changed = true;
-        return to;
-      }
-      return item;
+      const nextItem = renameEnumPlainValue(field.element as EnumSpec, item, typeName, from, to);
+      if (nextItem !== item) changed = true;
+      return nextItem;
     });
     return changed ? next : value;
   }
   if (field.type === 'dict') {
     if (!isPlainObject(value)) return value;
-    const keyRenames = field.key.kind === 'enum' && field.key.enumType === typeName;
+    const keyRenames =
+      field.key.kind === 'enum' && field.key.source === 'reference' && field.key.enumType === typeName;
     let changed = false;
     const next: Record<string, ScalarValue> = {};
     for (const [key, rawValue] of Object.entries(value)) {
       const nextKey = keyRenames && key === from ? to : key;
-      const spec = dictValueSpec(field, nextKey);
-      const nextValue =
-        spec.type === 'enum' && spec.enumType === typeName && rawValue === from ? to : rawValue;
+      // 用旧键取有效值类型（覆盖值类型按旧键登记），再把值里的引用名迁移到新键。
+      const spec = dictValueSpec(field, key);
+      const nextValue = spec.type === 'enum' ? renameEnumPlainValue(spec, rawValue, typeName, from, to) : rawValue;
       if (nextKey !== key || nextValue !== rawValue) changed = true;
-      setScalarKey(next, nextKey, nextValue);
+      setScalarKey(next, nextKey, nextValue as ScalarValue);
     }
     return changed ? next : value;
   }
@@ -500,7 +546,7 @@ function migrateFieldValueForElementRename(
 
 export function renameElement(state: EditorSnapshot, typeName: string, from: string, to: string): MutationResult {
   const oldType = getType(state.doc, typeName);
-  if (!oldType) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!oldType) throw new LoomError(`选择类型「${typeName}」不存在`);
   if (!oldType.elements[from]) throw new LoomError(`元素「${from}」不存在`);
   const nextName = String(to ?? '').trim();
   const validation = validateElementName(state.doc, typeName, nextName, from);
@@ -615,41 +661,83 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
   return { state: { doc: { ...state.doc, types: nextTypes }, layout: { ...state.layout, sheets: nextSheets } } };
 }
 
+/** 从选择字段值 / 默认值里移除被删除的元素名（仅引用来源；单选回退 ''，多选过滤该项）。 */
+function cleanEnumValueForDeletedElement(
+  spec: Pick<EnumSpec, 'source' | 'enumType' | 'multiple'>,
+  value: unknown,
+  typeName: string,
+  name: string,
+): unknown {
+  if (spec.source !== 'reference' || spec.enumType !== typeName) return value;
+  if (spec.multiple) {
+    if (!Array.isArray(value)) return value;
+    const filtered = value.filter((item) => item !== name);
+    return filtered.length === value.length ? value : filtered;
+  }
+  return value === name ? '' : value;
+}
+
 function cleanFieldSpecForDeletedElement(field: FieldDef, typeName: string, name: string): FieldDef {
   const cleanScalar = (spec: ScalarSpec): ScalarSpec => {
-    if (spec.type === 'enum' && spec.enumType === typeName && spec.default === name) {
-      return { ...spec, default: '' };
-    }
-    return spec;
+    if (spec.type !== 'enum' || spec.source !== 'reference' || spec.enumType !== typeName) return spec;
+    const nextDefault = cleanEnumValueForDeletedElement(spec, spec.default, typeName, name);
+    if (nextDefault === spec.default) return spec;
+    return { ...spec, default: nextDefault as string | string[] };
   };
   if (field.type === 'array') {
     let changed = false;
     const element = cleanScalar(field.element);
     if (element !== field.element) changed = true;
     let nextDefault = field.default;
-    if (field.element.type === 'enum' && field.element.enumType === typeName && field.default.includes(name)) {
-      nextDefault = field.default.filter((value) => value !== name);
-      changed = true;
+    if (
+      field.element.type === 'enum' &&
+      field.element.source === 'reference' &&
+      field.element.enumType === typeName &&
+      field.default.length > 0
+    ) {
+      const elementSpec = field.element;
+      let defaultChanged = false;
+      const mapped: ScalarValue[] = [];
+      for (const item of field.default) {
+        if (elementSpec.multiple) {
+          const nextItem = cleanEnumValueForDeletedElement(elementSpec, item, typeName, name);
+          if (nextItem !== item) defaultChanged = true;
+          mapped.push(nextItem as ScalarValue);
+        } else if (item === name) {
+          defaultChanged = true;
+        } else {
+          mapped.push(item);
+        }
+      }
+      if (defaultChanged) {
+        nextDefault = mapped;
+        changed = true;
+      }
     }
     return changed ? { ...field, element, default: nextDefault } : field;
   }
   if (field.type === 'dict') {
-    const keyMatches = field.key.kind === 'enum' && field.key.enumType === typeName;
+    const keyMatches =
+      field.key.kind === 'enum' && field.key.source === 'reference' && field.key.enumType === typeName;
     let changed = false;
     const value = cleanScalar(field.value);
     if (value !== field.value) changed = true;
     let nextValueByKey = field.valueByKey;
     let rebuiltValueByKey: Record<string, ScalarSpec> = {};
+    let keyEntriesChanged = false;
     for (const [key, spec] of Object.entries(field.valueByKey)) {
       if (keyMatches && key === name) {
-        changed = true;
+        keyEntriesChanged = true;
         continue;
       }
       const nextSpec = cleanScalar(spec);
-      if (nextSpec !== spec) changed = true;
+      if (nextSpec !== spec) keyEntriesChanged = true;
       rebuiltValueByKey[key] = nextSpec;
     }
-    if (changed) nextValueByKey = rebuiltValueByKey;
+    if (keyEntriesChanged) {
+      nextValueByKey = rebuiltValueByKey;
+      changed = true;
+    }
     let nextDefault = field.default;
     const rebuiltDefault: Record<string, ScalarValue> = {};
     let defaultChanged = false;
@@ -659,7 +747,8 @@ function cleanFieldSpecForDeletedElement(field: FieldDef, typeName: string, name
         continue;
       }
       const spec = dictValueSpec({ ...field, valueByKey: nextValueByKey }, key);
-      const nextVal = spec.type === 'enum' && spec.enumType === typeName && val === name ? '' : val;
+      const nextVal =
+        spec.type === 'enum' ? (cleanEnumValueForDeletedElement(spec, val, typeName, name) as ScalarValue) : val;
       if (nextVal !== val) defaultChanged = true;
       setScalarKey(rebuiltDefault, key, nextVal);
     }
@@ -702,7 +791,7 @@ export function countReferences(doc: LoomDoc, typeName: string, elementName: str
 
 export function deleteElement(state: EditorSnapshot, typeName: string, name: string): MutationResult {
   const type = getType(state.doc, typeName);
-  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
   if (!type.elements[name]) throw new LoomError(`元素「${name}」不存在`);
   const refs = countReferences(state.doc, typeName, name);
   if (refs > 0) throw new LoomError(`「${name}」仍被 ${refs} 处引用，先移除引用再删除`);
@@ -794,7 +883,7 @@ function dictKeyLabel(field: DictSpec, key: string, rawValue: unknown, doc: Loom
  * 字段值可能的「语言上下文」：多语言字段返回各语言的值；其它字段返回原值本身。
  * 用于引用收集 / 计数 / 复制等需要遍历所有语言值的地方。
  */
-function localizedContexts(field: FieldDef, raw: unknown, doc: LoomDoc): unknown[] {
+function localizedContexts(field: FieldDef | DictSpec, raw: unknown, doc: LoomDoc): unknown[] {
   if (!isLocalizedField(field)) return [raw];
   if (isLocalizedFieldValue(field, raw, doc)) {
     const source = raw;
@@ -819,42 +908,49 @@ function collectPlainFieldEdges(
 ): ReferenceEdge[] {
   const edges: ReferenceEdge[] = [];
   if (field.type === 'enum') {
-    if (typeof raw !== 'string' || raw === '') return edges;
-    const targetType = getType(doc, field.enumType);
-    if (!targetType || !targetType.elements[raw]) return edges;
-    edges.push({
-      holder,
-      target: { type: field.enumType, name: raw },
-      field: field.name,
-      kind: 'enum',
-      direction: field.direction,
-      allowCycle: field.allowCycle,
-      label: '',
-    });
+    // 内联选项不产生引用；引用来源的单选 / 多选逐个已选元素产生边。
+    if (field.source !== 'reference') return edges;
+    for (const name of selectedEnumNames(field, raw, doc)) {
+      edges.push({
+        holder,
+        target: { type: field.enumType, name },
+        field: field.name,
+        kind: 'enum',
+        direction: field.direction,
+        allowCycle: field.allowCycle,
+        label: '',
+      });
+    }
     return edges;
   }
   if (field.type === 'array') {
-    if (field.element.type !== 'enum' || !Array.isArray(raw)) return edges;
-    const targetType = getType(doc, field.element.enumType);
-    if (!targetType) return edges;
+    if (
+      field.element.type !== 'enum' ||
+      field.element.source !== 'reference' ||
+      !Array.isArray(raw)
+    ) {
+      return edges;
+    }
     for (const item of raw) {
-      if (typeof item !== 'string' || item === '' || !targetType.elements[item]) continue;
-      edges.push({
-        holder,
-        target: { type: field.element.enumType, name: item },
-        field: field.name,
-        kind: 'array-element',
-        direction: field.element.direction,
-        allowCycle: field.element.allowCycle,
-        label: '',
-      });
+      for (const name of selectedEnumNames(field.element, item, doc)) {
+        edges.push({
+          holder,
+          target: { type: field.element.enumType, name },
+          field: field.name,
+          kind: 'array-element',
+          direction: field.element.direction,
+          allowCycle: field.element.allowCycle,
+          label: '',
+        });
+      }
     }
     return edges;
   }
   if (field.type === 'dict') {
     if (!isPlainObject(raw)) return edges;
     const keySpec = field.key;
-    const keyTargetType = keySpec.kind === 'enum' ? getType(doc, keySpec.enumType) : undefined;
+    const keyTargetType =
+      keySpec.kind === 'enum' && keySpec.source === 'reference' ? getType(doc, keySpec.enumType) : undefined;
     for (const [key, item] of Object.entries(raw)) {
       if (keySpec.kind === 'enum' && keyTargetType && keyTargetType.elements[key]) {
         edges.push({
@@ -868,19 +964,18 @@ function collectPlainFieldEdges(
         });
       }
       const spec = dictValueSpec(field, key);
-      if (spec.type !== 'enum') continue;
-      if (typeof item !== 'string' || item === '') continue;
-      const valueTargetType = getType(doc, spec.enumType);
-      if (!valueTargetType || !valueTargetType.elements[item]) continue;
-      edges.push({
-        holder,
-        target: { type: spec.enumType, name: item },
-        field: field.name,
-        kind: 'dict-value',
-        direction: spec.direction,
-        allowCycle: spec.allowCycle,
-        label: '',
-      });
+      if (spec.type !== 'enum' || spec.source !== 'reference') continue;
+      for (const name of selectedEnumNames(spec, item, doc)) {
+        edges.push({
+          holder,
+          target: { type: spec.enumType, name },
+          field: field.name,
+          kind: 'dict-value',
+          direction: spec.direction,
+          allowCycle: spec.allowCycle,
+          label: '',
+        });
+      }
     }
   }
   return edges;
@@ -966,7 +1061,7 @@ export function setFieldValue(
   _options?: { allowCreatedHidden?: boolean },
 ): MutationResult {
   const oldType = getType(state.doc, ref.type);
-  if (!oldType) throw new LoomError(`枚举类型「${ref.type}」不存在`);
+  if (!oldType) throw new LoomError(`选择类型「${ref.type}」不存在`);
   if (!oldType.elements[ref.name]) throw new LoomError(`元素「${ref.name}」不存在`);
   const oldField = getField(oldType, fieldName);
   if (!oldField) throw new LoomError(`字段「${fieldName}」不存在`);
@@ -979,16 +1074,16 @@ export function setFieldValue(
 
   const workingType = () => {
     const found = getType(workingDoc, ref.type);
-    if (!found) throw new LoomError(`枚举类型「${ref.type}」不存在`);
+    if (!found) throw new LoomError(`选择类型「${ref.type}」不存在`);
     return found;
   };
 
   const ensureCreatedElement = (targetTypeName: string, elementName: string, autoExtend: boolean, fieldLabel: string): void => {
     const targetType = getType(workingDoc, targetTypeName);
-    if (!targetType) throw new LoomError(`目标枚举类型「${targetTypeName}」不存在`);
+    if (!targetType) throw new LoomError(`目标选择类型「${targetTypeName}」不存在`);
     if (hasOwnKey(targetType.elements, elementName)) return;
     if (!autoExtend) {
-      throw new LoomError(`目标枚举「${targetTypeName}」没有元素「${elementName}」，且字段「${fieldLabel}」未开启自动扩展`);
+      throw new LoomError(`目标选择类型「${targetTypeName}」没有元素「${elementName}」，且字段「${fieldLabel}」未开启自动扩展`);
     }
     const values = defaultValueForElement(workingDoc, targetType);
     const previousOrder = orderedElementNames(targetType);
@@ -1025,8 +1120,47 @@ export function setFieldValue(
         return normalizeScalarValue(spec, raw, workingDoc);
       }
       case 'enum': {
+        if (spec.source === 'inline') {
+          // 内联选项：只接受字段 options 中的值，不创建元素 / 不扩展选项。
+          if (spec.multiple) {
+            if (raw === null || raw === undefined) return [];
+            if (!Array.isArray(raw)) throw new LoomError(`字段「${fieldLabel}」需要选项列表`);
+            const out: string[] = [];
+            for (const item of raw) {
+              if (typeof item !== 'string') throw new LoomError(`字段「${fieldLabel}」需要选项列表`);
+              const name = item.trim();
+              if (!name) continue;
+              if (!spec.options.includes(name)) {
+                throw new LoomError(`字段「${fieldLabel}」的选项「${name}」不存在`);
+              }
+              if (!out.includes(name)) out.push(name);
+            }
+            return out;
+          }
+          if (raw === null || raw === undefined) return '';
+          if (typeof raw !== 'string') throw new LoomError(`字段「${fieldLabel}」需要选项文本`);
+          const name = raw.trim();
+          if (!name) return '';
+          if (!spec.options.includes(name)) {
+            throw new LoomError(`字段「${fieldLabel}」的选项「${name}」不存在`);
+          }
+          return name;
+        }
+        if (spec.multiple) {
+          if (raw === null || raw === undefined) return [];
+          if (!Array.isArray(raw)) throw new LoomError(`字段「${fieldLabel}」需要多个目标元素名称`);
+          const out: string[] = [];
+          for (const item of raw) {
+            if (typeof item !== 'string') throw new LoomError(`字段「${fieldLabel}」需要多个目标元素名称`);
+            const name = item.trim();
+            if (!name) continue;
+            ensureCreatedElement(spec.enumType, name, spec.autoExtend, fieldLabel);
+            if (!out.includes(name)) out.push(name);
+          }
+          return out;
+        }
         if (raw !== null && raw !== undefined && typeof raw !== 'string') {
-          throw new LoomError(`字段「${fieldLabel}」需要枚举值文本`);
+          throw new LoomError(`字段「${fieldLabel}」需要选项文本`);
         }
         const name = typeof raw === 'string' ? raw.trim() : '';
         if (name === '') return '';
@@ -1079,7 +1213,13 @@ export function setFieldValue(
         const key = rawKey.trim();
         if (!key) throw new LoomError(`字段「${field.name}」的字典键不能为空`);
         if (field.key.kind === 'enum') {
-          ensureCreatedElement(field.key.enumType, key, field.key.autoExtend, field.name);
+          if (field.key.source === 'inline') {
+            if (!field.key.options.includes(key)) {
+              throw new LoomError(`字段「${field.name}」的字典键「${key}」不在选项中`);
+            }
+          } else {
+            ensureCreatedElement(field.key.enumType, key, field.key.autoExtend, field.name);
+          }
         }
         const spec = dictValueSpec(field, key);
         setScalarKey(result, key, prepareScalar(spec, rawValue, field.name));
@@ -1147,82 +1287,40 @@ export function setFieldValue(
   return { state: nextState, created: created.length > 0 ? created : undefined };
 }
 
-/* ── 枚举类型增删改 ───────────────────────────────────────── */
+/* ── 选择类型增删改 ───────────────────────────────────────── */
 
-export const CLASSIFIER_FIELD_NAME = '类型';
-
-/** 自定义 primary 类型的分类枚举类型名：`<类型名>类型`。 */
-export function classifierTypeNameFor(typeName: string): string {
-  return `${typeName}类型`;
-}
-
-function makeClassifierField(targetTypeName: string): FieldDef {
-  return {
-    name: CLASSIFIER_FIELD_NAME,
-    type: 'enum',
-    enumType: targetTypeName,
-    autoExtend: true,
-    allowCycle: true,
-    direction: 'out',
-    default: '',
-  };
-}
-
-function makeClassifierType(typeName: string): EnumType {
-  return {
-    name: typeName,
-    builtin: false,
-    card: false,
-    primary: false,
-    cardFields: [],
-    fields: [],
-    elements: {},
-    elementOrder: [],
-  };
-}
+export { CLASSIFIER_FIELD_NAME };
 
 interface PrimaryPreparation {
   fields: FieldDef[];
-  newClassifierType: EnumType | null;
 }
 
 /**
- * primary 开启的自定义类型：确保存在字段「类型」（enum），目标类型不存在时自动创建
- * `<类型名>类型` 分类枚举类型。字段名被非 enum 字段占用时替换为规范分类字段。
+ * primary 开启的自定义类型：确保存在字段「类型」，且它固定为**字段级内联单选**选择。
+ * - 已是合法的内联单选字段：原样保留（options / default / 其它配置不动）；
+ * - 否则（缺失 / 非 enum / 引用来源 / 多选 / enumType 非空）：规范化为内联单选（options 重置为 []）。
+ * 不再创建 `<类型名>类型` 分类选择类型，也不改写其它字段。
  */
-function preparePrimaryClassifier(
+function preparePrimaryCategory(
   fields: FieldDef[],
-  typeName: string,
   primary: boolean,
   builtin: boolean,
-  existingTypes: EnumType[],
 ): PrimaryPreparation {
   const clonedFields = fields.map((field) => clonePlain(field));
-  if (builtin || !primary) return { fields: clonedFields, newClassifierType: null };
+  if (builtin || !primary) return { fields: clonedFields };
   const fieldIndex = clonedFields.findIndex((field) => field.name === CLASSIFIER_FIELD_NAME);
   const existingField = fieldIndex >= 0 ? clonedFields[fieldIndex] : undefined;
-  const hasValidEnumField =
+  const hasValidInlineSingleField =
     existingField !== undefined &&
     existingField.type === 'enum' &&
-    typeof existingField.enumType === 'string' &&
-    existingField.enumType !== '' &&
-    existingTypes.some((type) => type.name === existingField.enumType);
-  if (hasValidEnumField) return { fields: clonedFields, newClassifierType: null };
-  const classifierName = classifierTypeNameFor(typeName);
-  if (classifierName.length > 60) {
-    throw new LoomError(`分类枚举类型名称「${classifierName}」超过 60 个字符，请缩短类型名`);
-  }
-  if (CONTROL_CHAR_PATTERN.test(classifierName)) {
-    throw new LoomError('分类枚举类型名称不能包含控制字符');
-  }
-  let newClassifierType: EnumType | null = null;
-  if (!existingTypes.some((type) => type.name === classifierName)) {
-    newClassifierType = makeClassifierType(classifierName);
-  }
-  const canonicalField = makeClassifierField(classifierName);
+    existingField.source === 'inline' &&
+    existingField.multiple === false &&
+    existingField.enumType === '';
+  if (hasValidInlineSingleField) return { fields: clonedFields };
+  const canonicalField: FieldDef = { ...makeInlineEnumSpec([], false), name: CLASSIFIER_FIELD_NAME };
   if (fieldIndex >= 0) clonedFields[fieldIndex] = canonicalField;
   else clonedFields.push(canonicalField);
-  return { fields: clonedFields, newClassifierType };
+  return { fields: clonedFields };
 }
 
 function sanitizeMeta(input: EnumTypeMeta): EnumTypeMeta {
@@ -1264,18 +1362,33 @@ function sanitizeMeta(input: EnumTypeMeta): EnumTypeMeta {
           ),
         }
       : {}),
+    ...(Array.isArray(input.optionRenames)
+      ? {
+          optionRenames: input.optionRenames
+            .filter((hint) => Boolean(hint) && typeof hint === 'object')
+            .map((hint) => ({
+              field: typeof hint.field === 'string' ? hint.field.trim() : '',
+              path: Array.isArray(hint.path)
+                ? hint.path.filter((item): item is string => typeof item === 'string')
+                : [],
+              from: typeof hint.from === 'string' ? hint.from.trim() : '',
+              to: typeof hint.to === 'string' ? hint.to.trim() : '',
+            }))
+            .filter((hint) => hint.field !== '' && hint.from !== '' && hint.to !== '' && hint.from !== hint.to),
+        }
+      : {}),
   };
 }
 
 export function createEnumType(state: EditorSnapshot, meta: EnumTypeMeta): MutationResult {
   const sanitized = sanitizeMeta(meta);
   const localization = normalizeLocalization(state.doc.localization);
-  const prep = preparePrimaryClassifier(sanitized.fields, sanitized.name, sanitized.primary, false, state.doc.types);
+  const prep = preparePrimaryCategory(sanitized.fields, sanitized.primary, false);
   const virtualMeta: EnumTypeMeta = { ...sanitized, fields: prep.fields };
   const validationDoc: LoomDoc = {
     ...state.doc,
     localization,
-    types: prep.newClassifierType ? [...state.doc.types, prep.newClassifierType] : state.doc.types,
+    types: state.doc.types,
   };
   validateEnumTypeMeta(validationDoc, virtualMeta, null);
   const newType: EnumType = {
@@ -1294,9 +1407,7 @@ export function createEnumType(state: EditorSnapshot, meta: EnumTypeMeta): Mutat
     elements: {},
     elementOrder: [],
   };
-  const nextTypes = prep.newClassifierType
-    ? [...state.doc.types, newType, prep.newClassifierType]
-    : [...state.doc.types, newType];
+  const nextTypes = [...state.doc.types, newType];
   const nextState = reconcileEditor({
     doc: reconcileDoc({ ...state.doc, localization, types: nextTypes }),
     layout: state.layout,
@@ -1398,7 +1509,7 @@ function migrateFieldTargetType(field: FieldDef, fromType: string, toType: strin
   if (field.type === 'dict') {
     let changed = false;
     let key = field.key;
-    if (field.key.kind === 'enum' && field.key.enumType === fromType) {
+    if (field.key.kind === 'enum' && field.key.source === 'reference' && field.key.enumType === fromType) {
       key = { ...field.key, enumType: toType };
       changed = true;
     }
@@ -1451,94 +1562,440 @@ function migrateOldValueToField(
   return normalizeFieldValue(nextField, raw, doc);
 }
 
+/* ── 内联选项改名 / 删除 / 多选→单选 的已有值迁移与保护 ───── */
+
+function optionPathsEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+/** 该槽位（字段本身 / 数组元素 / 字典键 / 字典值 / 覆盖值）上每个有效选项被多少个元素使用。 */
+function collectEnumSlotUsage(
+  oldType: EnumType,
+  oldField: FieldDef | DictSpec,
+  slot: string[],
+  oldDoc: LoomDoc,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const fieldName = (oldField as { name?: string }).name ?? '';
+  const bump = (name: string): void => {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  };
+  const kind = slot.length === 0 ? 'self' : slot[0];
+  const overrideKey = slot[0] === 'valueByKey' ? slot[1] ?? '' : '';
+  if (oldField.type === 'enum' && kind === 'self') {
+    for (const element of Object.values(oldType.elements)) {
+      const contexts = localizedContexts(oldField, element.values?.[fieldName], oldDoc);
+      const used = new Set<string>();
+      for (const context of contexts) {
+        for (const name of selectedEnumNames(oldField, context, oldDoc)) used.add(name);
+      }
+      for (const name of used) bump(name);
+    }
+    return counts;
+  }
+  if (oldField.type === 'array' && oldField.element.type === 'enum' && kind === 'element') {
+    for (const element of Object.values(oldType.elements)) {
+      const contexts = localizedContexts(oldField, element.values?.[fieldName], oldDoc);
+      const used = new Set<string>();
+      for (const context of contexts) {
+        if (!Array.isArray(context)) continue;
+        for (const item of context) {
+          for (const name of selectedEnumNames(oldField.element, item, oldDoc)) used.add(name);
+        }
+      }
+      for (const name of used) bump(name);
+    }
+    return counts;
+  }
+  if (oldField.type === 'dict' && oldField.key.kind === 'enum' && kind === 'key') {
+    const keyTarget = oldField.key.source === 'reference' ? getType(oldDoc, oldField.key.enumType) : undefined;
+    const validKeys =
+      oldField.key.source === 'inline'
+        ? oldField.key.options
+        : keyTarget
+          ? orderedElementNames(keyTarget)
+          : [];
+    for (const element of Object.values(oldType.elements)) {
+      const contexts = localizedContexts(oldField, element.values?.[fieldName], oldDoc);
+      const used = new Set<string>();
+      for (const context of contexts) {
+        if (!isPlainObject(context)) continue;
+        for (const key of Object.keys(context)) {
+          if (validKeys.includes(key)) used.add(key);
+        }
+      }
+      for (const key of used) bump(key);
+    }
+    return counts;
+  }
+  if (oldField.type === 'dict' && (kind === 'value' || (kind === 'valueByKey' && overrideKey !== ''))) {
+    for (const element of Object.values(oldType.elements)) {
+      const contexts = localizedContexts(oldField, element.values?.[fieldName], oldDoc);
+      const used = new Set<string>();
+      for (const context of contexts) {
+        if (!isPlainObject(context)) continue;
+        for (const [entryKey, entryValue] of Object.entries(context)) {
+          const hasOverride = hasOwnKey(oldField.valueByKey, entryKey);
+          if (kind === 'value') {
+            if (hasOverride) continue;
+          } else if (entryKey !== overrideKey || !hasOverride) {
+            continue;
+          }
+          const spec = hasOverride ? oldField.valueByKey[entryKey] : oldField.value;
+          if (spec.type !== 'enum') continue;
+          for (const name of selectedEnumNames(spec, entryValue, oldDoc)) used.add(name);
+        }
+      }
+      for (const name of used) bump(name);
+    }
+    return counts;
+  }
+  return counts;
+}
+
+interface EnumMigrationLookup {
+  oldDoc: LoomDoc;
+  newDoc: LoomDoc;
+}
+
+/**
+ * 将选择字段的已有值从旧 spec 迁移到新 spec：
+ * - 按提示把改名选项的值换成新名；
+ * - 单选↔多选自动转换（多→单仅允许 0/1 个有效值，>1 抛错拒绝）；
+ * - 已使用的选项被删除 / 目标改变导致旧名在新 spec 中无效时抛中文错误，绝不静默丢值。
+ */
+function transformEnumValueForSchemaChange(
+  oldSpec: EnumSpec,
+  newSpec: EnumSpec,
+  raw: unknown,
+  fieldLabel: string,
+  hints: OptionRenameHint[],
+  lookup: EnumMigrationLookup,
+  usage: Map<string, number>,
+): unknown {
+  const renameMap = new Map<string, string>();
+  if (oldSpec.source === 'inline' && newSpec.source === 'inline') {
+    for (const hint of hints) {
+      if (!oldSpec.options.includes(hint.from) || !newSpec.options.includes(hint.to)) continue;
+      if (hint.from !== hint.to) renameMap.set(hint.from, hint.to);
+    }
+  }
+  const newValid = enumOptionNames(newSpec, lookup.newDoc);
+  const mapNames = (names: string[]): string[] => {
+    const out: string[] = [];
+    for (const name of names) {
+      const mapped = renameMap.get(name) ?? name;
+      if (!out.includes(mapped)) out.push(mapped);
+    }
+    return out;
+  };
+  const lossError = (name: string): LoomError => {
+    if (oldSpec.source === 'inline' && newSpec.source === 'inline') {
+      return new LoomError(`选项「${name}」仍被 ${usage.get(name) ?? 0} 处使用，不能删除`);
+    }
+    if (newSpec.source === 'inline') {
+      return new LoomError(`已有值「${name}」不在字段「${fieldLabel}」的新选项中，不能修改`);
+    }
+    return new LoomError(`已有引用元素名称「${name}」不在字段「${fieldLabel}」的新目标选择类型中，不能修改目标选择类型`);
+  };
+
+  if (oldSpec.multiple === true) {
+    if (!Array.isArray(raw)) return raw;
+    const mapped = mapNames(selectedEnumNames(oldSpec, raw, lookup.oldDoc));
+    if (newSpec.multiple === false) {
+      if (mapped.length > 1) {
+        throw new LoomError(`字段「${fieldLabel}」已存在多选值，不能改为单选，请先减少这些值`);
+      }
+      if (mapped.length === 0) return '';
+      if (!newValid.includes(mapped[0])) throw lossError(mapped[0]);
+      return mapped[0];
+    }
+    for (const name of mapped) {
+      if (!newValid.includes(name)) throw lossError(name);
+    }
+    return mapped;
+  }
+
+  if (newSpec.multiple === true) {
+    if (typeof raw !== 'string') return raw;
+    if (raw === '') return [];
+    const selected = selectedEnumNames(oldSpec, raw, lookup.oldDoc);
+    const mapped = mapNames(selected);
+    for (const name of mapped) {
+      if (!newValid.includes(name)) throw lossError(name);
+    }
+    return mapped;
+  }
+
+  if (typeof raw !== 'string') return raw;
+  if (raw === '') return '';
+  const selected = selectedEnumNames(oldSpec, raw, lookup.oldDoc);
+  if (selected.length === 0) return raw;
+  const mapped = renameMap.get(selected[0]) ?? selected[0];
+  if (!newValid.includes(mapped)) throw lossError(mapped);
+  return mapped;
+}
+
+function pickDictValueHints(
+  hints: OptionRenameHint[],
+  oldKeyName: string,
+  newKeyName: string,
+  oldHadOverride: boolean,
+  newHasOverride: boolean,
+): { hints: OptionRenameHint[]; oldSlot: string[] } {
+  const oldSlot = oldHadOverride ? ['valueByKey', oldKeyName] : ['value'];
+  if (!oldHadOverride && !newHasOverride) {
+    return { hints: hints.filter((hint) => optionPathsEqual(hint.path, ['value'])), oldSlot };
+  }
+  const candidates: string[][] = [
+    ['valueByKey', newKeyName],
+    ['valueByKey', oldKeyName],
+    ['value'],
+  ];
+  for (const path of candidates) {
+    const matched = hints.filter((hint) => optionPathsEqual(hint.path, path));
+    if (matched.length > 0) return { hints: matched, oldSlot };
+  }
+  return { hints: [], oldSlot };
+}
+
+function transformDictPlainValueForSchemaChange(
+  oldType: EnumType,
+  oldField: FieldDef & DictSpec,
+  newField: FieldDef & DictSpec,
+  raw: Record<string, unknown>,
+  hints: OptionRenameHint[],
+  lookup: EnumMigrationLookup,
+): Record<string, unknown> {
+  const oldKey = oldField.key;
+  const newKey = newField.key;
+  const keyRenameMap = new Map<string, string>();
+  if (
+    oldKey.kind === 'enum' &&
+    newKey.kind === 'enum' &&
+    oldKey.source === 'inline' &&
+    newKey.source === 'inline'
+  ) {
+    for (const hint of hints) {
+      if (!optionPathsEqual(hint.path, ['key'])) continue;
+      if (!oldKey.options.includes(hint.from) || !newKey.options.includes(hint.to)) continue;
+      if (hint.from !== hint.to) keyRenameMap.set(hint.from, hint.to);
+    }
+  }
+  const oldKeyValid =
+    oldKey.kind === 'enum'
+      ? enumOptionNames(oldKey, lookup.oldDoc)
+      : [];
+  const newKeyValid = newKey.kind === 'enum' ? enumOptionNames(newKey, lookup.newDoc) : [];
+  const keyUsage =
+    oldKey.kind === 'enum' && oldKey.source === 'inline'
+      ? collectEnumSlotUsage(oldType, oldField, ['key'], lookup.oldDoc)
+      : new Map<string, number>();
+  const rebuilt: Record<string, unknown> = {};
+  for (const [oldKeyName, item] of Object.entries(raw)) {
+    const nextKeyName = keyRenameMap.get(oldKeyName) ?? oldKeyName;
+    if (newKey.kind === 'enum') {
+      if (oldKey.kind === 'enum') {
+        if (oldKeyValid.includes(oldKeyName) && !newKeyValid.includes(nextKeyName)) {
+          if (oldKey.source === 'inline' && newKey.source === 'inline') {
+            throw new LoomError(`选项「${nextKeyName}」仍被 ${keyUsage.get(oldKeyName) ?? 0} 处使用，不能删除`);
+          }
+          throw new LoomError(`字典键「${nextKeyName}」不在新选项 / 新目标选择类型中，不能修改`);
+        }
+      } else if (!newKeyValid.includes(nextKeyName)) {
+        throw new LoomError(`字典键「${nextKeyName}」不在选项中，不能修改`);
+      }
+    }
+    if (hasOwnKey(rebuilt, nextKeyName) && nextKeyName !== oldKeyName) {
+      throw new LoomError(`字典键「${nextKeyName}」已存在，不能重命名选项`);
+    }
+    const oldSpec = dictValueSpec(oldField, oldKeyName);
+    const newSpec = dictValueSpec(newField, nextKeyName);
+    let nextValue: unknown = item;
+    if (oldSpec.type === 'enum' && newSpec.type === 'enum') {
+      const oldHadOverride = hasOwnKey(oldField.valueByKey, oldKeyName);
+      const newHasOverride = hasOwnKey(newField.valueByKey, nextKeyName);
+      const picked = pickDictValueHints(hints, oldKeyName, nextKeyName, oldHadOverride, newHasOverride);
+      const usage = collectEnumSlotUsage(oldType, oldField, picked.oldSlot, lookup.oldDoc);
+      nextValue = transformEnumValueForSchemaChange(
+        oldSpec,
+        newSpec,
+        item,
+        newField.name,
+        picked.hints,
+        lookup,
+        usage,
+      );
+    }
+    setScalarKey(rebuilt as Record<string, ScalarValue>, nextKeyName, nextValue as ScalarValue);
+  }
+  return rebuilt;
+}
+
+function transformPlainFieldValueForSchemaChange(
+  oldType: EnumType,
+  oldField: FieldDef,
+  newField: FieldDef,
+  raw: unknown,
+  hints: OptionRenameHint[],
+  lookup: EnumMigrationLookup,
+): unknown {
+  if (oldField.type === 'enum' && newField.type === 'enum') {
+    const usage = collectEnumSlotUsage(oldType, oldField, [], lookup.oldDoc);
+    const slotHints = hints.filter((hint) => hint.path.length === 0);
+    return transformEnumValueForSchemaChange(oldField, newField, raw, newField.name, slotHints, lookup, usage);
+  }
+  if (oldField.type === 'array' && newField.type === 'array') {
+    if (!Array.isArray(raw)) return raw;
+    if (oldField.element.type === 'enum' && newField.element.type === 'enum') {
+      const usage = collectEnumSlotUsage(oldType, oldField, ['element'], lookup.oldDoc);
+      const slotHints = hints.filter((hint) => optionPathsEqual(hint.path, ['element']));
+      return raw.map((item) =>
+        transformEnumValueForSchemaChange(
+          oldField.element as EnumSpec,
+          newField.element as EnumSpec,
+          item,
+          newField.name,
+          slotHints,
+          lookup,
+          usage,
+        ),
+      );
+    }
+    return raw;
+  }
+  if (oldField.type === 'dict' && newField.type === 'dict') {
+    if (!isPlainObject(raw)) return raw;
+    return transformDictPlainValueForSchemaChange(oldType, oldField, newField, raw, hints, lookup);
+  }
+  return raw;
+}
+
+function transformFieldValueForSchemaChange(
+  oldType: EnumType,
+  oldField: FieldDef | undefined,
+  newField: FieldDef,
+  raw: unknown,
+  hints: OptionRenameHint[],
+  lookup: EnumMigrationLookup,
+): unknown {
+  if (!oldField) return raw;
+  if (isLocalizedField(oldField) && isLocalizedFieldValue(oldField, raw, lookup.oldDoc)) {
+    if (isLocalizedField(newField)) {
+      let changed = false;
+      const out: Record<string, unknown> = {};
+      for (const [language, languageValue] of Object.entries(raw)) {
+        const nextValue = transformPlainFieldValueForSchemaChange(
+          oldType,
+          oldField,
+          newField,
+          languageValue,
+          hints,
+          lookup,
+        );
+        if (nextValue !== languageValue) changed = true;
+        out[language] = nextValue;
+      }
+      return changed ? out : raw;
+    }
+    const selected = localizedValueFor(oldField, raw, lookup.oldDoc);
+    return transformPlainFieldValueForSchemaChange(oldType, oldField, newField, selected, hints, lookup);
+  }
+  return transformPlainFieldValueForSchemaChange(oldType, oldField, newField, raw, hints, lookup);
+}
+
+/** 将设置面板给的选项改名提示按「旧字段名」归组（也兼容面板传新字段名）。 */
+function groupOptionHintsByOldField(
+  oldType: EnumType,
+  renames: Map<string, string>,
+  hints: OptionRenameHint[] | undefined,
+): Map<string, OptionRenameHint[]> {
+  const grouped = new Map<string, OptionRenameHint[]>();
+  if (!Array.isArray(hints)) return grouped;
+  for (const hint of hints) {
+    if (!hint || typeof hint !== 'object') continue;
+    const rawField = typeof hint.field === 'string' ? hint.field.trim() : '';
+    const from = typeof hint.from === 'string' ? hint.from.trim() : '';
+    const to = typeof hint.to === 'string' ? hint.to.trim() : '';
+    if (!rawField || !from || !to || from === to) continue;
+    let oldField = oldType.fields.find((field) => field.name === rawField);
+    if (!oldField) {
+      oldField = oldType.fields.find((field) => (renames.get(field.name) ?? field.name) === rawField);
+    }
+    if (!oldField) continue;
+    const path = Array.isArray(hint.path) ? hint.path.filter((item): item is string => typeof item === 'string') : [];
+    const list = grouped.get(oldField.name) ?? [];
+    if (list.some((item) => optionPathsEqual(item.path, path) && item.from === from && item.to === to)) continue;
+    list.push({ field: oldField.name, path, from, to });
+    grouped.set(oldField.name, list);
+  }
+  return grouped;
+}
+
 export function updateEnumType(state: EditorSnapshot, typeName: string, meta: EnumTypeMeta): MutationResult {
   const oldType = getType(state.doc, typeName);
-  if (!oldType) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!oldType) throw new LoomError(`选择类型「${typeName}」不存在`);
   const sanitized = sanitizeMeta(meta);
   const localization = normalizeLocalization(state.doc.localization);
 
   const nextName = sanitized.name;
   const builtin = oldType.builtin || isBuiltinTypeName(typeName);
-  if (builtin && nextName !== typeName) throw new LoomError('内置枚举类型不能改名');
+  if (builtin && nextName !== typeName) throw new LoomError('内置选择类型不能改名');
 
-  // 0. 分类枚举迁移：自定义类型重命名且 `${旧名}类型` 存在、可安全改名时同步迁移。
-  let classifierRename: { from: string; to: string } | null = null;
-  if (!builtin && nextName !== typeName) {
-    const oldClassifierName = classifierTypeNameFor(typeName);
-    const newClassifierName = classifierTypeNameFor(nextName);
-    const oldClassifier = getType(state.doc, oldClassifierName);
-    if (
-      oldClassifier &&
-      !oldClassifier.builtin &&
-      oldClassifierName !== nextName &&
-      oldClassifierName !== newClassifierName &&
-      newClassifierName.length <= 60 &&
-      !CONTROL_CHAR_PATTERN.test(newClassifierName) &&
-      !getType(state.doc, newClassifierName)
-    ) {
-      classifierRename = { from: oldClassifierName, to: newClassifierName };
-    }
-  }
-
-  // 校验用类型视图：分类枚举先改名；被编辑类型保留旧名由 editingTypeName 排除重名。
-  const validationTypes = state.doc.types.map((type) => {
-    if (classifierRename && type.name === classifierRename.from) return { ...type, name: classifierRename.to };
-    return type;
-  });
-  const draftFields = sanitized.fields.map((field) =>
-    classifierRename ? migrateFieldTargetType(field, classifierRename.from, classifierRename.to) : field,
-  );
-  const prep = preparePrimaryClassifier(draftFields, nextName, sanitized.primary, builtin, validationTypes);
+  // 0. 校验：自定义 primary 的「类型」字段先规范化为内联单选（不再创建分类选择类型）。
+  const validationTypes = state.doc.types;
+  const prep = preparePrimaryCategory(sanitized.fields, sanitized.primary, builtin);
   const validationMeta: EnumTypeMeta = { ...sanitized, fields: prep.fields };
   const validationDoc: LoomDoc = {
     ...state.doc,
     localization,
-    types: prep.newClassifierType ? [...validationTypes, prep.newClassifierType] : validationTypes,
+    types: validationTypes,
   };
   validateEnumTypeMeta(validationDoc, validationMeta, typeName);
 
   const oldRequired = oldType.fields.filter((field) => field.required);
   const canonicalType = builtin ? createBuiltinType(typeName) : null;
   for (const requiredField of oldRequired) {
-    const nextField = sanitized.fields.find((field) => field.name === requiredField.name);
+    const nextField = validationMeta.fields.find((field) => field.name === requiredField.name);
     if (!nextField) throw new LoomError(`内置字段「${requiredField.name}」不能删除或改名`);
     if (nextField.type !== requiredField.type) throw new LoomError(`内置字段「${requiredField.name}」不能改变类型`);
     const canonicalField = canonicalType?.fields.find((field) => field.name === requiredField.name);
-    if (
-      canonicalField?.type === 'enum' &&
-      nextField.type === 'enum' &&
-      nextField.enumType !== canonicalField.enumType
-    ) {
-      throw new LoomError(`内置字段「${requiredField.name}」不能改变目标枚举类型`);
+    if (canonicalField?.type === 'enum') {
+      if (canonicalField.source === 'inline') {
+        if (
+          nextField.type !== 'enum' ||
+          nextField.source !== 'inline' ||
+          nextField.multiple !== false ||
+          nextField.enumType !== ''
+        ) {
+          throw new LoomError(`内置分类字段「${canonicalField.name}」必须保持内联单选`);
+        }
+      } else if (nextField.type === 'enum' && nextField.enumType !== canonicalField.enumType) {
+        throw new LoomError(`内置字段「${requiredField.name}」不能改变目标选择类型`);
+      }
     }
   }
 
   const renames = inferFieldRenames(
     oldType.fields,
-    sanitized.fields,
+    validationMeta.fields,
     sanitized.fieldRenames,
   );
   const reverseRenames = new Map<string, string>();
   for (const [oldName, newName] of renames.entries()) reverseRenames.set(newName, oldName);
+  const optionHintsByOldField = groupOptionHintsByOldField(oldType, renames, sanitized.optionRenames);
 
-  // 1. 迁移字段目标类型名（类型重命名 + 分类枚举重命名）并重命名类型本身。
+  // 1. 迁移字段目标类型名（类型重命名）并重命名类型本身。
   let workingTypes = state.doc.types.map((type) => {
     let fields = type.fields;
     if (nextName !== typeName) {
       fields = fields.map((field) => migrateFieldTargetType(field, typeName, nextName));
     }
-    if (classifierRename) {
-      fields = fields.map((field) => migrateFieldTargetType(field, classifierRename!.from, classifierRename!.to));
-    }
     let nextTypeName = type.name;
     if (nextName !== typeName && type.name === typeName) nextTypeName = nextName;
-    else if (classifierRename && type.name === classifierRename.from) nextTypeName = classifierRename.to;
     if (nextTypeName === type.name && fields === type.fields) return type;
     return { ...type, name: nextTypeName, fields };
   });
-  if (prep.newClassifierType) {
-    workingTypes = [...workingTypes, clonePlain(prep.newClassifierType)];
-  }
 
   // 2. 新字段定义（保留内置必需标记、强制 string 字段 localized）。
   const canonicalRequiredNames = new Set(
@@ -1549,7 +2006,6 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   const migratedFields: FieldDef[] = validationMeta.fields.map((field) => {
     let nextField = field;
     if (nextName !== typeName) nextField = migrateFieldTargetType(nextField, typeName, nextName);
-    if (classifierRename) nextField = migrateFieldTargetType(nextField, classifierRename.from, classifierRename.to);
     return nextField;
   });
   const nextFields: FieldDef[] = migratedFields.map((field) => {
@@ -1567,6 +2023,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   };
   workingTypes = workingTypes.map((type) => {
     if (type.name !== nextName) return type;
+    const lookup: EnumMigrationLookup = { oldDoc: state.doc, newDoc: newDocBase };
     const elements: Record<string, LoomElement> = {};
     for (const [elementName, element] of Object.entries(type.elements)) {
       const values: Record<string, FieldValue> = {};
@@ -1576,7 +2033,16 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
         const oldField = oldType.fields.find((item) => item.name === sourceName);
         const hadOldValue = oldField !== undefined && element.values[sourceName] !== undefined;
         if (hadOldValue) {
-          values[field.name] = migrateOldValueToField(oldField, field, element.values[sourceName], newDocBase);
+          // 先按选项改名提示 / 多选↔单选迁移已有值（丢值场景在这里抛错拒绝），再走常规规范化。
+          const migratedRaw = transformFieldValueForSchemaChange(
+            oldType,
+            oldField,
+            field,
+            element.values[sourceName],
+            optionHintsByOldField.get(oldField.name) ?? [],
+            lookup,
+          );
+          values[field.name] = migrateOldValueToField(oldField, field, migratedRaw, newDocBase);
         } else {
           values[field.name] = clonePlain(fieldDefaultValue(field, newDocBase));
         }
@@ -1618,10 +2084,9 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
     type.name === nextName ? { ...type, cardFields: cardFields.length ? cardFields : [] } : type,
   );
 
-  // 4. 更新所有页 / 表格：类型改名 + 分类枚举改名 + 字段改名。
+  // 4. 更新所有页 / 表格：类型改名 + 字段改名。
   const renamedTypes = new Map<string, string>();
   if (nextName !== typeName) renamedTypes.set(typeName, nextName);
-  if (classifierRename) renamedTypes.set(classifierRename.from, classifierRename.to);
   const mapTypeName = (name: string): string => renamedTypes.get(name) ?? name;
   const nextSheets = state.layout.sheets.map((sheet) => {
     let visible = sheet.visible;
@@ -1678,8 +2143,8 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
 
 export function deleteEnumType(state: EditorSnapshot, typeName: string): MutationResult {
   const type = getType(state.doc, typeName);
-  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
-  if (type.builtin || isBuiltinTypeName(typeName)) throw new LoomError(`内置枚举类型「${typeName}」不能删除`);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
+  if (type.builtin || isBuiltinTypeName(typeName)) throw new LoomError(`内置选择类型「${typeName}」不能删除`);
 
   let refCount = 0;
   for (const other of state.doc.types) {
@@ -1696,7 +2161,7 @@ export function deleteEnumType(state: EditorSnapshot, typeName: string): Mutatio
       }
     }
   }
-  if (refCount > 0) throw new LoomError(`枚举类型「${typeName}」仍被 ${refCount} 个字段引用，先移除引用再删除`);
+  if (refCount > 0) throw new LoomError(`选择类型「${typeName}」仍被 ${refCount} 个字段引用，先移除引用再删除`);
 
   const nextTypes = state.doc.types.filter((item) => item.name !== typeName);
   const nextSheets = state.layout.sheets.map((sheet) => {
@@ -1728,6 +2193,213 @@ export function deleteEnumType(state: EditorSnapshot, typeName: string): Mutatio
     layout: { ...state.layout, sheets: nextSheets, ui: { ...state.layout.ui, activeType } },
   };
   return { state: reconcileEditor(nextState) };
+}
+
+/* ── 内联选项增删改排序（资源分类等字段级选项） ───────────── */
+
+function requireInlineEnumField(
+  state: EditorSnapshot,
+  typeName: string,
+  fieldName: string,
+): { type: EnumType; field: FieldDef & EnumSpec } {
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
+  const field = getField(type, fieldName);
+  if (!field) throw new LoomError(`字段「${fieldName}」不存在`);
+  if (field.type !== 'enum' || field.source !== 'inline') {
+    throw new LoomError(`字段「${fieldName}」不是内联选择字段`);
+  }
+  return { type, field };
+}
+
+function replaceFieldSpec(
+  state: EditorSnapshot,
+  typeName: string,
+  fieldName: string,
+  updater: (field: FieldDef & EnumSpec) => FieldDef,
+): EditorSnapshot {
+  const nextTypes = state.doc.types.map((type) => {
+    if (type.name !== typeName) return type;
+    const nextFields = type.fields.map((field) => {
+      if (field.name !== fieldName) return field;
+      return updater(field as FieldDef & EnumSpec);
+    });
+    return { ...type, fields: nextFields };
+  });
+  return reconcileEditor({ doc: { ...state.doc, types: nextTypes }, layout: state.layout });
+}
+
+/**
+ * 给顶层内联选择字段新增一个选项（分类等）。
+ * `index` 省略 = 追加到末尾；合法范围 0..options.length。
+ */
+export function addEnumOption(
+  state: EditorSnapshot,
+  typeName: string,
+  fieldName: string,
+  option: string,
+  index?: number,
+): MutationResult {
+  const { field } = requireInlineEnumField(state, typeName, fieldName);
+  const error = checkChoiceOptionText(option);
+  if (error) throw new LoomError(error);
+  const text = option.trim();
+  if (field.options.includes(text)) throw new LoomError(`选项「${text}」已存在`);
+  let at = field.options.length;
+  if (index !== undefined) {
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index > field.options.length) {
+      throw new LoomError('选项位置不合法');
+    }
+    at = index;
+  }
+  const nextState = replaceFieldSpec(state, typeName, fieldName, (current) => {
+    const options = current.options.slice();
+    options.splice(at, 0, text);
+    return { ...current, options };
+  });
+  return { state: nextState };
+}
+
+function migrateEnumOptionInPlainValue(spec: EnumSpec, raw: unknown, from: string, to: string): unknown {
+  if (spec.multiple) {
+    if (!Array.isArray(raw)) return raw;
+    let changed = false;
+    const mapped: unknown[] = [];
+    for (const item of raw) {
+      const next = item === from ? to : item;
+      if (next !== item) changed = true;
+      if (!mapped.includes(next)) mapped.push(next);
+    }
+    return changed ? mapped : raw;
+  }
+  return raw === from ? to : raw;
+}
+
+/**
+ * 重命名顶层内联选择字段的选项：同步迁移该类型所有元素值（含多选数组、多语言各语言值）
+ * 与字段 default。选项不存在 / 新名非法或重名抛 LoomError。
+ */
+export function renameEnumOption(
+  state: EditorSnapshot,
+  typeName: string,
+  fieldName: string,
+  from: string,
+  to: string,
+): MutationResult {
+  const { type, field } = requireInlineEnumField(state, typeName, fieldName);
+  const fromName = typeof from === 'string' ? from.trim() : '';
+  if (!fromName || !field.options.includes(fromName)) throw new LoomError(`选项「${fromName}」不存在`);
+  const error = checkChoiceOptionText(to);
+  if (error) throw new LoomError(error);
+  const toName = to.trim();
+  if (toName === fromName) return { state };
+  if (field.options.includes(toName)) throw new LoomError(`选项「${toName}」已存在，不能重命名`);
+
+  const spec: FieldDef & EnumSpec = { ...field, options: field.options.map((item) => (item === fromName ? toName : item)) };
+  const nextDefault = migrateEnumOptionInPlainValue(spec, spec.default, fromName, toName);
+  const nextSpec: FieldDef & EnumSpec = { ...spec, default: nextDefault as string | string[] };
+
+  const nextElements: Record<string, LoomElement> = {};
+  for (const [elementName, element] of Object.entries(type.elements)) {
+    const raw = element.values?.[fieldName];
+    let nextRaw: unknown = raw;
+    if (isLocalizedField(nextSpec) && isLocalizedFieldValue(nextSpec, raw, state.doc)) {
+      let changed = false;
+      const rebuilt: Record<string, unknown> = {};
+      for (const [language, languageValue] of Object.entries(raw)) {
+        const nextValue = migrateEnumOptionInPlainValue(nextSpec, languageValue, fromName, toName);
+        if (nextValue !== languageValue) changed = true;
+        rebuilt[language] = nextValue;
+      }
+      if (changed) nextRaw = rebuilt;
+    } else {
+      nextRaw = migrateEnumOptionInPlainValue(nextSpec, raw, fromName, toName);
+    }
+    if (nextRaw === raw) {
+      nextElements[elementName] = element;
+    } else {
+      nextElements[elementName] = {
+        ...element,
+        values: { ...element.values, [fieldName]: nextRaw as FieldValue },
+      };
+    }
+  }
+
+  const nextTypes = state.doc.types.map((item) => {
+    if (item.name !== typeName) return item;
+    return {
+      ...item,
+      fields: item.fields.map((current) => (current.name === fieldName ? nextSpec : current)),
+      elements: nextElements,
+      elementOrder: orderedElementNames(item),
+    };
+  });
+  const nextState = reconcileEditor({ doc: { ...state.doc, types: nextTypes }, layout: state.layout });
+  return { state: nextState };
+}
+
+/**
+ * 删除顶层内联选择字段的一个选项；若仍被任何元素值或字段默认值使用则拒绝并报错。
+ * 计数：每个元素（多语言 / 多选值只算一次）最多 1 处，字段 default 使用再 +1。
+ */
+export function removeEnumOption(
+  state: EditorSnapshot,
+  typeName: string,
+  fieldName: string,
+  option: string,
+): MutationResult {
+  const { type, field } = requireInlineEnumField(state, typeName, fieldName);
+  const optionName = typeof option === 'string' ? option.trim() : '';
+  if (!optionName || !field.options.includes(optionName)) throw new LoomError(`选项「${optionName}」不存在`);
+
+  let usage = 0;
+  const usesOption = (raw: unknown): boolean => {
+    const contexts = localizedContexts(field, raw, state.doc);
+    for (const context of contexts) {
+      if (selectedEnumNames(field, context, state.doc).includes(optionName)) return true;
+    }
+    return false;
+  };
+  for (const element of Object.values(type.elements)) {
+    if (usesOption(element.values?.[fieldName])) usage += 1;
+  }
+  if (selectedEnumNames(field, field.default, state.doc).includes(optionName)) usage += 1;
+  if (usage > 0) throw new LoomError(`选项「${optionName}」仍被 ${usage} 处使用，不能删除`);
+
+  const nextState = replaceFieldSpec(state, typeName, fieldName, (current) => ({
+    ...current,
+    options: current.options.filter((item) => item !== optionName),
+  }));
+  return { state: nextState };
+}
+
+/** 重排顶层内联选择字段的选项：`orderedOptions` 必须是当前 options 的完整排列。 */
+export function reorderEnumOptions(
+  state: EditorSnapshot,
+  typeName: string,
+  fieldName: string,
+  orderedOptions: string[],
+): MutationResult {
+  const { field } = requireInlineEnumField(state, typeName, fieldName);
+  if (!Array.isArray(orderedOptions) || orderedOptions.length !== field.options.length) {
+    throw new LoomError('选项顺序必须是当前选项的完整排列');
+  }
+  const seen = new Set<string>();
+  const nextOptions: string[] = [];
+  for (const item of orderedOptions) {
+    if (typeof item !== 'string') throw new LoomError('选项顺序必须是当前选项的完整排列');
+    const text = item.trim();
+    if (!field.options.includes(text) || seen.has(text)) {
+      throw new LoomError('选项顺序必须是当前选项的完整排列');
+    }
+    seen.add(text);
+    nextOptions.push(text);
+  }
+  const nextState = replaceFieldSpec(state, typeName, fieldName, (current) => ({
+    ...current,
+    options: nextOptions,
+  }));
+  return { state: nextState };
 }
 
 /* ── 标签页与表格 ─────────────────────────────────────────── */
@@ -1780,7 +2452,7 @@ export function reorderSheets(state: EditorSnapshot, orderedIds: string[]): Edit
 }
 
 /**
- * 按给定顺序重排枚举类型（去重、忽略不存在的名字，未列出的类型按原顺序追加）。
+ * 按给定顺序重排选择类型（去重、忽略不存在的名字，未列出的类型按原顺序追加）。
  * 只改 doc.types；layout.visible / positions / tables 等编辑器元数据原样保留。
  */
 export function reorderTypes(state: EditorSnapshot, orderedNames: string[]): EditorSnapshot {
@@ -1807,7 +2479,7 @@ export function reorderTypes(state: EditorSnapshot, orderedNames: string[]): Edi
 }
 
 /**
- * 按给定顺序重排某个枚举类型的元素（去重、忽略不存在的名字，未列出的元素按原顺序追加）。
+ * 按给定顺序重排某个选择类型的元素（去重、忽略不存在的名字，未列出的元素按原顺序追加）。
  * 只改 type.elementOrder；layout.visible / positions 等编辑器元数据原样保留。
  */
 export function reorderElementsInType(
@@ -1816,7 +2488,7 @@ export function reorderElementsInType(
   orderedNames: string[],
 ): EditorSnapshot {
   const type = getType(state.doc, typeName);
-  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
   const nextOrder = sanitizeOrder(orderedNames, orderedElementNames(type));
   if (arrayEqual(nextOrder, type.elementOrder)) return state;
   const nextTypes = state.doc.types.map((item) =>
@@ -1870,10 +2542,10 @@ export function updateLocalization(
   return { state: reconcileEditor({ doc: reconciled, layout: state.layout }) };
 }
 
-/** 设置 / 清除枚举类型图标（null 表示清除）。 */
+/** 设置 / 清除选择类型图标（null 表示清除）。 */
 export function setTypeIcon(state: EditorSnapshot, typeName: string, icon: IconRef | null): MutationResult {
   const type = getType(state.doc, typeName);
-  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
   const normalized = icon === null ? undefined : normalizeIconRef(icon);
   if (icon !== null && !normalized) throw new LoomError('图标配置不合法');
   const nextTypes = state.doc.types.map((item) =>
@@ -1892,7 +2564,7 @@ export function setElementIcon(
   icon: IconRef | null,
 ): MutationResult {
   const type = getType(state.doc, typeName);
-  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
   if (!hasOwnKey(type.elements, name)) throw new LoomError(`元素「${name}」不存在`);
   const normalized = icon === null ? undefined : normalizeIconRef(icon);
   if (icon !== null && !normalized) throw new LoomError('图标配置不合法');
@@ -1920,7 +2592,7 @@ export function createTable(
 ): { state: EditorSnapshot; tableId: string } {
   requireSheet(state, sheetId);
   const type = getType(state.doc, typeName);
-  if (!type) throw new LoomError(`枚举类型「${typeName}」不存在`);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
   const table: TableState = {
     id: uid('t'),
     enumType: typeName,
@@ -2229,7 +2901,7 @@ function collectWritesForHolder(
 ): Omit<ReferenceWrite, 'id'>[] {
   const writes: Omit<ReferenceWrite, 'id'>[] = [];
   for (const field of holderType.fields) {
-    if (field.type === 'enum' && field.enumType === referenced.type) {
+    if (field.type === 'enum' && field.source === 'reference' && field.enumType === referenced.type) {
       writes.push({
         holder,
         referenced,
@@ -2240,7 +2912,12 @@ function collectWritesForHolder(
       });
       continue;
     }
-    if (field.type === 'array' && field.element.type === 'enum' && field.element.enumType === referenced.type) {
+    if (
+      field.type === 'array' &&
+      field.element.type === 'enum' &&
+      field.element.source === 'reference' &&
+      field.element.enumType === referenced.type
+    ) {
       writes.push({
         holder,
         referenced,
@@ -2251,7 +2928,12 @@ function collectWritesForHolder(
       });
       continue;
     }
-    if (field.type === 'dict' && field.key.kind === 'enum' && field.key.enumType === referenced.type) {
+    if (
+      field.type === 'dict' &&
+      field.key.kind === 'enum' &&
+      field.key.source === 'reference' &&
+      field.key.enumType === referenced.type
+    ) {
       writes.push({
         holder,
         referenced,
@@ -2282,7 +2964,7 @@ export function listReferenceWrites(doc: LoomDoc, source: ElementRef, target: El
 
 export function applyReferenceWrite(state: EditorSnapshot, write: ReferenceWrite): MutationResult {
   const holderType = getType(state.doc, write.holder.type);
-  if (!holderType) throw new LoomError(`枚举类型「${write.holder.type}」不存在`);
+  if (!holderType) throw new LoomError(`选择类型「${write.holder.type}」不存在`);
   const element = holderType.elements[write.holder.name];
   if (!element) throw new LoomError(`元素「${write.holder.name}」不存在`);
   const field = getField(holderType, write.field);
@@ -2293,37 +2975,80 @@ export function applyReferenceWrite(state: EditorSnapshot, write: ReferenceWrite
   }
 
   if (write.kind === 'enum') {
-    if (field.type !== 'enum' || field.enumType !== write.referenced.type) {
+    if (field.type !== 'enum' || field.source !== 'reference' || field.enumType !== write.referenced.type) {
       throw new LoomError('引用写入与字段类型不匹配');
+    }
+    if (field.multiple) {
+      // 多选引用：读取当前值并追加目标元素名（去重）；多语言字段写入显示语言。
+      const currentRaw = element.values[field.name];
+      const localization = normalizeLocalization(state.doc.localization);
+      const appendName = (list: unknown): string[] => {
+        const current = Array.isArray(list)
+          ? list.filter((item): item is string => typeof item === 'string').slice()
+          : [];
+        if (!current.includes(write.referenced.name)) current.push(write.referenced.name);
+        return current;
+      };
+      if (isLocalizedField(field)) {
+        const resolved = localizedValueFor(field, currentRaw, state.doc, localization.displayLanguage);
+        const nextValue = withLocalizedValue(
+          field,
+          currentRaw,
+          state.doc,
+          localization.displayLanguage,
+          appendName(resolved),
+        );
+        return setFieldValue(state, write.holder, write.field, nextValue);
+      }
+      return setFieldValue(state, write.holder, write.field, appendName(currentRaw));
     }
     return setFieldValue(state, write.holder, write.field, write.referenced.name);
   }
 
   if (write.kind === 'array-element') {
-    if (field.type !== 'array' || field.element.type !== 'enum' || field.element.enumType !== write.referenced.type) {
+    if (
+      field.type !== 'array' ||
+      field.element.type !== 'enum' ||
+      field.element.source !== 'reference' ||
+      field.element.enumType !== write.referenced.type
+    ) {
       throw new LoomError('引用写入与字段类型不匹配');
     }
+    const elementSpec = field.element;
+    const refName = write.referenced.name;
+    const appendToArray = (list: unknown): ScalarValue[] => {
+      const current = Array.isArray(list) ? (list.slice() as ScalarValue[]) : [];
+      if (elementSpec.multiple) {
+        // 数组元素本身是多选引用：每个元素是 string[]，不存在任何位置时追加单元素数组。
+        const exists = current.some((item) => Array.isArray(item) && item.includes(refName));
+        if (!exists) current.push([refName]);
+      } else if (!current.includes(refName)) {
+        current.push(refName);
+      }
+      return current;
+    };
     const currentRaw = element.values[field.name];
     const localization = normalizeLocalization(state.doc.localization);
     if (isLocalizedField(field)) {
       const resolved = localizedValueFor(field, currentRaw, state.doc, localization.displayLanguage);
-      const current = Array.isArray(resolved) ? (resolved as ScalarValue[]).slice() : [];
-      if (!current.includes(write.referenced.name)) current.push(write.referenced.name);
       const nextValue = withLocalizedValue(
         field,
         currentRaw,
         state.doc,
         localization.displayLanguage,
-        current,
+        appendToArray(resolved),
       );
       return setFieldValue(state, write.holder, write.field, nextValue);
     }
-    const current = Array.isArray(currentRaw) ? currentRaw.slice() : [];
-    if (!current.includes(write.referenced.name)) current.push(write.referenced.name);
-    return setFieldValue(state, write.holder, write.field, current);
+    return setFieldValue(state, write.holder, write.field, appendToArray(currentRaw));
   }
 
-  if (field.type !== 'dict' || field.key.kind !== 'enum' || field.key.enumType !== write.referenced.type) {
+  if (
+    field.type !== 'dict' ||
+    field.key.kind !== 'enum' ||
+    field.key.source !== 'reference' ||
+    field.key.enumType !== write.referenced.type
+  ) {
     throw new LoomError('引用写入与字段类型不匹配');
   }
   const key = write.referenced.name;
@@ -2371,12 +3096,35 @@ function buildCopiedPlainValue(
   doc: LoomDoc,
 ): ScalarValue | ScalarValue[] | Record<string, ScalarValue> {
   if (field.type === 'enum') {
+    if (field.source !== 'reference') {
+      // 内联选项与目标类型无关：复制即深拷贝值，不重定向名称。
+      if (field.multiple) return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string').slice() : [];
+      return typeof raw === 'string' ? raw : '';
+    }
+    if (field.multiple) {
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => redirectEnumReference(item, field.enumType, copyMap));
+    }
     return typeof raw === 'string' ? redirectEnumReference(raw, field.enumType, copyMap) : '';
   }
   if (field.type === 'array') {
     const list = Array.isArray(raw) ? raw : [];
     const elementSpec = field.element;
     if (elementSpec.type === 'enum') {
+      if (elementSpec.source !== 'reference') {
+        return list.map((item) => (Array.isArray(item) ? item.slice() : item));
+      }
+      if (elementSpec.multiple) {
+        return list.map((item) =>
+          Array.isArray(item)
+            ? item.map((name) =>
+                typeof name === 'string' ? redirectEnumReference(name, elementSpec.enumType, copyMap) : name,
+              )
+            : item,
+        );
+      }
       return list.map((item) => (typeof item === 'string' ? redirectEnumReference(item, elementSpec.enumType, copyMap) : item));
     }
     // 向量等对象值必须深拷贝，避免副本与原元素共享同一分量对象。
@@ -2385,13 +3133,24 @@ function buildCopiedPlainValue(
   if (field.type === 'dict') {
     const source = isPlainObject(raw) ? raw : {};
     const rebuilt: Record<string, ScalarValue> = {};
-    const keyTarget = field.key.kind === 'enum' ? field.key.enumType : null;
+    const keyTarget =
+      field.key.kind === 'enum' && field.key.source === 'reference' ? field.key.enumType : null;
     for (const [key, item] of Object.entries(source)) {
       const nextKey = keyTarget ? redirectEnumReference(key, keyTarget, copyMap) : key;
       const spec = dictValueSpec(field, key);
       let nextValue: unknown = item;
-      if (spec.type === 'enum' && typeof item === 'string') {
-        nextValue = redirectEnumReference(item, spec.enumType, copyMap);
+      if (spec.type === 'enum' && spec.source === 'reference') {
+        if (spec.multiple) {
+          nextValue = Array.isArray(item)
+            ? item.map((name) =>
+                typeof name === 'string' ? redirectEnumReference(name, spec.enumType, copyMap) : name,
+              )
+            : item;
+        } else if (typeof item === 'string') {
+          nextValue = redirectEnumReference(item, spec.enumType, copyMap);
+        }
+      } else if (spec.type === 'enum' && spec.source === 'inline' && Array.isArray(item)) {
+        nextValue = item.slice();
       } else if (spec.type === 'vector3') {
         nextValue = clonePlain(item);
       }
@@ -2443,19 +3202,50 @@ function bindBoundaryArrayValue(
   raw: unknown,
   copyMap: Map<string, string>,
 ): unknown {
-  if (!Array.isArray(raw) || field.element.type !== 'enum') return raw;
+  if (
+    !Array.isArray(raw) ||
+    field.element.type !== 'enum' ||
+    field.element.source !== 'reference'
+  ) {
+    return raw;
+  }
+  const enumSpec = field.element;
   const nextArray = raw.slice();
   const added = new Set<string>();
   let changed = false;
-  for (const item of raw) {
-    if (typeof item !== 'string') continue;
-    const newName = copyMap.get(elementRefKey({ type: field.element.enumType, name: item }));
-    if (!newName || added.has(newName) || nextArray.includes(newName)) continue;
-    const position = nextArray.indexOf(item);
-    if (position >= 0) nextArray.splice(position + 1, 0, newName);
-    else nextArray.push(newName);
-    added.add(newName);
-    changed = true;
+  if (enumSpec.multiple) {
+    // 多选数组元素：在每个包含旧名的多选组内，把副本名插到旧名之后（去重；不新建组）。
+    // 去重只按组内判断：同一旧目标出现在多个组时，每个组都应各自接入副本。
+    for (let index = 0; index < raw.length; index += 1) {
+      const item = raw[index];
+      if (!Array.isArray(item)) continue;
+      const group = item.slice() as ScalarValue[];
+      let groupChanged = false;
+      for (const name of item) {
+        if (typeof name !== 'string') continue;
+        const newName = copyMap.get(elementRefKey({ type: enumSpec.enumType, name }));
+        if (!newName || group.includes(newName)) continue;
+        const position = group.indexOf(name);
+        if (position >= 0) group.splice(position + 1, 0, newName);
+        else group.push(newName);
+        groupChanged = true;
+      }
+      if (groupChanged) {
+        nextArray[index] = group;
+        changed = true;
+      }
+    }
+  } else {
+    for (const item of raw) {
+      if (typeof item !== 'string') continue;
+      const newName = copyMap.get(elementRefKey({ type: enumSpec.enumType, name: item }));
+      if (!newName || added.has(newName) || nextArray.includes(newName)) continue;
+      const position = nextArray.indexOf(item);
+      if (position >= 0) nextArray.splice(position + 1, 0, newName);
+      else nextArray.push(newName);
+      added.add(newName);
+      changed = true;
+    }
   }
   return changed ? nextArray : raw;
 }
@@ -2466,7 +3256,7 @@ function bindBoundaryDictValue(
   copyMap: Map<string, string>,
 ): unknown {
   if (!isPlainObject(raw)) return raw;
-  if (field.key.kind !== 'enum') return raw;
+  if (field.key.kind !== 'enum' || field.key.source !== 'reference') return raw;
   const rebuilt: Record<string, ScalarValue> = {};
   let localChanged = false;
   for (const [key, item] of Object.entries(raw)) {
@@ -2873,15 +3663,59 @@ function repairScalarSpec(
   }
 
   if (rawType === 'enum') {
+    const multiple = input.multiple === true;
+    if (input.source === 'inline') {
+      const options = normalizeChoiceOptions(input.options);
+      const validSet = new Set(options);
+      let defaultOut: string | string[];
+      if (multiple) {
+        const rawDefault = Array.isArray(input.default) ? input.default : [];
+        const out: string[] = [];
+        for (const item of rawDefault) {
+          if (typeof item !== 'string' || !validSet.has(item) || out.includes(item)) continue;
+          out.push(item);
+        }
+        defaultOut = out;
+      } else {
+        defaultOut = typeof input.default === 'string' && validSet.has(input.default) ? input.default : '';
+      }
+      const spec: EnumSpec = {
+        type: 'enum',
+        source: 'inline',
+        enumType: '',
+        multiple,
+        options,
+        autoExtend: false,
+        allowCycle: true,
+        direction: 'out',
+        default: defaultOut,
+      };
+      return spec;
+    }
     let enumType = typeof input.enumType === 'string' ? input.enumType : '';
     if (!knownTypeNames.has(enumType)) enumType = knownTypeNames.has(ownerTypeName) ? ownerTypeName : firstTypeName;
+    let defaultOut: string | string[];
+    if (multiple) {
+      const rawDefault = Array.isArray(input.default) ? input.default : [];
+      const out: string[] = [];
+      for (const item of rawDefault) {
+        if (typeof item !== 'string' || !item || out.includes(item)) continue;
+        out.push(item);
+      }
+      defaultOut = out;
+    } else {
+      defaultOut = typeof input.default === 'string' ? input.default : '';
+    }
     const spec: EnumSpec = {
       type: 'enum',
+      source: 'reference',
       enumType,
+      multiple,
+      options: [],
       autoExtend: typeof input.autoExtend === 'boolean' ? input.autoExtend : true,
       allowCycle: typeof input.allowCycle === 'boolean' ? input.allowCycle : true,
       direction: input.direction === 'in' ? 'in' : 'out',
-      default: typeof input.default === 'string' ? input.default : '',
+      default: defaultOut,
     };
     return spec;
   }
@@ -2973,6 +3807,9 @@ function isRepairableScalarValue(spec: ScalarSpec, value: unknown): value is Sca
     }
     return true;
   }
+  if (spec.type === 'enum' && spec.multiple === true) {
+    return Array.isArray(value) && value.every((item) => typeof item === 'string');
+  }
   return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean';
 }
 
@@ -2999,17 +3836,31 @@ function repairFieldDef(
     const rawKey = isPlainObject(raw.key) ? raw.key : {};
     let key: DictKeySpec;
     if (rawKey.kind === 'enum') {
-      let enumType = typeof rawKey.enumType === 'string' ? rawKey.enumType : '';
-      if (!knownTypeNames.has(enumType)) {
-        enumType = knownTypeNames.has(ownerTypeName) ? ownerTypeName : firstTypeName;
+      if (rawKey.source === 'inline') {
+        key = {
+          kind: 'enum',
+          source: 'inline',
+          enumType: '',
+          options: normalizeChoiceOptions(rawKey.options),
+          autoExtend: false,
+          allowCycle: true,
+          direction: 'out',
+        };
+      } else {
+        let enumType = typeof rawKey.enumType === 'string' ? rawKey.enumType : '';
+        if (!knownTypeNames.has(enumType)) {
+          enumType = knownTypeNames.has(ownerTypeName) ? ownerTypeName : firstTypeName;
+        }
+        key = {
+          kind: 'enum',
+          source: 'reference',
+          enumType,
+          options: [],
+          autoExtend: typeof rawKey.autoExtend === 'boolean' ? rawKey.autoExtend : true,
+          allowCycle: typeof rawKey.allowCycle === 'boolean' ? rawKey.allowCycle : true,
+          direction: rawKey.direction === 'in' ? 'in' : 'out',
+        };
       }
-      key = {
-        kind: 'enum',
-        enumType,
-        autoExtend: typeof rawKey.autoExtend === 'boolean' ? rawKey.autoExtend : true,
-        allowCycle: typeof rawKey.allowCycle === 'boolean' ? rawKey.allowCycle : true,
-        direction: rawKey.direction === 'in' ? 'in' : 'out',
-      };
     } else {
       key = { kind: 'string' };
     }
@@ -3053,7 +3904,12 @@ function applyRepairedLocalized(field: FieldDef, raw: Record<string, unknown>): 
 
 function cleanScalarSpecDefault(spec: ScalarSpec, doc: LoomDoc): void {
   if (spec.type === 'enum') {
-    spec.default = String(normalizeScalarValue(spec, spec.default, doc));
+    const normalized = normalizeScalarValue(spec, spec.default, doc);
+    if (spec.multiple) {
+      spec.default = Array.isArray(normalized) ? normalized.slice() : [];
+    } else {
+      spec.default = typeof normalized === 'string' ? normalized : '';
+    }
   } else if (spec.type === 'file') {
     spec.default = normalizePath(toForwardSlashes(spec.default));
   } else if (spec.type === 'color') {
@@ -3138,10 +3994,23 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
       if (canonicalField) {
         if (repaired.type !== canonicalField.type) {
           fields.push({ ...copyFieldDef(canonicalField), required: true });
+        } else if (canonicalField.type === 'enum' && canonicalField.source === 'inline') {
+          // 内置分类字段：固定字段级内联单选；引用 / 多选 / 非空 enumType 视为脏数据，修复为规范字段。
+          if (
+            repaired.type !== 'enum' ||
+            repaired.source !== 'inline' ||
+            repaired.multiple !== false ||
+            repaired.enumType !== ''
+          ) {
+            fields.push({ ...copyFieldDef(canonicalField), required: true });
+          } else {
+            repaired.required = true;
+            fields.push(repaired);
+          }
         } else if (
           canonicalField.type === 'enum' &&
           repaired.type === 'enum' &&
-          repaired.enumType !== canonicalField.enumType
+          (repaired.source !== 'reference' || repaired.enumType !== canonicalField.enumType)
         ) {
           // 内置必需枚举字段的目标类型锁定：修复为规范目标。
           fields.push({ ...copyFieldDef(canonicalField), required: true });
@@ -3284,10 +4153,13 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
       } else if (field.type === 'dict') {
         cleanScalarSpecDefault(field.value, preliminaryDoc);
         if (field.key.kind === 'enum') {
-          const targetType = getType(preliminaryDoc, field.key.enumType);
+          const keyInline = field.key.source === 'inline';
+          const keyOptions = keyInline ? field.key.options : [];
+          const targetType = keyInline ? undefined : getType(preliminaryDoc, field.key.enumType);
           const cleaned: Record<string, ScalarSpec> = {};
           for (const [key, spec] of Object.entries(field.valueByKey)) {
-            if (!targetType || !targetType.elements[key]) continue;
+            const keyValid = keyInline ? keyOptions.includes(key) : Boolean(targetType && targetType.elements[key]);
+            if (!keyValid) continue;
             cleanScalarSpecDefault(spec, preliminaryDoc);
             cleaned[key] = spec;
           }

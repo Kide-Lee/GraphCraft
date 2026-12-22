@@ -34,7 +34,7 @@ const FIELD_TYPE_LABEL: Record<FieldType, string> = {
   decimal: '小数',
   string: '文本',
   boolean: '布尔',
-  enum: '枚举',
+  enum: '选择',
   file: '文件',
   array: '列表',
   dict: '字典',
@@ -242,7 +242,7 @@ export function TableSettingsPopover({
             <em>{t('点眼睛显示 / 隐藏 · 上下箭头排序')}</em>
           </div>
           {columnOrder.length === 0 ? (
-            <div className="loom-table-settings-empty">{t('该枚举类型还没有字段')}</div>
+            <div className="loom-table-settings-empty">{t('该选择类型还没有字段')}</div>
           ) : (
             <div className="loom-table-settings-list">
               {columnOrder.map((name, index) => {
@@ -318,7 +318,7 @@ export function TableSettingsPopover({
             <em>{t('点眼睛显示 / 隐藏 · 上下箭头排序')}</em>
           </div>
           {rowOrder.length === 0 ? (
-            <div className="loom-table-settings-empty">{t('该枚举类型还没有元素')}</div>
+            <div className="loom-table-settings-empty">{t('该选择类型还没有元素')}</div>
           ) : (
             <div className="loom-table-settings-list">
               {rowOrder.map((name, index) => {

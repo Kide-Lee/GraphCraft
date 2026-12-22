@@ -25,7 +25,7 @@ export interface SidebarSubcategory {
 /** 左栏元素列表。契约见 plan-v2 第 8 节。 */
 export interface SidebarProps {
   doc: LoomDoc;
-  /** 当前编辑的枚举类型名称。 */
+  /** 当前编辑的选择类型名称。 */
   typeName: string;
   /** 当前页可见的元素名称集合。 */
   visible: Set<string>;
@@ -111,7 +111,7 @@ export function Sidebar({
   const [subDraft, setSubDraft] = useState('');
   const [subError, setSubError] = useState<string | null>(null);
 
-  // 切换枚举类型时清空搜索，避免把上一个类型的过滤条件带过来。
+  // 切换选择类型时清空搜索，避免把上一个类型的过滤条件带过来。
   useEffect(() => {
     setQuery('');
   }, [typeName]);
@@ -417,12 +417,12 @@ export function Sidebar({
               <Icon name={normalizedQuery ? 'search' : icon} size={22} />
               <strong>
                 {!type
-                  ? t('枚举类型不存在')
+                  ? t('选择类型不存在')
                   : normalizedQuery
                     ? t('没有找到匹配的元素')
                     : t('还没有元素')}
               </strong>
-              {!type && <span>{t('请从左侧重新选择枚举类型。')}</span>}
+              {!type && <span>{t('请从左侧重新选择选择类型。')}</span>}
             </div>
           )}
         </div>

@@ -1,32 +1,45 @@
 /**
- * 枚举字段控件：可输入的 combobox。
+ * 选择字段控件：单选为可输入 combobox，多选由 `EnumMultiCombo` 负责。
  *
- * - 目标枚举类型的元素作为候选，聚焦 / 点击箭头展开，可按输入过滤；
- * - 可以键入任意新值，Enter / 失焦 / 选择候选时提交；autoExtend=false 等失败由 App 返回
- *   CommitResult.ok=false，控件回退草稿并在字段下方显示行内错误；
- * - 值非空时显示「查看卡片」按钮（目标类型不可作卡片时 App 会 toast 说明）；
- * - 空值占位为「未分类」；
- * - 键盘：↑/↓ 在候选中移动高亮项（aria-activedescendant），Enter 采用高亮项或提交当前文本，
- *   Esc 关闭并撤销草稿，Tab 提交当前文本；候选列表使用 listbox/option 语义；
- * - `EnumCombo` 同时被字典枚举键复用。
+ * 选项来源：
+ * - `reference`（引用资源）：目标类型的有序元素作为候选；可按输入过滤；允许自动扩展时
+ *   Enter / 失焦可提交新名称，由 core 创建目标元素；值非空时显示「查看卡片」按钮；
+ * - `inline`（自定义选项）：字段自带的 `options` 作为候选；只能从列表中选择，未知文本
+ *   回退且不调用提交（不会创建资源）；不显示「查看卡片」。
+ *
+ * 单选键盘：↑/↓ 在候选中移动高亮项（aria-activedescendant），Enter 采用高亮项或提交当前文本，
+ * Esc 关闭并撤销草稿，Tab 提交当前文本；候选列表使用 listbox/option 语义。
+ * `EnumCombo` 同时被字典选择键复用（字典键恒单选）。
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { CommitResult, ElementRef, EnumSpec, LoomDoc } from '../../types';
-import { getType, orderedElementNames } from '../../schema';
+import type { CommitResult, ElementRef, EnumSpec, LoomDoc, ScalarValue } from '../../types';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
 import { useCommitFeedback } from './shared';
+import {
+  choiceOptionsFor,
+  multiChoiceValue,
+  singleChoiceValue,
+  type ChoiceSource,
+} from './choice';
+import { EnumMultiCombo } from './MultiEnumField';
+import './choice.css';
 
 export interface EnumComboProps {
   doc: LoomDoc;
+  /** 引用资源时的目标类型名称；自定义选项时传空串。 */
   enumType: string;
+  /** 选项来源；缺省按「引用资源」处理（兼容仅传 enumType 的旧调用）。 */
+  source?: ChoiceSource;
+  /** 自定义选项列表（仅 source === 'inline' 时使用）。 */
+  options?: string[];
   value: string;
   anchorId: string;
   ariaLabel: string;
   /** 顶层的「查看卡片」按钮 testid；缺省用 `${anchorId}-reveal`。 */
   revealTestId?: string;
-  /** 输入未知值时是否可能被自动扩展（仅用于提示，不改变提交行为）。 */
+  /** 输入未知值时是否可能被自动扩展（仅用于提示，不改变提交行为；仅引用资源生效）。 */
   allowNew?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -39,6 +52,8 @@ export interface EnumComboProps {
 export function EnumCombo({
   doc,
   enumType,
+  source = 'reference',
+  options: optionList,
   value,
   anchorId,
   ariaLabel,
@@ -52,7 +67,9 @@ export function EnumCombo({
   onRevealElement,
 }: EnumComboProps) {
   const t = useT();
-  const placeholderText = placeholder ?? t('未分类');
+  const inline = source === 'inline';
+  const canExtend = !inline && allowNew;
+  const placeholderText = placeholder ?? t('未选择');
   const [draft, setDraft] = useState(value);
   const [open, setOpen] = useState(false);
   /** 键盘 / 鼠标悬停高亮的候选下标；-1 表示未高亮。 */
@@ -63,19 +80,22 @@ export function EnumCombo({
   const listboxId = useId();
   const optionId = (index: number) => `${listboxId}-option-${index}`;
 
-  const target = getType(doc, enumType);
-  const options = useMemo(() => (target ? orderedElementNames(target) : []), [target]);
+  const { options, targetMissing } = useMemo(
+    () => choiceOptionsFor({ source, enumType, options: optionList ?? [] }, doc),
+    [doc, source, enumType, optionList],
+  );
+  const hasSource = inline || !targetMissing;
 
   useEffect(() => {
     setDraft(value);
   }, [value]);
 
   useEffect(() => {
-    if (!autoFocus) return;
+    if (!autoFocus || disabled) return;
     inputRef.current?.focus();
     setOpen(true);
     setActiveIndex(-1);
-  }, [autoFocus]);
+  }, [autoFocus, disabled]);
 
   // 高亮项滚动到可见范围（候选很多时键盘导航不会丢位置）。
   useEffect(() => {
@@ -94,6 +114,13 @@ export function EnumCombo({
   const commit = (candidate: string = draft, closeAfter = true): boolean => {
     if (disabled) return false;
     const next = candidate.trim();
+    // 自定义选项只能从列表里选：键入的过滤文本不会提交，也不会被 core 当成新选项。
+    if (inline && next !== '' && !options.includes(next)) {
+      setDraft(value);
+      feedback.clearError();
+      if (closeAfter) closeList();
+      return false;
+    }
     if (next === value) {
       setDraft(value);
       feedback.clearError();
@@ -125,8 +152,24 @@ export function EnumCombo({
     setActiveIndex(-1);
   };
 
+  const emptyText = inline
+    ? options.length === 0
+      ? t('还没有可选项')
+      : t('没有匹配的选项')
+    : targetMissing
+      ? t('目标选择类型「{type}」不存在', { type: enumType })
+      : options.length === 0 && draft.trim() === ''
+        ? t('目标选择类型还没有元素')
+        : canExtend
+          ? t('按 Enter 新建「{value}」', { value: draft.trim() })
+          : t('目标选择类型中没有「{value}」', { value: draft.trim() });
+
   return (
-    <div className={`loom-enum ${compact ? 'is-compact' : ''} ${open ? 'is-open' : ''}`}>
+    <div
+      className={`loom-enum ${compact ? 'is-compact' : ''} ${open ? 'is-open' : ''}`}
+      data-source={source}
+      data-multiple="false"
+    >
       <div className="loom-enum-row">
         <div className="loom-combo-box">
           <input
@@ -154,6 +197,7 @@ export function EnumCombo({
               if (feedback.error) feedback.clearError();
             }}
             onFocus={openList}
+            onClick={() => openList()}
             onBlur={() => commit(draft, true)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
@@ -217,11 +261,12 @@ export function EnumCombo({
             <Icon name="chevronDown" size={13} />
           </button>
         </div>
-        {value !== '' && onRevealElement && (
+        {!inline && value !== '' && onRevealElement && (
           <button
             type="button"
             className="loom-reveal-btn"
             data-testid={revealId}
+            disabled={disabled}
             title={t('查看「{value}」的卡片', { value })}
             aria-label={t('查看「{value}」的卡片', { value })}
             onMouseDown={(event) => event.preventDefault()}
@@ -256,6 +301,7 @@ export function EnumCombo({
                   aria-selected={active}
                   tabIndex={-1}
                   data-loom-enum-index={index}
+                  data-value={option}
                   className={`loom-combo-option ${active ? 'is-active' : ''} ${
                     highlighted ? 'is-highlighted' : ''
                   }`}
@@ -273,21 +319,15 @@ export function EnumCombo({
               );
             })
           ) : (
-            <div className="loom-combo-empty">
-              {!target
-                ? t('目标枚举类型「{type}」不存在', { type: enumType })
-                : draft.trim() !== ''
-                  ? allowNew
-                    ? t('按 Enter 新建「{value}」', { value: draft.trim() })
-                    : t('目标类型中没有「{value}」', { value: draft.trim() })
-                  : t('目标类型还没有元素')}
-            </div>
+            <div className="loom-combo-empty">{emptyText}</div>
           )}
-          {target && query !== '' && filtered.length > 0 && !currentIsOption && (
+          {hasSource && query !== '' && filtered.length > 0 && !currentIsOption && (
             <div className="loom-combo-hint">
-              {allowNew
-                ? t('按 Enter 使用新值「{value}」', { value: draft.trim() })
-                : t('「{value}」不在目标枚举中', { value: draft.trim() })}
+              {inline
+                ? t('请从选项中选择')
+                : canExtend
+                  ? t('按 Enter 使用新值「{value}」', { value: draft.trim() })
+                  : t('「{value}」不在可选元素中', { value: draft.trim() })}
             </div>
           )}
         </div>
@@ -304,23 +344,52 @@ export function EnumCombo({
 export interface EnumFieldProps {
   doc: LoomDoc;
   spec: EnumSpec;
-  value: string;
+  value: ScalarValue;
   anchorId: string;
   ariaLabel: string;
   revealTestId?: string;
   compact?: boolean;
   disabled?: boolean;
-  onCommit(next: string): CommitResult;
+  onCommit(next: ScalarValue): CommitResult;
   onRevealElement?(ref: ElementRef): void;
 }
 
+/** 选择字段值控件：按 spec.multiple 分发到单选 combobox 或多选标签控件。 */
 export function EnumField(props: EnumFieldProps) {
-  const { spec, ...rest } = props;
+  const { spec } = props;
+  if (spec.multiple) {
+    return (
+      <EnumMultiCombo
+        doc={props.doc}
+        source={spec.source}
+        enumType={spec.enumType}
+        options={spec.options}
+        value={multiChoiceValue(spec, props.value)}
+        anchorId={props.anchorId}
+        ariaLabel={props.ariaLabel}
+        allowNew={spec.autoExtend}
+        compact={props.compact}
+        disabled={props.disabled}
+        onCommit={props.onCommit}
+        onRevealElement={props.onRevealElement}
+      />
+    );
+  }
   return (
     <EnumCombo
-      {...rest}
+      doc={props.doc}
+      source={spec.source}
       enumType={spec.enumType}
+      options={spec.options}
+      value={singleChoiceValue(spec, props.value)}
+      anchorId={props.anchorId}
+      ariaLabel={props.ariaLabel}
+      revealTestId={props.revealTestId}
       allowNew={spec.autoExtend}
+      compact={props.compact}
+      disabled={props.disabled}
+      onCommit={props.onCommit}
+      onRevealElement={props.onRevealElement}
     />
   );
 }

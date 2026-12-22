@@ -20,6 +20,8 @@
     "test:fonts": "node tests/font-sizes.mjs",
     "test:field-ui": "node tests/field-ui.mjs",
     "test:field-layout": "node tests/field-layout.mjs",
+    "test:choices": "node tests/choices-model.mjs",
+    "test:choices-ui": "npm run build && node tests/choices-ui.mjs",
     "lint:dead": "node scripts/find-dead-css.mjs",
     "prune:css": "node scripts/prune-dead-css.mjs",
     "build": "node scripts/typecheck.mjs && vite build",

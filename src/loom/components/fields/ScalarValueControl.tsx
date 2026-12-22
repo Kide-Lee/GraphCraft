@@ -28,6 +28,7 @@ import { EnumField } from './EnumField';
 import { FilePathField } from './FilePathField';
 import { ColorField } from './ColorField';
 import { Vector3Field } from './Vector3Field';
+import { multiChoiceValue, singleChoiceValue } from './choice';
 
 export interface ScalarValueControlProps {
   spec: ScalarSpec;
@@ -38,7 +39,7 @@ export interface ScalarValueControlProps {
   /** 控件 data-testid 前缀；主输入框会使用该值或 `${anchorId}-input`。 */
   anchorId: string;
   ariaLabel: string;
-  /** 顶层枚举字段的「查看卡片」按钮 testid。 */
+  /** 顶层选择字段的「查看卡片」按钮 testid。 */
   revealTestId?: string;
   compact?: boolean;
   /** true = 控件与标题在同一行（小数控件改为滑动条与数字输入并排）。 */
@@ -52,8 +53,13 @@ function numberValue(spec: IntegerSpec | DecimalSpec, value: ScalarValue): numbe
   return typeof value === 'number' && Number.isFinite(value) ? value : spec.default;
 }
 
-function stringValue(spec: StringSpec | EnumSpec | FileSpec | ColorSpec, value: ScalarValue): string {
+function stringValue(spec: StringSpec | FileSpec | ColorSpec, value: ScalarValue): string {
   return typeof value === 'string' ? value : spec.default;
+}
+
+/** 选择字段的当前值：单选取字符串，多选取字符串数组（都带类型过渡兜底）。 */
+function enumValue(spec: EnumSpec, value: ScalarValue): string | string[] {
+  return spec.multiple ? multiChoiceValue(spec, value) : singleChoiceValue(spec, value);
 }
 
 function vectorValue(spec: Vector3Spec, value: ScalarValue): Vector3Value {
@@ -123,7 +129,7 @@ export function ScalarValueControl(props: ScalarValueControlProps) {
         <EnumField
           doc={props.doc}
           spec={spec}
-          value={stringValue(spec, value)}
+          value={enumValue(spec, value)}
           anchorId={anchorId}
           ariaLabel={ariaLabel}
           revealTestId={props.revealTestId}

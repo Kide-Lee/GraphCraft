@@ -1032,7 +1032,7 @@ export function Canvas({
       writes = [];
     }
     if (!writes.length) {
-      showTip(t('没有可对应的枚举字段'), clientX, clientY);
+      showTip(t('没有可对应的选择字段'), clientX, clientY);
       return;
     }
     const preferred = writes.filter((write) => write.preferred);

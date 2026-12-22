@@ -13,6 +13,8 @@ import { useT } from '../../i18n';
 import { useSettingsContext } from './SettingsContext';
 import { Button, NumberField, Switch } from '../../ui';
 import { ColorInput } from './ColorControl';
+import { EnumChoiceInput } from './EnumValueControl';
+import { choiceNamesForSpec } from './choice';
 
 export interface ScalarValueControlProps {
   spec: ScalarSpec;
@@ -85,24 +87,17 @@ export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, d
         />
       );
     case 'enum': {
-      const elements = ctx.resolveElements(spec.enumType);
-      const selected = typeof value === 'string' && (value === '' || elements[value]) ? value : '';
+      const names = choiceNamesForSpec(spec, (target) => ctx.resolveElementNames(target));
       return (
-        <select
-          className="input"
-          data-testid={testId}
-          value={selected}
-          onChange={(event) => onChange(event.target.value)}
-          aria-label={ariaLabel}
+        <EnumChoiceInput
+          names={names}
+          multiple={spec.multiple === true}
+          value={value}
+          onChange={(next) => onChange(next)}
+          testId={testId}
+          ariaLabel={ariaLabel}
           disabled={disabled}
-        >
-          <option value="">{t('（空）')}</option>
-          {Object.keys(elements).map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
+        />
       );
     }
     case 'file': {

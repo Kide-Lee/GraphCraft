@@ -26,6 +26,12 @@ export interface DraftField {
    * 避免仅靠位置推断导致元素字段值丢失。
    */
   originalName?: string;
+  /**
+   * 编辑既有字段时载入的原始定义（深拷贝）；用于生成内联选项改名提示，
+   * 以及保存前判断「旧选项被删除 / 旧多选改单选」是否会影响已有元素值。
+   * 新建字段为 undefined。
+   */
+  baselineDef?: FieldDef;
   def: FieldDef;
   /**
    * 仅 dict 字段使用。字典默认值在草稿里保留「行」的概念，
@@ -36,6 +42,8 @@ export interface DraftField {
 
 export interface SettingsContextValue {
   doc: LoomDoc;
+  /** 正在编辑的既有类型在文档中的原名；新建类型时为 null。 */
+  editingTypeName: string | null;
   /** 类型名输入框里的当前文本（可能还没 trim）。 */
   draftName: string;
   /** 「自身」这个选项在下拉框里显示的名字。 */
@@ -44,6 +52,8 @@ export interface SettingsContextValue {
   targetOptions: string[];
   /** 按目标类型名取元素表；能处理「自身类型正在改名」的情况。 */
   resolveElements(targetName: string): Record<string, LoomElement>;
+  /** 按目标类型名取有序元素名（与 resolveElements 同一套目标解析）。 */
+  resolveElementNames(targetName: string): string[];
   /** 下拉框选中的显示值 → 存进 FieldDef 的目标类型名。 */
   toStoredTarget(displayValue: string): string;
   /** FieldDef 里存的目标类型名 → 下拉框显示值。 */

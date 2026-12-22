@@ -22,9 +22,10 @@ import { toForwardSlashes } from '../../paths';
 import { Icon } from '../../Icon';
 import { decimalTickDeadZone } from '../../schema';
 import { useT } from '../../i18n';
-import { useSettingsContext } from './SettingsContext';
 import { Button, NumberField, Segmented, SettingsField, Switch } from '../../ui';
 import { normalizeExtension, parseExtensionTokens } from './labels';
+import { ChoiceConfigFields } from './ChoiceConfigFields';
+import type { ChoiceConfigData } from './choice';
 import {
   ColorInput,
   isValidColorText,
@@ -38,11 +39,38 @@ export interface ScalarSpecFormProps {
   /** data-testid 前缀，例如 '' / 'array-element-' / 'dict-value-'。 */
   base?: string;
   defaultLabel?: string;
-  /** 内置必需枚举字段的目标类型锁定。 */
-  lockEnumTarget?: boolean;
+  /** 资源分类字段：锁定为自定义选项 + 单选（仍可编辑选项与默认值）。 */
+  categoryLocked?: boolean;
+  /** 引用来源下目标选择类型是否锁定（内置必需的非分类引用字段）。 */
+  lockTarget?: boolean;
+  /** 字段显示名（用于错误提示）。 */
+  fieldName?: string;
+  /** 本 spec 在字段内的路径，用于统计已有元素值（选项删除 / 多选改单选保护）。 */
+  choicePath?: string[];
+  /** 旧文档里定位字段的候选名（原名、新名）。 */
+  usageFieldNames?: string[];
+  /** 内联选项改名时通知面板记录映射（路径由调用方闭包绑定）。 */
+  onOptionRename?(from: string, to: string): void;
+  /** 内联选项被删除时通知面板清理映射（路径由调用方闭包绑定）。 */
+  onOptionRemoved?(option: string): void;
+  /** 本 spec 选择配置的校验错误上抛（供设置面板保存前阻断）。 */
+  onValidationError?(error: string | null): void;
 }
 
-export function ScalarSpecForm({ spec, onChange, base = '', defaultLabel = '默认值', lockEnumTarget = false }: ScalarSpecFormProps) {
+export function ScalarSpecForm({
+  spec,
+  onChange,
+  base = '',
+  defaultLabel = '默认值',
+  categoryLocked = false,
+  lockTarget = false,
+  fieldName,
+  choicePath,
+  usageFieldNames,
+  onOptionRename,
+  onOptionRemoved,
+  onValidationError,
+}: ScalarSpecFormProps) {
   const prefix = `${base}config-${spec.type}-`;
   switch (spec.type) {
     case 'integer':
@@ -60,7 +88,14 @@ export function ScalarSpecForm({ spec, onChange, base = '', defaultLabel = '默�
           onChange={onChange}
           prefix={prefix}
           defaultLabel={defaultLabel}
-          lockEnumTarget={lockEnumTarget}
+          categoryLocked={categoryLocked}
+          lockTarget={lockTarget}
+          fieldName={fieldName}
+          choicePath={choicePath}
+          usageFieldNames={usageFieldNames}
+          onOptionRename={onOptionRename}
+          onOptionRemoved={onOptionRemoved}
+          onValidationError={onValidationError}
         />
       );
     case 'file':
@@ -347,91 +382,63 @@ function EnumSpecFields({
   onChange,
   prefix,
   defaultLabel,
-  lockEnumTarget,
-}: SpecFieldsProps<EnumSpec> & { lockEnumTarget: boolean }) {
-  const t = useT();
-  const ctx = useSettingsContext();
-  const displayTarget = ctx.toDisplayTarget(spec.enumType);
-  const options =
-    displayTarget && !ctx.targetOptions.includes(displayTarget)
-      ? [displayTarget, ...ctx.targetOptions]
-      : ctx.targetOptions;
-  const elements = ctx.resolveElements(spec.enumType);
-  const elementNames = Object.keys(elements);
-  const defaultDisplay = spec.default && elements[spec.default] ? spec.default : '';
-
-  const changeTarget = (displayValue: string) => {
-    const stored = ctx.toStoredTarget(displayValue);
-    const nextElements = ctx.resolveElements(stored);
-    const keepDefault = spec.default === '' || Boolean(nextElements[spec.default]);
-    onChange({ ...spec, enumType: stored, default: keepDefault ? spec.default : '' });
+  categoryLocked,
+  lockTarget,
+  fieldName,
+  choicePath = [],
+  usageFieldNames = [],
+  onOptionRename,
+  onOptionRemoved,
+  onValidationError,
+}: SpecFieldsProps<EnumSpec> & {
+  categoryLocked: boolean;
+  lockTarget: boolean;
+  fieldName?: string;
+  choicePath?: string[];
+  usageFieldNames?: string[];
+  onOptionRename?(from: string, to: string): void;
+  onOptionRemoved?(option: string): void;
+  onValidationError?(error: string | null): void;
+}) {
+  const config: ChoiceConfigData = {
+    source: spec.source === 'inline' ? 'inline' : 'reference',
+    enumType: typeof spec.enumType === 'string' ? spec.enumType : '',
+    options: Array.isArray(spec.options) ? spec.options : [],
+    autoExtend: spec.autoExtend === true,
+    allowCycle: spec.allowCycle === true,
+    direction: spec.direction === 'in' ? 'in' : 'out',
+    multiple: spec.multiple === true,
+    default: spec.default,
   };
-
   return (
-    <>
-      <div className="loom-settings-grid">
-        <SettingsField label={t('目标枚举类型')}>
-          <select
-            className="input"
-            data-testid={`${prefix}target`}
-            value={displayTarget}
-            onChange={(event) => changeTarget(event.target.value)}
-            aria-label={t('目标枚举类型')}
-            title={lockEnumTarget ? t('内置字段的目标类型不可修改') : undefined}
-            disabled={lockEnumTarget}
-          >
-            {displayTarget === '' ? <option value="">{t('（请选择目标类型）')}</option> : null}
-            {options.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </SettingsField>
-        <SettingsField label={t(defaultLabel)}>
-          <select
-            className="input"
-            data-testid={`${prefix}default`}
-            value={defaultDisplay}
-            onChange={(event) => onChange({ ...spec, default: event.target.value })}
-            aria-label={t(`枚举${defaultLabel}`)}
-          >
-            <option value="">{t('（空）')}</option>
-            {elementNames.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </SettingsField>
-      </div>
-
-      <div className="loom-settings-inline-row">
-        <Switch
-          checked={spec.autoExtend}
-          onChange={(autoExtend) => onChange({ ...spec, autoExtend })}
-          testId={`${prefix}auto-extend`}
-          label={t('自动扩展')}
-        />
-        <span className="loom-settings-hint">{t('输入未知值时自动创建目标元素')}</span>
-      </div>
-      <div className="loom-settings-inline-row">
-        <Switch
-          checked={spec.allowCycle}
-          onChange={(allowCycle) => onChange({ ...spec, allowCycle })}
-          testId={`${prefix}allow-cycle`}
-          label={t('允许组成引用环')}
-        />
-      </div>
-
-      {elementNames.length === 0 ? (
-        <p className="loom-settings-help">
-          {t('目标枚举「{target}」还没有元素；默认值只能先留空，之后在左侧列表添加元素。', {
-            target: displayTarget || t('未选择'),
-          })}
-        </p>
-      ) : null}
-    </>
+    <ChoiceConfigFields
+      config={config}
+      onChange={(next) => {
+        onChange({
+          ...spec,
+          type: 'enum',
+          source: next.source,
+          enumType: next.enumType,
+          options: next.options,
+          autoExtend: next.autoExtend,
+          allowCycle: next.allowCycle,
+          direction: next.direction,
+          multiple: next.multiple === true,
+          default: next.default ?? (next.multiple === true ? [] : ''),
+        });
+      }}
+      prefix={prefix}
+      mode="value"
+      defaultLabel={defaultLabel}
+      categoryLocked={categoryLocked}
+      lockTarget={lockTarget}
+      fieldName={fieldName}
+      choicePath={choicePath}
+      usageFieldNames={usageFieldNames}
+      onOptionRename={onOptionRename}
+      onOptionRemoved={onOptionRemoved}
+      onValidationError={onValidationError}
+    />
   );
 }
 

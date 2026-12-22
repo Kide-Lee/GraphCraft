@@ -2,7 +2,15 @@
  * 示例工程（core-data）。
  *
  * 一张完整的「精密装配」生产网：三种矿石 → 金属锭 / 铜线 → 零件 → 机械组件。
- * 同时演示自定义枚举类型（科技）与自定义字段（配方类型上的优先级 / 所需科技）。
+ * 同时演示字段级选择：
+ * - 内联单选（资源分类）：物品.物品类型 / 配方.配方类型 / 建筑.建筑类型，
+ *   分类不再是独立的枚举类型，而是各自大类上分类字段的内联选项；
+ * - 内联多选：物品.特性；
+ * - 引用单选：配方.生产建筑 / 配方.所需科技（以及 原料 / 产物 字典键）、
+ * - 引用多选：科技.解锁建筑。
+ *
+ * 旧示例把「优先级 / 所需科技」挂在独立的「配方类型」分类元素上；分类改为字段级内联选项后
+ * 不再有分类实体，这两项按配方本身保留在「配方」上（同一分类的配方沿用原值）。
  */
 
 import type {
@@ -15,7 +23,13 @@ import type {
   SheetMeta,
   ViewState,
 } from './types';
-import { createBlankDoc, fieldDefaultValue, getType } from './schema';
+import {
+  createBlankDoc,
+  fieldDefaultValue,
+  getType,
+  makeInlineEnumSpec,
+  makeReferenceEnumSpec,
+} from './schema';
 import { reconcileDoc, reconcileEditor, uid } from './document';
 
 function cloneValue<T>(value: T): T {
@@ -30,7 +44,7 @@ function cloneValue<T>(value: T): T {
 
 function addElement(doc: LoomDoc, typeName: string, name: string, values: Record<string, FieldValue> = {}): void {
   const type = getType(doc, typeName);
-  if (!type) throw new Error(`示例工程缺少枚举类型「${typeName}」`);
+  if (!type) throw new Error(`示例工程缺少选择类型「${typeName}」`);
   const elementValues: Record<string, FieldValue> = {};
   for (const field of type.fields) {
     elementValues[field.name] = values[field.name] !== undefined
@@ -42,14 +56,41 @@ function addElement(doc: LoomDoc, typeName: string, name: string, values: Record
 }
 
 function appendFields(type: EnumType | undefined, fields: FieldDef[]): void {
-  if (!type) throw new Error('示例工程缺少目标枚举类型');
+  if (!type) throw new Error('示例工程缺少目标选择类型');
   type.fields = [...type.fields, ...fields];
+}
+
+/** 给内置资源大类的分类字段填入示例自定义选项（内联单选）。 */
+function setCategoryOptions(
+  doc: LoomDoc,
+  typeName: string,
+  fieldName: string,
+  options: string[],
+): void {
+  const type = getType(doc, typeName);
+  const field = type?.fields.find((item) => item.name === fieldName);
+  if (
+    !type ||
+    !field ||
+    field.type !== 'enum' ||
+    field.source !== 'inline' ||
+    field.multiple
+  ) {
+    throw new Error(`示例工程缺少内联单选分类字段「${typeName}.${fieldName}」`);
+  }
+  field.options = [...options];
 }
 
 /** 构建示例业务文档（标签页 / 表格由 createSampleProject 组装）。 */
 function createSampleDoc(): LoomDoc {
   const doc = createBlankDoc();
   doc.name = '精密装配 · 示例';
+
+  // ── 资源分类：大类分类字段的自定义选项（内联单选） ─────────
+  // 不再创建独立的 物品类型 / 配方类型 / 建筑类型 枚举类型。
+  setCategoryOptions(doc, '物品', '物品类型', ['矿物', '金属', '零件', '产品']);
+  setCategoryOptions(doc, '配方', '配方类型', ['采集', '冶炼', '加工', '装配']);
+  setCategoryOptions(doc, '建筑', '建筑类型', ['采集设施', '生产设施']);
 
   // ── 自定义卡片类型：科技 ─────────────────────────────────
   const techType: EnumType = {
@@ -61,42 +102,38 @@ function createSampleDoc(): LoomDoc {
     fields: [
       { name: '等级', type: 'integer', min: 0, max: 10, step: 1, default: 1 },
       { name: '说明', type: 'string', multiline: true, maxLength: 120, default: '', localized: true },
+      // 引用多选：一门科技可解锁多座建筑。
+      { ...makeReferenceEnumSpec('建筑', true), name: '解锁建筑', autoExtend: false },
     ],
     elements: {},
     elementOrder: [],
   };
   doc.types.push(techType);
-  addElement(doc, '科技', '基础冶炼', { 等级: 1, 说明: { 'zh-CN': '', 'en-US': '' } });
+  addElement(doc, '科技', '基础冶炼', {
+    等级: 1,
+    说明: { 'zh-CN': '', 'en-US': '' },
+    解锁建筑: ['采矿机', '熔炼炉', '拉丝机', '高炉'],
+  });
   addElement(doc, '科技', '精密装配', {
     等级: 3,
     说明: {
       'zh-CN': '高精度装配与电路蚀刻技术。',
       'en-US': 'High-precision assembly and circuit etching technology.',
     },
+    解锁建筑: ['组装机', '蚀刻机', '装配中心'],
   });
 
-  // ── 自定义字段：配方类型上的优先级 / 所需科技 ────────────
-  const recipeKindType = getType(doc, '配方类型');
-  appendFields(recipeKindType, [
+  // ── 自定义字段：配方上的优先级 / 所需科技 ────────────────
+  // 原挂在独立「配方类型」元素上的两项数据，改挂到配方本身以保留其语义。
+  appendFields(getType(doc, '配方'), [
     { name: '优先级', type: 'integer', min: 0, max: 5, step: 1, default: 0 },
-    {
-      name: '所需科技',
-      type: 'enum',
-      enumType: '科技',
-      autoExtend: false,
-      allowCycle: true,
-      direction: 'out',
-      default: '',
-    },
+    { ...makeReferenceEnumSpec('科技', false), name: '所需科技', autoExtend: false },
   ]);
 
-  // ── 分类元素 ─────────────────────────────────────────────
-  for (const name of ['矿物', '金属', '零件', '产品']) addElement(doc, '物品类型', name);
-  addElement(doc, '配方类型', '采集', { 优先级: 0, 所需科技: '' });
-  addElement(doc, '配方类型', '冶炼', { 优先级: 2, 所需科技: '基础冶炼' });
-  addElement(doc, '配方类型', '加工', { 优先级: 1, 所需科技: '' });
-  addElement(doc, '配方类型', '装配', { 优先级: 3, 所需科技: '精密装配' });
-  for (const name of ['采集设施', '生产设施']) addElement(doc, '建筑类型', name);
+  // ── 内联多选：物品特性 ───────────────────────────────────
+  appendFields(getType(doc, '物品'), [
+    { ...makeInlineEnumSpec(['可堆叠', '可熔炼', '可导电', '基础材料'], true), name: '特性', default: [] },
+  ]);
 
   // ── 物品 ─────────────────────────────────────────────────
   const itemKinds: [string, string][] = [
@@ -110,7 +147,20 @@ function createSampleDoc(): LoomDoc {
     ['电路板', '零件'],
     ['机械组件', '产品'],
   ];
-  for (const [name, kind] of itemKinds) addElement(doc, '物品', name, { 物品类型: kind });
+  const itemTraits: Record<string, string[]> = {
+    铁矿石: ['基础材料', '可堆叠', '可熔炼'],
+    铜矿石: ['基础材料', '可堆叠', '可熔炼'],
+    煤炭: ['基础材料', '可堆叠'],
+    铁板: ['可堆叠', '可熔炼'],
+    铜线: ['可堆叠', '可导电'],
+    钢锭: ['可堆叠', '可熔炼'],
+    齿轮: ['可堆叠'],
+    电路板: ['可堆叠', '可导电'],
+    机械组件: ['可堆叠'],
+  };
+  for (const [name, kind] of itemKinds) {
+    addElement(doc, '物品', name, { 物品类型: kind, 特性: itemTraits[name] ?? [] });
+  }
 
   // ── 建筑 ─────────────────────────────────────────────────
   const buildings: [string, string][] = [
@@ -151,13 +201,22 @@ function createSampleDoc(): LoomDoc {
       outputs: { 机械组件: 1 },
     },
   ];
+  const recipeKindMeta: Record<string, { 优先级: number; 所需科技: string }> = {
+    采集: { 优先级: 0, 所需科技: '' },
+    冶炼: { 优先级: 2, 所需科技: '基础冶炼' },
+    加工: { 优先级: 1, 所需科技: '' },
+    装配: { 优先级: 3, 所需科技: '精密装配' },
+  };
   for (const recipe of recipes) {
+    const kindMeta = recipeKindMeta[recipe.kind];
     addElement(doc, '配方', recipe.name, {
       配方类型: recipe.kind,
       生产建筑: recipe.building,
       每批耗时: recipe.duration,
       原料: { ...recipe.inputs },
       产物: { ...recipe.outputs },
+      优先级: kindMeta.优先级,
+      所需科技: kindMeta.所需科技,
     });
   }
 

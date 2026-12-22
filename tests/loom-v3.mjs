@@ -70,7 +70,7 @@ async function section(name, fn) {
 
 async function storedRecord() {
   return page.evaluate(() => {
-    const raw = window.localStorage.getItem('recipe-loom:project:v2');
+    const raw = window.localStorage.getItem('recipe-loom:project:v3');
     if (!raw) return null;
     try {
       return JSON.parse(raw);
@@ -181,7 +181,7 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
         types: { 物品: {} },
         editor: {
           format: 'recipe-loom',
-          version: 2,
+          version: 3,
           schema: {
             物品: {
               builtin: true,
@@ -631,7 +631,7 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
   });
 
   await section('资源库自定义大类', async () => {
-    await check('可通过「新增大类」创建自定义大类并自动生成「类型」字段', async () => {
+    await check('可通过「新增大类」创建自定义大类并自动生成内联单选「类型」字段（不再创建分类枚举类型）', async () => {
       await collapseSidebar();
       await page.locator('[data-testid="rail-new-primary"]').click();
       await page.locator('[data-testid="rail-new-primary-item"]').click();
@@ -644,13 +644,22 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       const file = await waitForFile(
         (value) =>
           Boolean(value.types['资源']) &&
-          Boolean(value.types['资源类型']) &&
           value.editor.schema['资源']?.fields?.some(
-            (field) => field.name === '类型' && field.type === 'enum' && field.enumType === '资源类型',
+            (field) =>
+              field.name === '类型' &&
+              field.type === 'enum' &&
+              field.source === 'inline' &&
+              field.multiple === false &&
+              field.enumType === '',
           ),
-        '自动创建分类枚举与「类型」字段',
+        '自动创建内联单选「类型」字段',
       );
       assert.equal(file.editor.schema['资源'].primary, true);
+      assert.equal(Object.prototype.hasOwnProperty.call(file.types, '资源类型'), false, '不应创建独立分类枚举类型');
+      assert.equal(Object.prototype.hasOwnProperty.call(file.editor.schema, '资源类型'), false);
+      const category = file.editor.schema['资源'].fields.find((field) => field.name === '类型');
+      assert.deepEqual(category.options, []);
+      assert.equal(category.default, '');
     });
 
     await check('自定义大类可新建小类并显示在左栏', async () => {
@@ -660,9 +669,12 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       const name = (await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]').first().getAttribute('data-subcategory-key')) || '';
       assert.ok(name.length > 0, '应出现小类');
       await waitForFile(
-        (file) => Boolean(file.types['资源类型']?.[name]),
-        '小类写入资源类型',
+        (file) => (file.editor.schema['资源']?.fields?.find((field) => field.name === '类型')?.options ?? []).includes(name),
+        '小类写入「类型」字段 options',
       );
+      const afterAdd = await storedFile();
+      assert.equal(Object.prototype.hasOwnProperty.call(afterAdd.types, '资源类型'), false, '新建小类不得生成分类枚举类型');
+      assert.deepEqual(afterAdd.editor.schema['资源'].fields.find((field) => field.name === '类型').options, [name]);
     });
 
     await check('导航条无移除角标，末项统一为「新增」，大类显隐由设置开关控制', async () => {
@@ -777,12 +789,17 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       await page.mouse.up();
       await waitForFile(
         (file) => {
-          const entry = file.editor.order.elements.find((item) => item.type === '资源类型');
-          const order = entry?.names ?? [];
+          const order = file.editor.schema['资源']?.fields?.find((field) => field.name === '类型')?.options ?? [];
           return order[0] === keys[keys.length - 1];
         },
-        '最后一个小类拖到最前',
+        '最后一个小类拖到最前并写回「类型」字段 options',
       );
+      const afterDrag = await storedFile();
+      const draggedOptions = afterDrag.editor.schema['资源'].fields.find((field) => field.name === '类型').options;
+      assert.equal(draggedOptions.length, keys.length, '重排只调整 options 顺序');
+      assert.equal(draggedOptions[0], keys[keys.length - 1]);
+      assert.deepEqual(draggedOptions.slice(1), keys.slice(0, -1));
+      assert.equal(Object.prototype.hasOwnProperty.call(afterDrag.types, '资源类型'), false);
       await collapseSidebar();
     });
   });

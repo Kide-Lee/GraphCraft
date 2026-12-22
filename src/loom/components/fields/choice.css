@@ -1,0 +1,257 @@
+/*
+ * 选择字段值控件的补充样式：多选标签（检查器 / 数组 / 字典）、
+ * 表格多选触发按钮与多选弹层。
+ *
+ * 颜色一律取主题变量（--gc-* / --lt-*）；字号只用四个 --gc-font-* 之一，
+ * 这样浅色 / 深色与字体规范都不需要额外覆盖。
+ */
+
+/* ── 多选（检查器 / 数组元素 / 字典值） ─────────────────────── */
+
+.loom-enum--multi {
+  min-width: 0;
+}
+
+.loom-multi-box {
+  align-items: center;
+  min-height: 36px;
+  padding: 3px 30px 3px 4px;
+  border: 1px solid var(--gc-border-subtle);
+  border-radius: 9px;
+  background: var(--gc-surface-3);
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+
+.loom-multi-box:hover {
+  border-color: var(--gc-border-strong);
+}
+
+.loom-multi-box:focus-within {
+  border-color: color-mix(in srgb, var(--gc-accent) 55%, transparent);
+  background: var(--gc-surface-hover);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--gc-accent) 14%, transparent);
+}
+
+.loom-enum--multi.is-compact .loom-multi-box,
+.loom-dict-row .loom-multi-box {
+  padding-right: 25px;
+}
+
+.loom-multi-chips {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.loom-multi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  max-width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 2px 0 7px;
+  border: 1px solid color-mix(in srgb, var(--gc-accent) 30%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--gc-accent) 13%, transparent);
+  color: var(--gc-text-1);
+  font-size: var(--gc-font-hint);
+  line-height: 1;
+}
+
+.loom-multi-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loom-multi-chip-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--gc-text-2);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.loom-multi-chip-btn:hover:not(:disabled) {
+  background: var(--gc-fill-12);
+  color: var(--gc-text-1);
+}
+
+.loom-multi-chip-btn:focus-visible {
+  outline: 2px solid var(--gc-focus-outline);
+  outline-offset: 1px;
+}
+
+.loom-multi-chip-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.loom-multi-chip-btn.is-remove:hover:not(:disabled) {
+  color: var(--gc-status-danger);
+}
+
+.loom-multi-input {
+  flex: 1 1 64px;
+  min-width: 48px;
+  height: 26px;
+  padding: 0 3px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--gc-text-1);
+  font-family: inherit;
+  font-size: var(--gc-font-body);
+  line-height: 1.3;
+}
+
+.loom-multi-input::placeholder {
+  color: var(--gc-text-3);
+  opacity: 0.85;
+}
+
+.loom-multi-input:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.loom-reveal-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.loom-enum--multi .loom-combo-toggle {
+  right: 4px;
+  width: 22px;
+}
+
+.loom-dict-row .loom-enum--multi .loom-combo-toggle {
+  right: 1px;
+  width: 20px;
+}
+
+.loom-dict-row:has(.loom-enum--multi) {
+  grid-template-columns: 12px minmax(0, 0.8fr) minmax(0, 1.35fr) 26px;
+}
+
+.loom-enum--multi .loom-combo-list {
+  right: auto;
+  top: calc(100% + 4px);
+  width: max-content;
+  min-width: 180px;
+  max-width: 280px;
+}
+
+.loom-multi-option {
+  min-height: 28px;
+}
+
+/* ── 表格多选单元格 ─────────────────────────────────────────── */
+
+.loom-table-multi-trigger {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lt-text);
+  font-family: inherit;
+  font-size: var(--gc-font-body);
+  line-height: 1;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+}
+
+.loom-table-multi-trigger:hover {
+  border-color: var(--lt-input-border);
+  background: var(--lt-input-hover);
+}
+
+.loom-table-multi-trigger:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--lt-accent) 62%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lt-accent) 16%, transparent);
+}
+
+.loom-table-multi-trigger[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--lt-accent) 62%, transparent);
+  background: var(--lt-input-focus-bg);
+}
+
+.loom-table-multi-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loom-table-multi-summary.is-empty {
+  color: var(--lt-text-3);
+}
+
+.loom-table-multi-trigger svg {
+  flex: none;
+  color: var(--lt-text-3);
+}
+
+.loom-table-multi-enum-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.loom-table-multi-filter {
+  flex: none;
+  height: 26px;
+  margin-bottom: 2px;
+  border-color: var(--lt-input-border);
+  background: var(--lt-input-hover);
+}
+
+.loom-table-multi-option {
+  flex: none;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.loom-table-enum-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--lt-line-strong);
+  border-radius: 4px;
+  color: var(--lt-accent);
+}
+
+.loom-table-multi-option.is-current .loom-table-enum-check {
+  border-color: color-mix(in srgb, var(--lt-accent) 62%, transparent);
+  background: color-mix(in srgb, var(--lt-accent) 14%, transparent);
+}

@@ -1,7 +1,8 @@
 /**
  * 本地自动保存（core-data）。
  *
- * 新格式独立使用 `recipe-loom:project:v2`，不读取旧版 v1 存档。
+ * 本地存档按格式版本隔离：新格式只读写 `recipe-loom:project:v3`，
+ * 不读取、不迁移、也不删除旧版 v1 / v2 存档（旧存档原样保留在各自 key 下）。
  * 存档里保存 exportProject 的完整结果以及最后打开的工程路径，便于重启恢复。
  */
 
@@ -9,7 +10,7 @@ import type { EditorSnapshot, ImportedProject, ViewState } from './types';
 import { exportProject, parseProject } from './serialize';
 import { normalizePath, toForwardSlashes } from './paths';
 
-export const STORAGE_KEY = 'recipe-loom:project:v2';
+export const STORAGE_KEY = 'recipe-loom:project:v3';
 
 export interface StoredProjectRecord {
   savedAt: number;
@@ -99,7 +100,7 @@ export function saveStoredProject(
   }
 }
 
-/** 清除自动保存（可直接开始空白工程时使用）。 */
+/** 清除当前版本（v3）的自动保存；旧版本存档不在此处清理。 */
 export function clearStoredProject(): void {
   const area = storageArea();
   if (!area) return;

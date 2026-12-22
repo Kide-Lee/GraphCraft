@@ -22,13 +22,16 @@ import type {
   CardStyle,
   ColorSpec,
   CommitResult,
+  DictKeySpec,
   DictSpec,
+  EnumSpec,
   EnumTypeMeta,
   FieldDef,
   FieldType,
   IconRef,
   LoomDoc,
   LoomElement,
+  OptionRenameHint,
   ScalarSpec,
 } from '../types';
 import { LoomError } from '../types';
@@ -37,6 +40,8 @@ import {
   CARD_STYLE_LIMITS,
   copyFieldDef,
   getType,
+  isCategoryField,
+  orderedElementNames,
   typeColor,
   validateEnumTypeMeta,
 } from '../schema';
@@ -63,6 +68,15 @@ import {
   FIELD_TYPE_OPTIONS,
   normalizeExtension,
 } from './field-settings/labels';
+import {
+  canonicalDictKey,
+  canonicalEnumSpec,
+  choiceSlotAtPath,
+  coerceChoiceDefault,
+  normalizeChoiceOptions,
+  sameChoicePath,
+} from './field-settings/choice';
+import { findChoiceSaveIssue } from './field-settings/choiceUsage';
 import './enum-settings.css';
 
 /**
@@ -117,6 +131,14 @@ interface Draft {
   fields: DraftField[];
 }
 
+/** 草稿里某个字段槽位的内联选项改名记录；保存时转成 OptionRenameHint。 */
+interface DraftOptionRename {
+  fieldKey: string;
+  path: string[];
+  from: string;
+  to: string;
+}
+
 type TFunc = (source: string, params?: TranslateParams) => string;
 
 let draftKeySeed = 0;
@@ -131,8 +153,8 @@ function nextDraftKey(): string {
 function suggestTypeName(doc: LoomDoc, t: TFunc): string {
   const used = new Set(doc.types.map((type) => type.name));
   let index = 1;
-  while (used.has(t('新枚举 {index}', { index }))) index += 1;
-  return t('新枚举 {index}', { index });
+  while (used.has(t('新选择类型 {index}', { index }))) index += 1;
+  return t('新选择类型 {index}', { index });
 }
 
 function suggestFieldName(fields: DraftField[], t: TFunc): string {
@@ -142,12 +164,13 @@ function suggestFieldName(fields: DraftField[], t: TFunc): string {
   return t('新字段 {index}', { index });
 }
 
-function makeDraftField(def: FieldDef, originalName?: string): DraftField {
+function makeDraftField(def: FieldDef, originalName?: string, baselineDef?: FieldDef): DraftField {
   return {
     key: nextDraftKey(),
     def,
     dictRows: def.type === 'dict' ? dictRowsFromSpec(def) : undefined,
     ...(originalName !== undefined ? { originalName } : {}),
+    ...(baselineDef !== undefined ? { baselineDef } : {}),
   };
 }
 
@@ -160,7 +183,9 @@ function buildInitialDraft(
   if (editingTypeName) {
     const type = getType(doc, editingTypeName);
     if (type) {
-      const fields = type.fields.map((field) => makeDraftField(copyFieldDef(field), field.name));
+      const fields = type.fields.map((field) =>
+        makeDraftField(copyFieldDef(field), field.name, copyFieldDef(field)),
+      );
       const keyByName = new Map<string, string>();
       for (const field of fields) {
         const name = field.def.name.trim();
@@ -221,7 +246,9 @@ function scalarKindLabel(spec: ScalarSpec, t: TFunc): string {
     case 'boolean':
       return t('布尔');
     case 'enum':
-      return t('枚举 → {type}', { type: spec.enumType || t('未选择') });
+      return spec.source === 'inline'
+        ? t('自定义选项（{count} 项）', { count: normalizeChoiceOptions(spec.options).length })
+        : t('选择 → {type}', { type: spec.enumType || t('未选择') });
     case 'file':
       return t('文件地址');
     case 'color':
@@ -274,11 +301,29 @@ function scalarSummary(spec: ScalarSpec, t: TFunc): string {
     case 'boolean':
       return t('默认 {default}', { default: spec.default ? t('开启') : t('关闭') });
     case 'enum': {
-      const value = spec.default || t('（空）');
-      if (spec.autoExtend && spec.allowCycle) return t('自动扩展，允许成环，默认 {value}', { value });
-      if (spec.autoExtend) return t('自动扩展，默认 {value}', { value });
-      if (spec.allowCycle) return t('允许成环，默认 {value}', { value });
-      return t('默认 {value}', { value });
+      const parts: string[] = [
+        spec.source === 'inline' ? t('自定义选项') : t('引用资源'),
+        spec.multiple === true ? t('多选') : t('单选'),
+      ];
+      if (spec.source !== 'inline') {
+        if (spec.autoExtend) parts.push(t('自动扩展'));
+        if (spec.allowCycle) parts.push(t('允许成环'));
+      }
+      let value: string;
+      if (spec.multiple === true) {
+        const validInline = new Set(normalizeChoiceOptions(spec.options));
+        const selected = Array.isArray(spec.default)
+          ? spec.default.filter(
+              (item): item is string =>
+                typeof item === 'string' && item !== '' && (spec.source !== 'inline' || validInline.has(item)),
+            )
+          : [];
+        value = selected.length ? selected.join('、') : t('（空）');
+      } else {
+        value =
+          typeof spec.default === 'string' && spec.default !== '' ? spec.default : t('（空）');
+      }
+      return t('{meta}，默认 {value}', { meta: parts.join(' · '), value });
     }
     case 'file': {
       const root =
@@ -333,7 +378,11 @@ function summarizeField(def: FieldDef, t: TFunc): string {
     const spec = def as FieldDef & DictSpec;
     const key =
       spec.key.kind === 'enum'
-        ? t('枚举键 → {type}', { type: spec.key.enumType || t('未选择') })
+        ? spec.key.source === 'inline'
+          ? t('自定义选项键（{count} 项）', {
+              count: normalizeChoiceOptions(spec.key.options).length,
+            })
+          : t('引用资源键 → {type}', { type: spec.key.enumType || t('未选择') })
         : t('字符串键');
     const overrideCount = Object.keys(spec.valueByKey).length;
     const defaultCount = Object.keys(spec.default).length;
@@ -469,6 +518,9 @@ export function EnumSettingsPanel({
   const [addFieldError, setAddFieldError] = useState<string | null>(null);
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [optionRenames, setOptionRenames] = useState<DraftOptionRename[]>([]);
+  /** 各字段 / 槽位当前可见的选择配置校验错误（由 ChoiceConfigFields 上抛），保存前阻断。 */
+  const [choiceErrors, setChoiceErrors] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<SettingsPanelTab>(() =>
     initialFieldName ? 'fields' : initialTab,
   );
@@ -545,7 +597,7 @@ export function EnumSettingsPanel({
   const draftNameTrimmed = draft.name.trim();
   const selfDisplayName = editingTypeName
     ? draftNameTrimmed || editingTypeName
-    : draftNameTrimmed || t('新枚举类型');
+    : draftNameTrimmed || t('新选择类型');
 
   const targetOptions = useMemo(() => {
     const values: string[] = [];
@@ -558,22 +610,23 @@ export function EnumSettingsPanel({
   }, [doc.types, editingTypeName, selfDisplayName]);
 
   const settingsContext = useMemo<SettingsContextValue>(() => {
-    const resolveElements = (target: string): Record<string, LoomElement> => {
+    const targetTypeFor = (target: string) => {
       const isSelf =
         target === SELF_TYPE_TOKEN ||
         target === selfDisplayName ||
-        (editingTypeName !== null && target === editingTypeName);
+        (editingTypeName !== null && target === editingTypeName) ||
+        (!editingTypeName && target !== '' && target === draftNameTrimmed);
       if (isSelf) {
-        if (!editingTypeName) return {};
+        if (!editingTypeName) return undefined;
         // 编辑既有类型：自身元素表来自文档。新建类型还没有元素。
-        return getType(doc, editingTypeName)?.elements ?? {};
+        return getType(doc, editingTypeName);
       }
-      if (!editingTypeName && target === draftNameTrimmed) {
-        // 新建类型时草稿名（改名前）也可能出现在旧值里，视为自身。
-        return {};
-      }
-      return getType(doc, target)?.elements ?? {};
+      return getType(doc, target);
     };
+    const resolveElements = (target: string): Record<string, LoomElement> =>
+      targetTypeFor(target)?.elements ?? {};
+    const resolveElementNames = (target: string): string[] =>
+      orderedElementNames(targetTypeFor(target));
     const toStoredTarget = (displayValue: string): string => {
       if (displayValue === selfDisplayName) return editingTypeName ?? SELF_TYPE_TOKEN;
       return displayValue;
@@ -586,10 +639,12 @@ export function EnumSettingsPanel({
     };
     return {
       doc,
+      editingTypeName,
       draftName,
       selfDisplayName,
       targetOptions,
       resolveElements,
+      resolveElementNames,
       toStoredTarget,
       toDisplayTarget,
     };
@@ -607,6 +662,115 @@ export function EnumSettingsPanel({
       ...prev,
       fields: prev.fields.map((field) => (field.key === key ? updater(field) : field)),
     }));
+  };
+
+  /* ── 内联选项改名 / 删除记录（保存时生成 OptionRenameHint） ── */
+
+  const recordOptionRename = (fieldKey: string, path: string[], fromRaw: string, toRaw: string) => {
+    const from = fromRaw.trim();
+    const to = toRaw.trim();
+    if (!from || !to || from === to) return;
+    setOptionRenames((prev) => {
+      const sameSlot = (entry: DraftOptionRename, slot: readonly string[] = path) =>
+        entry.fieldKey === fieldKey && sameChoicePath(entry.path, slot);
+      // 连续改名（A→B→C）合并为 A→C；改名回到原名时移除空映射。
+      const chained = prev.some((entry) => sameSlot(entry) && entry.to === from);
+      let next = prev.map((entry) =>
+        sameSlot(entry) && entry.to === from ? { ...entry, to } : entry,
+      );
+      if (!chained) {
+        next = [...next, { fieldKey, path: [...path], from, to }];
+      }
+      const isKeyRename = path.length === 1 && path[0] === 'key';
+      next = next
+        .filter((entry) => !(sameSlot(entry) && entry.from === entry.to))
+        .map((entry) => {
+          // 字典键的自定义选项改名时，按该键覆盖值槽位的路径跟着换键名。
+          if (
+            isKeyRename &&
+            entry.fieldKey === fieldKey &&
+            entry.path.length === 2 &&
+            entry.path[0] === 'valueByKey' &&
+            entry.path[1] === from
+          ) {
+            return { ...entry, path: ['valueByKey', to] };
+          }
+          return entry;
+        });
+      return next;
+    });
+  };
+
+  const recordOptionRemoved = (fieldKey: string, path: string[], optionRaw: string) => {
+    const option = optionRaw.trim();
+    if (!option) return;
+    const isKeySlot = path.length === 1 && path[0] === 'key';
+    setOptionRenames((prev) =>
+      prev.filter((entry) => {
+        if (entry.fieldKey !== fieldKey) return true;
+        if (sameChoicePath(entry.path, path) && entry.to === option) return false;
+        if (
+          isKeySlot &&
+          entry.path.length === 2 &&
+          entry.path[0] === 'valueByKey' &&
+          entry.path[1] === option
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    );
+  };
+
+  /**
+   * 清除某字段下指定路径前缀的选项改名提示：用于数组元素类型、字典值类型、字典键
+   * kind / 来源 / 目标、覆盖值启用或类型等槽位重置，避免旧提示在重置后重新生效。
+   * prefix=[] 表示清除该字段全部提示；['valueByKey'] 匹配所有覆盖值槽位。
+   */
+  const clearOptionRenames = (fieldKey: string, prefix: string[]) => {
+    setOptionRenames((prev) =>
+      prev.filter((entry) => {
+        if (entry.fieldKey !== fieldKey) return true;
+        if (prefix.length === 0) return false;
+        if (entry.path.length < prefix.length) return true;
+        for (let index = 0; index < prefix.length; index += 1) {
+          if (entry.path[index] !== prefix[index]) return true;
+        }
+        return false;
+      }),
+    );
+  };
+
+  const choiceErrorSlotKey = (fieldKey: string, path: readonly string[]): string =>
+    `${fieldKey}\u0000${path.join('\u0001')}`;
+
+  const reportChoiceError = (fieldKey: string, path: readonly string[], message: string | null) => {
+    const slotKey = choiceErrorSlotKey(fieldKey, path);
+    setChoiceErrors((prev) => {
+      if (message) {
+        return prev[slotKey] === message ? prev : { ...prev, [slotKey]: message };
+      }
+      if (!Object.prototype.hasOwnProperty.call(prev, slotKey)) return prev;
+      const next = { ...prev };
+      delete next[slotKey];
+      return next;
+    });
+  };
+
+  const clearChoiceErrorsForField = (fieldKey: string) => {
+    const prefix = `${fieldKey}\u0000`;
+    setChoiceErrors((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [slotKey, message] of Object.entries(prev)) {
+        if (slotKey.startsWith(prefix)) {
+          changed = true;
+          continue;
+        }
+        next[slotKey] = message;
+      }
+      return changed ? next : prev;
+    });
   };
 
   const toggleExpanded = (key: string) => {
@@ -641,6 +805,8 @@ export function EnumSettingsPanel({
       next.delete(key);
       return next;
     });
+    setOptionRenames((prev) => prev.filter((entry) => entry.fieldKey !== key));
+    clearChoiceErrorsForField(key);
   };
 
   const renameField = (key: string, rawName: string) => {
@@ -684,6 +850,8 @@ export function EnumSettingsPanel({
       def: nextDef,
       dictRows: nextDef.type === 'dict' ? [] : undefined,
     }));
+    setOptionRenames((prev) => prev.filter((entry) => entry.fieldKey !== key));
+    clearChoiceErrorsForField(key);
   };
 
   const setFieldLocalized = (key: string, localized: boolean) => {
@@ -740,6 +908,38 @@ export function EnumSettingsPanel({
     });
   };
 
+  /**
+   * 切换资源库大类时，自定义 primary 的「类型」字段会被 core 规范化为内联单选。
+   * 草稿同步这一规则：草稿名为当前最终类型名；命中分类字段的 enum 字段立即转为
+   * 自定义选项 + 单选（原本已是内联单选则保留其 options），并收拢默认值。
+   */
+  const setPrimary = (next: boolean) => {
+    updateDraft((prev) => {
+      if (!next) return { ...prev, primary: false };
+      const finalTypeName = prev.name.trim() || editingTypeName || '';
+      const fields = prev.fields.map((field) => {
+        if (field.def.type !== 'enum') return field;
+        if (!isCategoryField(finalTypeName, field.def.name.trim(), true)) return field;
+        const current = field.def as EnumSpec;
+        const wasInline = current.source === 'inline';
+        const options = wasInline ? normalizeChoiceOptions(current.options) : [];
+        const nextSpec: EnumSpec = {
+          ...current,
+          source: 'inline',
+          enumType: '',
+          multiple: false,
+          options,
+          autoExtend: false,
+          allowCycle: true,
+          direction: 'out',
+          default: coerceChoiceDefault(wasInline ? current.default : '', options, false),
+        };
+        return { ...field, def: nextSpec as FieldDef };
+      });
+      return { ...prev, primary: true, fields };
+    });
+  };
+
   const openAddField = () => {
     setAddFieldOpen(true);
     setAddFieldName(suggestFieldName(draft.fields, t));
@@ -758,11 +958,31 @@ export function EnumSettingsPanel({
       return;
     }
     if (draft.fields.some((field) => field.def.name.trim() === name)) {
-      setAddFieldError(t('同一枚举类型下已有字段「{name}」', { name }));
+      setAddFieldError(t('同一选择类型下已有字段「{name}」', { name }));
       return;
     }
     const ownerName = draftNameTrimmed || editingTypeName || '';
-    const def = withLocalizedDefault(makeDefaultFieldSafe(name, addFieldType, doc, ownerName));
+    // 自定义 primary 的「类型」字段由 core 固定为内联单选；草稿添加时直接按该规则生成。
+    const categoryAdd = isCategoryField(ownerName, name, draft.primary);
+    const effectiveType: FieldType = categoryAdd ? 'enum' : addFieldType;
+    let def = withLocalizedDefault(makeDefaultFieldSafe(name, effectiveType, doc, ownerName));
+    if (categoryAdd && def.type === 'enum') {
+      const current = def as FieldDef & EnumSpec;
+      const options = current.source === 'inline' ? normalizeChoiceOptions(current.options) : [];
+      const spec: EnumSpec = {
+        ...current,
+        type: 'enum',
+        source: 'inline',
+        enumType: '',
+        multiple: false,
+        options,
+        autoExtend: false,
+        allowCycle: true,
+        direction: 'out',
+        default: '',
+      };
+      def = { ...def, ...spec };
+    }
     const field = makeDraftField(def);
     updateDraft((prev) => ({ ...prev, fields: [...prev.fields, field] }));
     setExpanded((prev) => new Set(prev).add(field.key));
@@ -773,10 +993,10 @@ export function EnumSettingsPanel({
 
   const nameError = useMemo(() => {
     const name = draft.name.trim();
-    if (!name) return t('枚举类型名称不能为空');
-    if (draft.builtin && editingTypeName && name !== editingTypeName) return t('内置枚举类型不能改名');
+    if (!name) return t('选择类型名称不能为空');
+    if (draft.builtin && editingTypeName && name !== editingTypeName) return t('内置选择类型不能改名');
     if (doc.types.some((type) => type.name === name && type.name !== editingTypeName)) {
-      return t('已有同名枚举类型「{name}」', { name });
+      return t('已有同名选择类型「{name}」', { name });
     }
     return null;
   }, [draft.name, draft.builtin, doc.types, editingTypeName, t]);
@@ -836,26 +1056,60 @@ export function EnumSettingsPanel({
     const finalTypeName = draft.name.trim();
     const resolveEnumTarget = (target: string): string =>
       target === SELF_TYPE_TOKEN ? finalTypeName : target;
+    const targetNamesFor = (storedTarget: string): string[] =>
+      settingsContext.resolveElementNames(storedTarget);
     const resolveSpec = (spec: ScalarSpec): ScalarSpec => {
-      if (spec.type === 'enum' && spec.enumType === SELF_TYPE_TOKEN) {
-        return { ...spec, enumType: finalTypeName };
+      if (spec.type === 'enum') {
+        const resolved = spec.enumType === SELF_TYPE_TOKEN ? { ...spec, enumType: finalTypeName } : spec;
+        return canonicalEnumSpec(resolved, (stored) => targetNamesFor(stored));
       }
       if (spec.type === 'color') {
         return normalizeColorSpec(spec);
       }
       return spec;
     };
+    const normalizeEnumDef = (def: FieldDef): FieldDef => {
+      if (def.type !== 'enum') return def;
+      const current = def as FieldDef & EnumSpec;
+      let raw: EnumSpec = {
+        ...current,
+        enumType: resolveEnumTarget(typeof current.enumType === 'string' ? current.enumType : ''),
+      };
+      // 资源分类字段必须内联单选：即使草稿来源异常也强制规范化，选项保留草稿值。
+      if (isCategoryField(finalTypeName, def.name, draft.primary)) {
+        const wasInline = current.source === 'inline';
+        const options = wasInline ? normalizeChoiceOptions(current.options) : [];
+        raw = {
+          ...raw,
+          source: 'inline',
+          enumType: '',
+          multiple: false,
+          options,
+          autoExtend: false,
+          allowCycle: true,
+          direction: 'out',
+          default: coerceChoiceDefault(wasInline ? current.default : '', options, false),
+        };
+      }
+      const canonical = canonicalEnumSpec(raw, (stored) => targetNamesFor(stored));
+      return { ...def, ...canonical };
+    };
+    const normalizeKey = (key: DictKeySpec): DictKeySpec => {
+      if (key.kind !== 'enum') return key;
+      const resolved =
+        key.enumType === SELF_TYPE_TOKEN ? { ...key, enumType: finalTypeName } : key;
+      return canonicalDictKey(resolved, (stored) => targetNamesFor(stored));
+    };
     const fields: FieldDef[] = draft.fields.map((field) => {
-      const def = copyFieldDef(field.def);
+      let def = copyFieldDef(field.def);
       def.name = def.name.trim();
+      def = normalizeEnumDef(def);
       if (def.type === 'enum') {
-        def.enumType = resolveEnumTarget(def.enumType);
+        // 已由 normalizeEnumDef 规范化（enumType / options / 默认值 / 引用开关）。
       } else if (def.type === 'array') {
         def.element = resolveSpec(def.element);
       } else if (def.type === 'dict') {
-        if (def.key.kind === 'enum') {
-          def.key = { ...def.key, enumType: resolveEnumTarget(def.key.enumType) };
-        }
+        def.key = normalizeKey(def.key);
         def.value = resolveSpec(def.value);
         const nextValueByKey: Record<string, ScalarSpec> = {};
         for (const [key, spec] of Object.entries(def.valueByKey)) {
@@ -907,6 +1161,62 @@ export function EnumSettingsPanel({
       const to = field.def.name.trim();
       if (from && to && from !== to) fieldRenames.push({ from, to });
     }
+    // 内联选项改名映射：只提交有原始定义、改名前后都是 inline 且旧选项确实存在、
+    // 新选项仍保留的槽位；path 与 core 约定一致（[] / ['element'] / ['key'] /
+    // ['value'] / ['valueByKey', 键名]）。
+    const fieldByKey = new Map(draft.fields.map((field) => [field.key, field]));
+    const normalizedByKey = new Map<string, FieldDef>();
+    draft.fields.forEach((field, index) => normalizedByKey.set(field.key, fields[index]));
+    const optionRenameHints: OptionRenameHint[] = [];
+    const hintKeys = new Set<string>();
+    const emittedFrom = new Set<string>();
+    for (const entry of optionRenames) {
+      const draftField = fieldByKey.get(entry.fieldKey);
+      const nextDef = normalizedByKey.get(entry.fieldKey);
+      const baseline = draftField?.baselineDef;
+      if (!draftField || !nextDef || !baseline) continue;
+      if (!entry.from || !entry.to || entry.from === entry.to) continue;
+      let lookupPath = entry.path;
+      let oldSlot = choiceSlotAtPath(baseline, lookupPath);
+      if (
+        !oldSlot &&
+        lookupPath.length === 2 &&
+        lookupPath[0] === 'valueByKey'
+      ) {
+        // 字典键选项改名后，覆盖值槽位的路径已换成新键名；基线定义仍按旧键名存放。
+        const keyRename = optionRenames.find(
+          (item) =>
+            item.fieldKey === entry.fieldKey &&
+            item.path.length === 1 &&
+            item.path[0] === 'key' &&
+            item.to === lookupPath[1],
+        );
+        if (keyRename) {
+          lookupPath = ['valueByKey', keyRename.from];
+          oldSlot = choiceSlotAtPath(baseline, lookupPath);
+        }
+      }
+      const newSlot = choiceSlotAtPath(nextDef, entry.path);
+      if (!oldSlot || !newSlot) continue;
+      if (oldSlot.source !== 'inline' || newSlot.source !== 'inline') continue;
+      if (!oldSlot.options.includes(entry.from)) continue;
+      if (!newSlot.options.includes(entry.to)) continue;
+      const oldFieldName =
+        draftField.originalName?.trim() || baseline.name.trim() || draftField.def.name.trim();
+      if (!oldFieldName) continue;
+      const fromKey = `${entry.fieldKey}\u0000${entry.path.join('\u0001')}\u0000${entry.from}`;
+      if (emittedFrom.has(fromKey)) continue;
+      const dedupeKey = `${entry.fieldKey}\u0000${entry.path.join('\u0001')}\u0000${entry.from}\u0000${entry.to}`;
+      if (hintKeys.has(dedupeKey)) continue;
+      hintKeys.add(dedupeKey);
+      emittedFrom.add(fromKey);
+      optionRenameHints.push({
+        field: oldFieldName,
+        path: [...entry.path],
+        from: entry.from,
+        to: entry.to,
+      });
+    }
     const icon =
       draft.icon && draft.icon.value.trim()
         ? { source: draft.icon.source, value: draft.icon.value.trim() }
@@ -937,6 +1247,7 @@ export function EnumSettingsPanel({
       ...(icon ? { icon } : {}),
       ...(cardStyle ? { cardStyle } : {}),
       ...(fieldRenames.length > 0 ? { fieldRenames } : {}),
+      ...(optionRenameHints.length > 0 ? { optionRenames: optionRenameHints } : {}),
     };
   };
 
@@ -947,7 +1258,7 @@ export function EnumSettingsPanel({
       const field = draft.fields[index];
       const name = field.def.name.trim();
       if (!name) return t('第 {index} 个字段名称不能为空', { index: index + 1 });
-      if (seen.has(name)) return t('同一枚举类型下已有字段「{name}」', { name });
+      if (seen.has(name)) return t('同一选择类型下已有字段「{name}」', { name });
       seen.add(name);
     }
     for (const field of draft.fields) {
@@ -991,11 +1302,39 @@ export function EnumSettingsPanel({
       setError(issue);
       return;
     }
+    // 子配置块的可见校验错误（选项重名/超长/仍被使用、多选改单选被阻止等）必须阻断保存：
+    // 这些情况下草稿仍保留上一次合法配置，若不阻断会关闭面板并静默丢弃用户输入。
+    const blockingChoiceError = Object.values(choiceErrors).find((message) => Boolean(message));
+    if (blockingChoiceError) {
+      setError(blockingChoiceError);
+      return;
+    }
     const meta = buildMeta();
     try {
       validateEnumTypeMeta(doc, meta, editingTypeName);
     } catch (validationError) {
-      setError(validationError instanceof LoomError ? validationError.message : t('枚举类型配置不合法'));
+      setError(validationError instanceof LoomError ? validationError.message : t('选择类型配置不合法'));
+      return;
+    }
+    // 保存前的防丢值双保险：多选改单选已有多个选中值 / 内联选项被移除但仍被元素使用。
+    const guardIssue = findChoiceSaveIssue({
+      doc,
+      typeName: editingTypeName,
+      fields: draft.fields.map((field, index) => {
+        const nextDef = meta.fields[index] ?? field.def;
+        const oldName = field.baselineDef?.name?.trim() || field.originalName?.trim() || '';
+        return {
+          key: field.key,
+          label: nextDef.name.trim() || field.def.name.trim() || t('未命名'),
+          oldNames: oldName ? [oldName] : [],
+          baselineDef: field.baselineDef,
+          nextDef,
+        };
+      }),
+      renames: meta.optionRenames ?? [],
+    });
+    if (guardIssue) {
+      setError(guardIssue);
       return;
     }
     setError(null);
@@ -1028,13 +1367,18 @@ export function EnumSettingsPanel({
   const uncheckedCardFields = draft.fields.filter((field) => !checkedCardKeySet.has(field.key));
   const orderedCardFields = [...checkedCardFields, ...uncheckedCardFields];
   const defaultCardColor = typeColor(draft.name.trim(), draft.builtin);
+  const draftTypeName = draft.name.trim() || editingTypeName || '';
 
   return (
     <SettingsContext.Provider value={settingsContext}>
       <aside
         ref={panelRef}
         className="recipe-sidebar nav-sidebar settings-panel"
-        aria-label={mode === 'create' ? t('新建枚举类型') : t('枚举类型设置 · {name}', { name: editingTypeName || draft.name || t('未命名') })}
+        aria-label={
+          mode === 'create'
+            ? t('新建选择类型')
+            : t('选择类型设置 · {name}', { name: editingTypeName || draft.name || t('未命名') })
+        }
         tabIndex={-1}
         data-testid="settings-panel"
         data-settings-tab={tab}
@@ -1052,7 +1396,7 @@ export function EnumSettingsPanel({
           </button>
           <div className="settings-panel-head-main">
             {mode === 'create' ? (
-              <span className="settings-panel-eyebrow">{t('新建枚举类型')}</span>
+              <span className="settings-panel-eyebrow">{t('新建选择类型')}</span>
             ) : null}
             <input
               ref={nameRef}
@@ -1066,7 +1410,7 @@ export function EnumSettingsPanel({
               spellCheck={false}
               disabled={draft.builtin}
               aria-invalid={Boolean(nameError) || undefined}
-              aria-label={t('枚举类型名称')}
+              aria-label={t('选择类型名称')}
             />
             <div className="settings-panel-badges">
               {draft.builtin ? (
@@ -1137,7 +1481,7 @@ export function EnumSettingsPanel({
                 <SettingsField label={t('在一级菜单中显示（资源库大类）')}>
                   <Switch
                     checked={draft.primary}
-                    onChange={(next) => updateDraft((prev) => ({ ...prev, primary: next }))}
+                    onChange={setPrimary}
                     testId="config-primary"
                     label={t('在一级菜单中显示（资源库大类）')}
                   />
@@ -1334,7 +1678,7 @@ export function EnumSettingsPanel({
                     onClick={handleDelete}
                   >
                     <Icon name="trash" size={14} />
-                    {deleteArmed ? t('再次点击确认删除') : t('删除该枚举类型')}
+                    {deleteArmed ? t('再次点击确认删除') : t('删除该选择类型')}
                   </Button>
                   {deleteArmed ? (
                     <span className="loom-settings-foot-hint">
@@ -1430,7 +1774,14 @@ export function EnumSettingsPanel({
                 ) : null}
 
                 {draft.fields.map((field, index) => {
-                  const locked = isLockedField(field);
+                  const categoryField = isCategoryField(
+                    draftTypeName,
+                    field.def.name.trim(),
+                    draft.primary,
+                  );
+                  const locked = isLockedField(field) || categoryField;
+                  const categoryLocked = categoryField && field.def.type === 'enum';
+                  const customCategory = categoryField && !draft.builtin;
                   const isExpanded = expanded.has(field.key);
                   return (
                     <div
@@ -1443,6 +1794,8 @@ export function EnumSettingsPanel({
                       data-testid="settings-field-row"
                       data-field-name={field.def.name}
                       data-field-type={field.def.type}
+                      data-category-field={categoryField ? 'true' : undefined}
+                      data-category-locked={categoryLocked ? 'true' : undefined}
                     >
                       <div className="loom-settings-field-head">
                         <button
@@ -1461,7 +1814,11 @@ export function EnumSettingsPanel({
                               {field.def.name.trim() || t('（未命名字段）')}
                             </span>
                             <span className="loom-settings-type-badge">{t(FIELD_TYPE_LABELS[field.def.type])}</span>
-                            {locked ? <span className="loom-settings-badge">{t('内置字段')}</span> : null}
+                            {locked ? (
+                              <span className="loom-settings-badge">
+                                {customCategory ? t('分类字段') : t('内置字段')}
+                              </span>
+                            ) : null}
                             {field.def.type !== 'string' && field.def.localized === true ? (
                               <span className="loom-settings-badge" data-testid="field-localized-badge">
                                 {t('多语言')}
@@ -1500,10 +1857,18 @@ export function EnumSettingsPanel({
                             data-testid="field-delete"
                             disabled={locked}
                             onClick={() => deleteField(field.key)}
-                            title={locked ? t('内置字段不可删除') : t('删除字段')}
+                            title={
+                              locked
+                                ? customCategory
+                                  ? t('资源分类字段不可删除')
+                                  : t('内置字段不可删除')
+                                : t('删除字段')
+                            }
                             aria-label={
                               locked
-                                ? t('内置字段 {name} 不可删除', { name: field.def.name })
+                                ? customCategory
+                                  ? t('资源分类字段 {name} 不可删除', { name: field.def.name })
+                                  : t('内置字段 {name} 不可删除', { name: field.def.name })
                                 : t('删除字段 {name}', { name: field.def.name })
                             }
                           >
@@ -1538,7 +1903,9 @@ export function EnumSettingsPanel({
                                 aria-label={t('字段 {index} 类型', { index: index + 1 })}
                                 title={
                                   locked
-                                    ? t('内置字段：名称与类型不可修改，类型配置仍可调整')
+                                    ? customCategory
+                                      ? t('资源分类字段：名称与类型不可修改，选项与默认值仍可编辑')
+                                      : t('内置字段：名称与类型不可修改，类型配置仍可调整')
                                     : t('改变类型会重置该字段配置。')
                                 }
                               >
@@ -1567,7 +1934,18 @@ export function EnumSettingsPanel({
                             <FieldConfigForm
                               field={field}
                               locked={locked}
+                              categoryLocked={categoryLocked}
                               onChange={(next) => updateField(field.key, () => next)}
+                              onOptionRename={(path, from, to) =>
+                                recordOptionRename(field.key, path, from, to)
+                              }
+                              onOptionRemoved={(path, option) =>
+                                recordOptionRemoved(field.key, path, option)
+                              }
+                              onOptionSlotReset={(path) => clearOptionRenames(field.key, path)}
+                              onChoiceError={(path, error) =>
+                                reportChoiceError(field.key, path, error)
+                              }
                             />
                           </div>
                         </div>

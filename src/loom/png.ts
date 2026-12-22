@@ -288,8 +288,14 @@ function formatScalar(spec: ScalarSpec, raw: unknown): string {
       return typeof raw === 'string' && raw.length > 0 ? raw : '—';
     case 'boolean':
       return typeof raw === 'boolean' ? (raw ? '是' : '否') : '—';
-    case 'enum':
-      return typeof raw === 'string' && raw.length > 0 ? raw : '未选择';
+    case 'enum': {
+      // 单选是元素名 / 选项名，多选是名称数组（可能出现在数组元素、字典值里）。
+      // PNG 只负责摘要展示，不解析引用目标或校验 inline 选项，按选择顺序用顿号连接。
+      const names = (Array.isArray(raw) ? raw : [raw]).filter(
+        (item): item is string => typeof item === 'string' && item.length > 0,
+      );
+      return names.length > 0 ? names.join('、') : '未选择';
+    }
     case 'file': {
       if (typeof raw !== 'string' || !raw) return '—';
       const normalized = raw.replace(/\\/g, '/');

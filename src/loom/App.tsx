@@ -36,7 +36,6 @@ import {
   moveElements,
   moveTable,
   rebaseProjectFilePaths,
-  reorderElementsInType,
   reorderTypes,
   removeSheet,
   renameElement,
@@ -45,7 +44,6 @@ import {
   setElementVisible,
   setElementIcon,
   setFieldValue,
-  suggestElementName,
   updateLocalization,
   updateEnumType,
   updateTable,
@@ -68,9 +66,14 @@ import {
 } from './geometry';
 import { dirnamePath, normalizePath } from './paths';
 import {
+  RESOURCE_NONE_KEY,
   RESOURCE_ALL_KEY,
+  addResourceCategory,
+  deleteResourceCategory,
   isResourceBigType,
+  renameResourceCategory,
   resourceClassifierFor,
+  reorderResourceCategories,
   resourceSubcategories,
 } from './resource';
 import { applyTheme, resolveInitialTheme, saveTheme, type Theme } from './theme';
@@ -758,7 +761,7 @@ export default function App() {
     }
   }
 
-  /* ── 左侧栏 / 枚举设置 ──────────────────────────────────── */
+  /* ── 左侧栏 / 选择设置 ──────────────────────────────────── */
   function handleRailPrimary(typeName: string): void {
     if (!isResourceBigType(snapshotRef.current.doc, typeName)) return;
     setSettingsState(null);
@@ -807,20 +810,25 @@ export default function App() {
   function handleRailCreateSubcategory(): void {
     const snap = snapshotRef.current;
     const activeType = snap.layout.ui.activeType;
-    const classifier = resourceClassifierFor(snap.doc, activeType);
-    if (!activeType || !classifier || !getType(snap.doc, classifier.enumTypeName)) return;
+    if (!activeType || !isResourceBigType(snap.doc, activeType)) return;
+    if (!resourceClassifierFor(snap.doc, activeType)) return;
     setSettingsState(null);
-    try {
-      const name = suggestElementName(snap.doc, classifier.enumTypeName, '新小类');
-      const result = addElement(snap, classifier.enumTypeName, name);
-      const ref = result.created?.[0] ?? newElementRef(snap, result.state, classifier.enumTypeName);
-      commitSnapshot(result.state);
-      setRailMode('resource');
-      if (ref) setActiveSubcategory(ref.name);
-      replaceSelection([], tableSelRef.current);
-    } catch (error) {
-      showToast(errorMessage(error), { tone: 'error' });
+    let createdName: string | null = null;
+    const res = runMutation(
+      (prev) => {
+        const result = addResourceCategory(prev, activeType);
+        createdName = result.category ?? null;
+        return result.state;
+      },
+      { silent: true },
+    );
+    if (!res.ok) {
+      showToast(res.error || t('新建小类失败'), { tone: 'error' });
+      return;
     }
+    setRailMode('resource');
+    if (createdName) setActiveSubcategory(createdName);
+    replaceSelection([], tableSelRef.current);
   }
 
   function handleRailCollapse(): void {
@@ -833,35 +841,42 @@ export default function App() {
     const activeType = snap.layout.ui.activeType;
     const classifier = resourceClassifierFor(snap.doc, activeType);
     if (
+      !activeType ||
       !classifier ||
       !activeSubcategory ||
       activeSubcategory === RESOURCE_ALL_KEY ||
-      activeSubcategory === '__none__'
+      activeSubcategory === RESOURCE_NONE_KEY
     ) {
       return { ok: false, error: t('当前没有可重命名的小类') };
     }
+    let renamed: string | null = null;
     const res = runMutation(
-      (prev) =>
-        renameElement(prev, classifier.enumTypeName, activeSubcategory, nextName),
+      (prev) => {
+        const result = renameResourceCategory(prev, activeType, activeSubcategory, nextName);
+        renamed = result.category ?? null;
+        return result.state;
+      },
       { silent: true },
     );
-    if (res.ok) setActiveSubcategory(nextName);
+    if (res.ok) setActiveSubcategory(renamed ?? nextName.trim());
     return res;
   }
 
   function handleDeleteSubcategory(): void {
     const snap = snapshotRef.current;
-    const classifier = resourceClassifierFor(snap.doc, snap.layout.ui.activeType);
+    const activeType = snap.layout.ui.activeType;
+    const classifier = resourceClassifierFor(snap.doc, activeType);
     if (
+      !activeType ||
       !classifier ||
       !activeSubcategory ||
       activeSubcategory === RESOURCE_ALL_KEY ||
-      activeSubcategory === '__none__'
+      activeSubcategory === RESOURCE_NONE_KEY
     ) {
       return;
     }
     const res = runMutation(
-      (prev) => deleteElement(prev, classifier.enumTypeName, activeSubcategory),
+      (prev) => deleteResourceCategory(prev, activeType, activeSubcategory),
       { silent: true },
     );
     if (res.ok) {
@@ -943,9 +958,8 @@ export default function App() {
   function handleReorderSubcategories(orderedNames: string[]): void {
     const snap = snapshotRef.current;
     const activeType = snap.layout.ui.activeType;
-    const classifier = resourceClassifierFor(snap.doc, activeType);
-    if (!classifier) return;
-    runMutation((prev) => reorderElementsInType(prev, classifier.enumTypeName, orderedNames));
+    if (!activeType || !resourceClassifierFor(snap.doc, activeType)) return;
+    runMutation((prev) => reorderResourceCategories(prev, activeType, orderedNames));
   }
 
   function handleApplyLocalization(next: LocalizationConfig): CommitResult {
@@ -1038,32 +1052,8 @@ export default function App() {
       return { ok: false, error: t('没有可删除的类型') };
     }
     const target = settings.typeName;
-    const beforeType = getType(snapshotRef.current.doc, target);
-    const categoryField = beforeType?.fields.find((field) => field.name === '类型' && field.type === 'enum');
-    const autoClassifierName =
-      beforeType?.primary && categoryField && categoryField.type === 'enum'
-        ? categoryField.enumType
-        : null;
     const res = runMutation(
-      (prev) => {
-        let next = deleteEnumType(prev, target).state;
-        if (autoClassifierName && autoClassifierName === `${target}类型`) {
-          const classifier = getType(next.doc, autoClassifierName);
-          if (
-            classifier &&
-            !classifier.builtin &&
-            !classifier.primary &&
-            orderedElementNames(classifier).length === 0
-          ) {
-            try {
-              next = deleteEnumType(next, autoClassifierName).state;
-            } catch {
-              // 分类枚举被其它字段引用时保留，避免误删仍在使用中的数据。
-            }
-          }
-        }
-        return next;
-      },
+      (prev) => deleteEnumType(prev, target),
       { silent: true },
     );
     if (res.ok) {
@@ -1279,7 +1269,7 @@ export default function App() {
         classifier &&
         activeSubcategory &&
         activeSubcategory !== RESOURCE_ALL_KEY &&
-        activeSubcategory !== '__none__'
+        activeSubcategory !== RESOURCE_NONE_KEY
       ) {
         working = setFieldValue(working, ref, classifier.fieldName, activeSubcategory).state;
       }
@@ -1500,7 +1490,7 @@ export default function App() {
     const snap = snapshotRef.current;
     const type = getType(snap.doc, typeName);
     if (!type || !type.card) {
-      showToast(t('该枚举类型未允许作为卡片显示'), { tone: 'error' });
+      showToast(t('该选择类型未允许作为卡片显示'), { tone: 'error' });
       return;
     }
     const activeId = currentActiveSheetId();
@@ -1553,7 +1543,7 @@ export default function App() {
     const snap = snapshotRef.current;
     const type = snap.doc.types.find((entry) => entry.card);
     if (!type) {
-      showToast(t('请先在左栏齿轮设置里，允许至少一种枚举类型作为卡片显示'), { tone: 'info' });
+      showToast(t('请先在左栏齿轮设置里，允许至少一种选择类型作为卡片显示'), { tone: 'info' });
       return;
     }
     const activeId = currentActiveSheetId();

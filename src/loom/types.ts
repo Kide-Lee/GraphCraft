@@ -19,6 +19,13 @@ export type ScalarType = 'integer' | 'decimal' | 'string' | 'boolean' | 'enum' |
 export type FieldType = ScalarType | 'array' | 'dict';
 
 /**
+ * 选择字段（`type: 'enum'`）的选项来源：
+ * - `reference`：引用目标枚举类型的元素（参与引用图 / 改名 / 删除保护 / 复制重定向）；
+ * - `inline`：字段级内联选项（`options`），不产生引用、不自动创建元素或选项。
+ */
+export type ChoiceSource = 'reference' | 'inline';
+
+/**
  * 三维向量值：三个有限数字分量。
  * 允许为负 / 小数；各轴范围与步进取自 `Vector3Spec`。
  */
@@ -29,10 +36,12 @@ export interface Vector3Value {
 }
 
 /**
- * 标量字段值：整数 / 小数 / 文本 / 布尔 / 颜色文本等原始值，或三维向量对象。
- * 数组元素（`ScalarValue[]`）与字典值（`Record<string, ScalarValue>`）同样可以嵌套向量。
+ * 标量字段值：整数 / 小数 / 文本 / 布尔 / 颜色文本等原始值、选择字段的已选名称数组
+ * （多选，`string[]`），或三维向量对象。
+ * 数组元素（`ScalarValue[]`）与字典值（`Record<string, ScalarValue>`）同样可以嵌套向量或
+ * 多选名称数组。
  */
-export type ScalarValue = number | string | boolean | Vector3Value;
+export type ScalarValue = number | string | boolean | string[] | Vector3Value;
 /**
  * 多语言字段值：显示语言代码 → 该语言下的字段值。
  * 文本字段默认多语言；其它字段可通过 `localized` 可选启用。
@@ -109,15 +118,25 @@ export interface BooleanSpec {
 
 export interface EnumSpec {
   type: 'enum';
-  /** 目标枚举类型的名称。 */
+  /** 选项来源：引用目标枚举类型元素，或使用字段级内联选项。 */
+  source: ChoiceSource;
+  /** 目标枚举类型的名称；`source === 'reference'` 时必填，`inline` 时固定为空串。 */
   enumType: string;
-  /** 允许在输入框中写入新值并自动创建目标元素。 */
+  /** 是否多选：`default` 与字段值随之为 `string[]`；单选为 `string`。 */
+  multiple: boolean;
+  /** 内联选项（有序、去重、非空）；`source === 'reference'` 时规范化为 `[]`。 */
+  options: string[];
+  /** 允许在输入框中写入新值并自动创建目标元素（仅 reference 生效）。 */
   autoExtend: boolean;
-  /** 允许通过该字段形成引用环。 */
+  /** 允许通过该字段形成引用环（仅 reference 生效）。 */
   allowCycle: boolean;
+  /** 引用方向（仅 reference 生效）。 */
   direction: ReferenceDirection;
-  /** 默认值：目标元素名称，空字符串表示未选择。 */
-  default: string;
+  /**
+   * 默认值：单选为目标元素名称 / 内联选项，空字符串表示未选择；
+   * 多选为有效名称数组（去重保序，可为空数组）。
+   */
+  default: string | string[];
 }
 
 export interface FileSpec {
@@ -172,7 +191,12 @@ export type DictKeySpec =
   | { kind: 'string' }
   | {
       kind: 'enum';
+      /** 字典键的选项来源；字典键恒为单选，没有 `multiple` 字段。 */
+      source: ChoiceSource;
+      /** 目标枚举类型名称；inline 时固定为空串。 */
       enumType: string;
+      /** 内联选项（有序、去重、非空）；reference 时规范化为 `[]`。 */
+      options: string[];
       autoExtend: boolean;
       allowCycle: boolean;
       direction: ReferenceDirection;
@@ -302,6 +326,25 @@ export interface EnumTypeMeta {
    * 不进入导出文件，也不进入文档。
    */
   fieldRenames?: FieldRenameHint[];
+  /**
+   * 可选的「内联选项改名」提示：设置面板知道草稿里每个内联选项的原名，
+   * 改名时由 UI 明确交给 core，core 据此迁移已有元素值（含多选数组 / 多语言 /
+   * 字典键 / 覆盖值类型）。不进入导出文件，也不进入文档。
+   * - `field`：旧字段名（若字段同时改名，核心按 fieldRenames 映射到新字段）；
+   * - `path`：从该字段 FieldDef 起算的路径：`[]` 字段本身（enum 字段）、
+   *   `['element']` 数组元素 spec、`['key']` 字典键 enum 分支、`['value']` 字典值 spec、
+   *   `['valueByKey', 键名]` 字典按键覆盖值 spec（键名为新字典键名，或旧键名）；
+   * - `from` / `to`：旧选项名 → 新选项名。
+   */
+  optionRenames?: OptionRenameHint[];
+}
+
+/** 内联选项改名的明确提示（仅设置面板 → core 的草稿元数据，不进入文档）。 */
+export interface OptionRenameHint {
+  field: string;
+  path: string[];
+  from: string;
+  to: string;
 }
 
 export interface LoomDoc {

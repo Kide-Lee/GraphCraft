@@ -910,9 +910,10 @@ export function TableCard(props: TableCardProps) {
     }
     const spec = scalarSpecOf(field);
     if (!spec) return { editable: false, content: null };
-    // 三维向量的值是对象，按 spec 规范化后交给 TableScalarCell（其它标量照旧原样传递）。
+    // 三维向量是对象、多选选择是 string[]：都先按 spec 规范化再交给 TableScalarCell，
+    // 不能按原始类型过滤（否则多选会被当成非法值，静默回退成默认值 / 未选择）。
     const scalar: ScalarValue =
-      spec.type === 'vector3'
+      spec.type === 'vector3' || spec.type === 'enum'
         ? normalizeScalarValue(spec, value, doc)
         : typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean'
           ? value

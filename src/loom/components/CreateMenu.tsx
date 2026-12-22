@@ -90,7 +90,7 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
       <div className="loom-menu-section">
         <div className="loom-menu-caption">{t('新建卡片')}</div>
         {cardTypes.length === 0 ? (
-          <div className="loom-menu-empty">{t('还没有允许作为卡片的枚举类型')}</div>
+          <div className="loom-menu-empty">{t('还没有允许作为卡片的选择类型')}</div>
         ) : (
           cardTypes.map((type) => (
             <button

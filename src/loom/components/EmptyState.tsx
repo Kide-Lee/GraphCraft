@@ -60,7 +60,7 @@ export function EmptyState({
         <p>
           {allHidden
             ? t('它们还好好地在左侧列表里。点一下眼睛，就能重新显示在画布上。')
-            : t('卡片来自左侧的枚举类型；也可以右键空白处，新建卡片或一张表格。')}
+            : t('卡片来自左侧的选择类型；也可以右键空白处，新建卡片或一张表格。')}
         </p>
         <div className="empty-actions">
           {allHidden ? (

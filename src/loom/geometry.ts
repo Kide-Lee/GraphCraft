@@ -1,12 +1,14 @@
 /**
  * 画布几何：卡片 / 表格尺寸、可见元素、空闲位置、视野换算、引用箭头与自动布局。
  *
- * 这个文件只依赖 types.ts（数据模型），是 CSS 尺寸与画布坐标的唯一几何来源。
+ * 这个文件只依赖 types.ts（数据模型）与 schema.ts 的纯查询 / 多语言工具，
+ * 是 CSS 尺寸与画布坐标的唯一几何来源。
  * 所有函数都对坏数据保持防御：不会返回 NaN / Infinity，也不会无限循环。
  */
 
 import type {
   ElementRef,
+  EnumSpec,
   EnumType,
   FieldDef,
   FieldType,
@@ -22,6 +24,13 @@ import type {
   Viewport,
 } from './types';
 import { elementRefKey } from './types';
+import {
+  dictValueSpec,
+  fieldLanguageCodes,
+  isLocalizedField,
+  isLocalizedFieldValue,
+  localizedValueFor,
+} from './schema';
 
 /* ── 尺寸常量（与 CSS 严格一致） ───────────────────────────── */
 
@@ -651,6 +660,103 @@ interface SheetReferenceGroup {
 }
 
 /**
+ * 一个 enum 标量值真正引用的元素名称（按选择顺序去重）。
+ * - inline 选项是字段自己的数据，不是元素引用；即使 enumType 里留有值也不引用。
+ * - 多选按 `string[]` 逐项展开；单选为单个名称。
+ */
+function enumReferenceNames(spec: EnumSpec, raw: unknown): string[] {
+  if (spec.source !== 'reference' || !spec.enumType) return [];
+  const values = spec.multiple ? raw : typeof raw === 'string' ? [raw] : [];
+  if (!Array.isArray(values)) return [];
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const item of values) {
+    if (typeof item !== 'string' || !item || seen.has(item)) continue;
+    seen.add(item);
+    names.push(item);
+  }
+  return names;
+}
+
+interface SheetFieldReference {
+  targetType: string;
+  targetName: string;
+  kind: ReferenceKind;
+  direction: ReferenceDirection;
+  label: string;
+}
+
+/** 单个语言上下文里的选择字段引用（规则与 document.collectPlainFieldEdges 对齐）。 */
+function collectPlainFieldReferences(field: FieldDef, raw: unknown): SheetFieldReference[] {
+  const refs: SheetFieldReference[] = [];
+  if (field.type === 'enum') {
+    for (const targetName of enumReferenceNames(field, raw)) {
+      refs.push({ targetType: field.enumType, targetName, kind: 'enum', direction: field.direction, label: '' });
+    }
+    return refs;
+  }
+  if (field.type === 'array') {
+    if (field.element.type !== 'enum' || !Array.isArray(raw)) return refs;
+    const seenTargets = new Set<string>();
+    for (const item of raw) {
+      for (const targetName of enumReferenceNames(field.element, item)) {
+        if (seenTargets.has(targetName)) continue;
+        seenTargets.add(targetName);
+        refs.push({
+          targetType: field.element.enumType,
+          targetName,
+          kind: 'array-element',
+          direction: field.element.direction,
+          label: '',
+        });
+      }
+    }
+    return refs;
+  }
+  if (field.type === 'dict') {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return refs;
+    const entries = Object.entries(raw as Record<string, ScalarValue>);
+    if (field.key.kind === 'enum' && field.key.source === 'reference' && field.key.enumType) {
+      for (const [key, value] of entries) {
+        if (!key) continue;
+        const label =
+          typeof value === 'number' && Number.isFinite(value) ? `×${formatLabelNumber(value)}` : '';
+        refs.push({
+          targetType: field.key.enumType,
+          targetName: key,
+          kind: 'dict-key',
+          direction: field.key.direction,
+          label,
+        });
+      }
+    }
+    for (const [key, value] of entries) {
+      const spec = dictValueSpec(field, key);
+      if (spec.type !== 'enum') continue;
+      for (const targetName of enumReferenceNames(spec, value)) {
+        refs.push({
+          targetType: spec.enumType,
+          targetName,
+          kind: 'dict-value',
+          direction: spec.direction,
+          label: '',
+        });
+      }
+    }
+  }
+  return refs;
+}
+
+/**
+ * 字段值的语言上下文。非多语言字段原样返回；多语言字段按启用语言逐个取值，
+ * 后续引用聚合只在语言之间去重（同一语言里的多条真实引用仍分别计数）。
+ */
+function fieldValueContexts(field: FieldDef, raw: unknown, doc: LoomDoc): unknown[] {
+  if (!isLocalizedField(field) || !isLocalizedFieldValue(field, raw, doc)) return [raw];
+  return fieldLanguageCodes(doc).map((language) => localizedValueFor(field, raw, doc, language));
+}
+
+/**
  * 收集当前页可见卡片之间的视觉引用，并按「视觉有序对」聚合。
  * count > 1 表示同一对卡片有多条引用（画布上不画箭头，记为歧义）。
  */
@@ -710,50 +816,16 @@ function sheetReferenceGroups(doc: LoomDoc, sheet: SheetMeta): SheetReferenceGro
       for (const field of type.fields) {
         if (!hasOwn(element.values, field.name)) continue;
         const raw = element.values[field.name];
-        if (field.type === 'enum') {
-          if (typeof raw === 'string') {
-            addRef(holder, field.enumType, raw, field.name, 'enum', field.direction, '');
+        const seenInEarlierContexts = new Set<string>();
+        for (const contextRaw of fieldValueContexts(field, raw, doc)) {
+          const signaturesThisContext = new Set<string>();
+          for (const ref of collectPlainFieldReferences(field, contextRaw)) {
+            const signature = `${ref.kind}\u0000${ref.targetType}\u0000${ref.targetName}`;
+            if (seenInEarlierContexts.has(signature)) continue;
+            signaturesThisContext.add(signature);
+            addRef(holder, ref.targetType, ref.targetName, field.name, ref.kind, ref.direction, ref.label);
           }
-          continue;
-        }
-        if (field.type === 'array') {
-          if (field.element.type !== 'enum' || !Array.isArray(raw)) continue;
-          const seenTargets = new Set<string>();
-          for (const item of raw) {
-            if (typeof item !== 'string' || !item || seenTargets.has(item)) continue;
-            seenTargets.add(item);
-            addRef(
-              holder,
-              field.element.enumType,
-              item,
-              field.name,
-              'array-element',
-              field.element.direction,
-              '',
-            );
-          }
-          continue;
-        }
-        if (field.type === 'dict') {
-          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-          const record = raw as Record<string, ScalarValue>;
-          const entries = Object.entries(record);
-          if (field.key.kind === 'enum') {
-            for (const [key, value] of entries) {
-              if (!key) continue;
-              const label =
-                typeof value === 'number' && Number.isFinite(value)
-                  ? `×${formatLabelNumber(value)}`
-                  : '';
-              addRef(holder, field.key.enumType, key, field.name, 'dict-key', field.key.direction, label);
-            }
-          }
-          for (const [key, value] of entries) {
-            if (typeof value !== 'string' || !value) continue;
-            const spec = hasOwn(field.valueByKey, key) ? field.valueByKey[key] : field.value;
-            if (spec.type !== 'enum') continue;
-            addRef(holder, spec.enumType, value, field.name, 'dict-value', spec.direction, '');
-          }
+          for (const signature of signaturesThisContext) seenInEarlierContexts.add(signature);
         }
       }
     }
