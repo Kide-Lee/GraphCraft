@@ -12,8 +12,10 @@ import type {
   ScalarSpec,
   ScalarValue,
   StringSpec,
+  Vector3Spec,
+  Vector3Value,
 } from '../types';
-import { getType, orderedElementNames } from '../schema';
+import { getType, isVector3Value, orderedElementNames } from '../schema';
 import { normalizeColor } from '../color';
 import { Icon } from '../Icon';
 import { useT } from '../i18n';
@@ -36,6 +38,8 @@ export interface TableScalarCellProps {
   onCommit(next: ScalarValue): CommitResult;
   /** 输入框占位文本；不传按类型给默认值（枚举固定为「未分类」）。 */
   placeholder?: string;
+  /** 可访问名称中的字段名（三维向量的三个坐标输入使用）。 */
+  ariaLabel?: string;
 }
 
 interface BaseCellProps {
@@ -43,6 +47,7 @@ interface BaseCellProps {
   value: ScalarValue;
   onCommit(next: ScalarValue): CommitResult;
   placeholder?: string;
+  ariaLabel?: string;
 }
 
 const stopEvent = (event: { stopPropagation(): void }): void => {
@@ -116,6 +121,18 @@ export function TableScalarCell(props: TableScalarCellProps) {
       />
     );
   }
+  if (spec.type === 'vector3') {
+    return (
+      <Vector3Cell
+        doc={props.doc}
+        spec={spec}
+        value={props.value}
+        onCommit={props.onCommit}
+        placeholder={props.placeholder}
+        ariaLabel={props.ariaLabel}
+      />
+    );
+  }
   return (
     <TextCell
       doc={props.doc}
@@ -124,6 +141,138 @@ export function TableScalarCell(props: TableScalarCellProps) {
       onCommit={props.onCommit}
       placeholder={props.placeholder}
     />
+  );
+}
+
+/* ── 三维向量（表格 / 字典行内） ───────────────────────────── */
+
+type VectorAxis = 'x' | 'y' | 'z';
+const VECTOR_AXES: VectorAxis[] = ['x', 'y', 'z'];
+
+function vectorText(value: number): string {
+  return Number.isFinite(value) ? String(value) : '';
+}
+
+function Vector3Cell({ spec, value, onCommit, ariaLabel }: BaseCellProps & { spec: Vector3Spec }) {
+  const t = useT();
+  const current: Vector3Value = isVector3Value(value) ? value : spec.default;
+  const [drafts, setDrafts] = useState<Record<VectorAxis, string>>(() => ({
+    x: vectorText(current.x),
+    y: vectorText(current.y),
+    z: vectorText(current.z),
+  }));
+  const [focusedAxis, setFocusedAxis] = useState<VectorAxis | null>(null);
+  const inputsRef = useRef<Partial<Record<VectorAxis, HTMLInputElement | null>>>({});
+  const suppressBlurRef = useRef<Partial<Record<VectorAxis, boolean>>>({});
+
+  useEffect(() => {
+    setDrafts((previous) => ({
+      x: focusedAxis === 'x' ? previous.x : vectorText(current.x),
+      y: focusedAxis === 'y' ? previous.y : vectorText(current.y),
+      z: focusedAxis === 'z' ? previous.z : vectorText(current.z),
+    }));
+    // 外部值（撤销 / 重置）变化时同步非聚焦轴。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current.x, current.y, current.z, focusedAxis]);
+
+  const parseAxis = (raw: string): number | null => {
+    const text = raw.trim().replace(',', '.');
+    if (text === '') return null;
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(text)) return null;
+    const numeric = Number(text);
+    if (!Number.isFinite(numeric)) return null;
+    if (spec.min !== undefined && numeric < spec.min) return null;
+    if (spec.max !== undefined && numeric > spec.max) return null;
+    return Object.is(numeric, -0) ? 0 : numeric;
+  };
+
+  const commitAxis = (axis: VectorAxis, raw: string, live: boolean): boolean => {
+    const parsed = parseAxis(raw);
+    if (parsed === null) {
+      if (!live) {
+        setDrafts((previous) => ({ ...previous, [axis]: vectorText(current[axis]) }));
+      }
+      return false;
+    }
+    if (parsed === current[axis]) {
+      if (!live) {
+        setDrafts((previous) => ({ ...previous, [axis]: vectorText(current[axis]) }));
+      }
+      return true;
+    }
+    const result = onCommit({ ...current, [axis]: parsed });
+    if (!result.ok) {
+      setDrafts((previous) => ({ ...previous, [axis]: vectorText(current[axis]) }));
+      return false;
+    }
+    return true;
+  };
+
+  const handleChange = (axis: VectorAxis, raw: string): void => {
+    setDrafts((previous) => ({ ...previous, [axis]: raw }));
+    commitAxis(axis, raw, true);
+  };
+
+  const handleBlur = (axis: VectorAxis): void => {
+    if (suppressBlurRef.current[axis]) {
+      suppressBlurRef.current[axis] = false;
+      setFocusedAxis((previous) => (previous === axis ? null : previous));
+      return;
+    }
+    commitAxis(axis, drafts[axis], false);
+    setFocusedAxis((previous) => (previous === axis ? null : previous));
+  };
+
+  const handleKeyDown = (
+    axis: VectorAxis,
+    event: ReactKeyboardEvent<HTMLInputElement>,
+  ): void => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (commitAxis(axis, drafts[axis], false)) {
+        suppressBlurRef.current[axis] = true;
+        inputsRef.current[axis]?.blur();
+        setFocusedAxis(null);
+      } else {
+        setDrafts((previous) => ({ ...previous, [axis]: vectorText(current[axis]) }));
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setDrafts((previous) => ({ ...previous, [axis]: vectorText(current[axis]) }));
+      suppressBlurRef.current[axis] = true;
+      inputsRef.current[axis]?.blur();
+      setFocusedAxis(null);
+    }
+  };
+
+  const groupLabel = ariaLabel || t('三维向量');
+  return (
+    <div className="loom-vector loom-vector--table" role="group" aria-label={groupLabel}>
+      {VECTOR_AXES.map((axis) => (
+        <input
+          key={axis}
+          ref={(node) => {
+            inputsRef.current[axis] = node;
+          }}
+          type="text"
+          inputMode="decimal"
+          className="loom-table-input"
+          data-testid={`table-vector-${axis}`}
+          data-axis={axis}
+          value={drafts[axis]}
+          placeholder="—"
+          spellCheck={false}
+          autoComplete="off"
+          aria-label={`${groupLabel} ${axis.toUpperCase()}`}
+          onFocus={() => setFocusedAxis(axis)}
+          onBlur={() => handleBlur(axis)}
+          onChange={(event) => handleChange(axis, event.target.value)}
+          onKeyDown={(event) => handleKeyDown(axis, event)}
+          onPointerDown={stopEvent}
+        />
+      ))}
+    </div>
   );
 }
 

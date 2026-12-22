@@ -15,10 +15,24 @@
 
 /* ── 标量字段配置 ─────────────────────────────────────────── */
 
-export type ScalarType = 'integer' | 'decimal' | 'string' | 'boolean' | 'enum' | 'file' | 'color';
+export type ScalarType = 'integer' | 'decimal' | 'string' | 'boolean' | 'enum' | 'file' | 'color' | 'vector3';
 export type FieldType = ScalarType | 'array' | 'dict';
 
-export type ScalarValue = number | string | boolean;
+/**
+ * 三维向量值：三个有限数字分量。
+ * 允许为负 / 小数；各轴范围与步进取自 `Vector3Spec`。
+ */
+export interface Vector3Value {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * 标量字段值：整数 / 小数 / 文本 / 布尔 / 颜色文本等原始值，或三维向量对象。
+ * 数组元素（`ScalarValue[]`）与字典值（`Record<string, ScalarValue>`）同样可以嵌套向量。
+ */
+export type ScalarValue = number | string | boolean | Vector3Value;
 /**
  * 多语言字段值：显示语言代码 → 该语言下的字段值。
  * 文本字段默认多语言；其它字段可通过 `localized` 可选启用。
@@ -126,6 +140,17 @@ export interface ColorSpec {
   swatches: string[];
 }
 
+export interface Vector3Spec {
+  type: 'vector3';
+  /** 各轴允许的取值范围（不填表示不限制）；与 integer / decimal 的上下限同名。 */
+  min?: number;
+  max?: number;
+  /** 坐标输入框每次加减的步进，默认 1；允许小数。 */
+  step: number;
+  /** 默认向量：三个分量都必须是有限数字；默认零向量。 */
+  default: Vector3Value;
+}
+
 export type ScalarSpec =
   | IntegerSpec
   | DecimalSpec
@@ -133,7 +158,8 @@ export type ScalarSpec =
   | BooleanSpec
   | EnumSpec
   | FileSpec
-  | ColorSpec;
+  | ColorSpec
+  | Vector3Spec;
 
 export interface ArraySpec {
   type: 'array';

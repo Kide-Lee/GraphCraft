@@ -14,6 +14,7 @@ export const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   enum: '枚举',
   file: '文件地址',
   color: '颜色',
+  vector3: '三维向量',
   array: '数组',
   dict: '字典',
 };
@@ -26,6 +27,7 @@ export const SCALAR_TYPE_LABELS: Record<ScalarType, string> = {
   enum: '枚举',
   file: '文件地址',
   color: '颜色',
+  vector3: '三维向量',
 };
 
 /** 字段类型下拉顺序，和 schema.FIELD_TYPES 保持一致。 */
@@ -37,12 +39,22 @@ export const FIELD_TYPE_OPTIONS: FieldType[] = [
   'enum',
   'file',
   'color',
+  'vector3',
   'array',
   'dict',
 ];
 
 /** 标量类型下拉顺序，和 schema.SCALAR_TYPES 保持一致。 */
-export const SCALAR_TYPE_OPTIONS: ScalarType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color'];
+export const SCALAR_TYPE_OPTIONS: ScalarType[] = [
+  'integer',
+  'decimal',
+  'string',
+  'boolean',
+  'enum',
+  'file',
+  'color',
+  'vector3',
+];
 
 /**
  * 把用户输入的扩展名规范成 `.ext` 小写形式。

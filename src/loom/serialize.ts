@@ -54,7 +54,17 @@ function clonePlainValue<T>(value: T): T {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = clonePlainValue(item);
+      if (key === '__proto__') {
+        // 用户可控的字典键可能是 __proto__：用自有属性写入，避免赋值触到原型而丢键。
+        Object.defineProperty(out, key, {
+          value: clonePlainValue(item),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        out[key] = clonePlainValue(item);
+      }
     }
     return out as T;
   }
@@ -121,6 +131,14 @@ function serializeScalarSpec(spec: ScalarSpec): Record<string, unknown> {
         default: spec.default,
         swatches: [...spec.swatches],
       };
+    case 'vector3':
+      return {
+        type: 'vector3',
+        ...(spec.min !== undefined ? { min: spec.min } : {}),
+        ...(spec.max !== undefined ? { max: spec.max } : {}),
+        step: spec.step,
+        default: { x: spec.default.x, y: spec.default.y, z: spec.default.z },
+      };
     default:
       return { type: 'string', multiline: false, default: '' };
   }
@@ -132,7 +150,7 @@ function serializeField(field: FieldDef): Record<string, unknown> {
     const spec = field as FieldDef & { type: 'array'; element: ScalarSpec; default: ScalarValue[] };
     base.type = 'array';
     base.element = serializeScalarSpec(spec.element);
-    base.default = spec.default.slice();
+    base.default = clonePlainValue(spec.default);
     if (field.localized === true) base.localized = true;
     return base;
   }
@@ -161,7 +179,7 @@ function serializeField(field: FieldDef): Record<string, unknown> {
       valueByKey[key] = serializeScalarSpec(valueSpec);
     }
     base.valueByKey = valueByKey;
-    base.default = { ...spec.default };
+    base.default = clonePlainValue(spec.default);
     if (field.localized === true) base.localized = true;
     return base;
   }

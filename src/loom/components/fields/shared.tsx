@@ -91,6 +91,8 @@ export function scalarTypeLabel(spec: ScalarSpec, t: Translate): string {
       return t('文件地址');
     case 'color':
       return t('颜色');
+    case 'vector3':
+      return t('三维向量');
     default:
       return '';
   }

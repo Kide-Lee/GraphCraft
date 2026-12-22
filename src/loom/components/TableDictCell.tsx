@@ -88,6 +88,12 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
   const [popoverPos, setPopoverPos] = useState<PopoverPosition | null>(null);
   const [rows, setRows] = useState<DictDraftRow[]>([]);
   const [draggingUid, setDraggingUid] = useState<string | null>(null);
+  // 值类型（或按键覆盖）含三维向量时，三轴输入需要更宽的弹层。
+  const popoverWidth =
+    field.value.type === 'vector3' ||
+    Object.values(field.valueByKey).some((spec) => spec.type === 'vector3')
+      ? 380
+      : POPOVER_WIDTH;
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -125,7 +131,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
     const trigger = triggerRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
-    const width = Math.min(POPOVER_WIDTH, Math.max(200, window.innerWidth - VIEWPORT_MARGIN * 2));
+    const width = Math.min(popoverWidth, Math.max(200, window.innerWidth - VIEWPORT_MARGIN * 2));
     const left = Math.min(
       Math.max(VIEWPORT_MARGIN, rect.left),
       Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN),
@@ -175,7 +181,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
     if (!trigger || !pop) return;
     const triggerRect = trigger.getBoundingClientRect();
     const popRect = pop.getBoundingClientRect();
-    const width = Math.min(POPOVER_WIDTH, Math.max(200, window.innerWidth - VIEWPORT_MARGIN * 2));
+    const width = Math.min(popoverWidth, Math.max(200, window.innerWidth - VIEWPORT_MARGIN * 2));
     const left = Math.min(
       Math.max(VIEWPORT_MARGIN, triggerRect.left),
       Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN),
@@ -203,7 +209,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
       return;
     }
     setPopoverPos({ left, top, width, maxHeight });
-  }, [open, popoverPos, rows.length]);
+  }, [open, popoverPos, rows.length, popoverWidth]);
 
   /* 外部数据变化（撤销 / 自动扩展等）时重建草稿行；自己刚提交的变化不重建，保留空键草稿 */
   useEffect(() => {
@@ -596,6 +602,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                               doc={doc}
                               spec={valueSpec}
                               value={row.value}
+                              ariaLabel={t('键「{key}」的值', { key: row.committedKey || row.key })}
                               onCommit={(nextValue) => commitRowValue(row.uid, nextValue)}
                             />
                           ) : (

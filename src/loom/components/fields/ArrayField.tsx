@@ -21,6 +21,8 @@ export interface ArrayFieldProps {
   projectSaved: boolean;
   /** 例如 'field-array' → 添加按钮 testid = 'field-array-add'。 */
   anchorId: string;
+  /** 无障碍分组名（通常就是字段名，可带当前编辑语言）。数量由检查器标题行展示。 */
+  ariaLabel?: string;
   disabled?: boolean;
   onCommit(next: ScalarValue[]): CommitResult;
   onRevealElement?(ref: ElementRef): void;
@@ -33,6 +35,7 @@ export function ArrayField({
   projectDir,
   projectSaved,
   anchorId,
+  ariaLabel,
   disabled = false,
   onCommit,
   onRevealElement,
@@ -68,11 +71,7 @@ export function ArrayField({
   };
 
   return (
-    <div className="loom-array">
-      <div className="loom-list-head">
-        <span className="loom-list-count">{t('{count} 项', { count: value.length })}</span>
-      </div>
-
+    <div className="loom-array" role={ariaLabel ? 'group' : undefined} aria-label={ariaLabel}>
       {value.length === 0 ? (
         <div className="loom-empty-hint">{t('还没有条目，点「添加一项」。')}</div>
       ) : (
@@ -140,7 +139,11 @@ export function ArrayField({
         </button>
       </div>
 
-      {feedback.error && <div className="field-error">{feedback.error}</div>}
+      {feedback.error && (
+        <div className="field-error" role="alert">
+          {feedback.error}
+        </div>
+      )}
     </div>
   );
 }

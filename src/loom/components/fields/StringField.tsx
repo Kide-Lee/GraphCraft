@@ -1,6 +1,7 @@
 /**
  * 字符串字段控件：短文本单行输入 / 长文本 textarea。
- * 失焦或 Enter（长文本为 Ctrl/Cmd+Enter 或失焦）提交；maxLength 截断并显示字数计数。
+ * 失焦或 Enter（长文本为 Ctrl/Cmd+Enter 或失焦）提交；maxLength 仍在输入时截断，
+ * 但不再额外渲染字数计数（标题行已足够紧凑，长度限制由 maxLength 属性与字段设置表达）。
  */
 
 import { useEffect, useState } from 'react';
@@ -65,13 +66,6 @@ export function StringField({
     if (feedback.error) feedback.clearError();
   };
 
-  const counter = (
-    <span className="loom-char-count" aria-hidden="true">
-      {draft.length}
-      {maxLength !== undefined ? ` / ${maxLength}` : ''} {t('字')}
-    </span>
-  );
-
   if (spec.multiline) {
     return (
       <div className={`loom-string ${compact ? 'is-compact' : ''}`}>
@@ -100,43 +94,47 @@ export function StringField({
             }
           }}
         />
-        <div className="loom-string-foot">{counter}</div>
-        {feedback.error && <div className="field-error">{feedback.error}</div>}
+        {feedback.error && (
+          <div className="field-error" role="alert">
+            {feedback.error}
+          </div>
+        )}
       </div>
     );
   }
 
   return (
     <div className={`loom-string ${compact ? 'is-compact' : ''}`}>
-      <div className="loom-string-row">
-        <input
-          className="input"
-          type="text"
-          value={draft}
-          maxLength={maxLength}
-          disabled={disabled}
-          spellCheck={false}
-          data-testid={anchorId}
-          aria-label={ariaLabel}
-          aria-invalid={feedback.error ? true : undefined}
-          placeholder={t('输入文本…')}
-          onChange={(event) => handleChange(event.target.value)}
-          onBlur={() => commit()}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault();
-              commit();
-            } else if (event.key === 'Escape') {
-              event.preventDefault();
-              event.stopPropagation();
-              revert();
-              feedback.clearError();
-            }
-          }}
-        />
-        {maxLength !== undefined && counter}
-      </div>
-      {feedback.error && <div className="field-error">{feedback.error}</div>}
+      <input
+        className="input"
+        type="text"
+        value={draft}
+        maxLength={maxLength}
+        disabled={disabled}
+        spellCheck={false}
+        data-testid={anchorId}
+        aria-label={ariaLabel}
+        aria-invalid={feedback.error ? true : undefined}
+        placeholder={t('输入文本…')}
+        onChange={(event) => handleChange(event.target.value)}
+        onBlur={() => commit()}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            commit();
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            revert();
+            feedback.clearError();
+          }
+        }}
+      />
+      {feedback.error && (
+        <div className="field-error" role="alert">
+          {feedback.error}
+        </div>
+      )}
     </div>
   );
 }

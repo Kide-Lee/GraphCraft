@@ -81,9 +81,13 @@
   --gc-font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
     "PingFang SC", "Noto Sans SC", sans-serif;
   --gc-font-mono: "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
-  --gc-text-sm: 11.5px;
-  --gc-text-body: 12.5px;
-  --gc-text-lg: 14px;
+  /* 全局四字号：CSS 侧镜像 src/loom/typography.ts 的 FONT_SIZES；
+     两边都需与 scripts/check-fonts.mjs 的期望值逐值一致（测试校验）。
+     font-size 只允许引用这四个变量，Canvas 导出直接读 FONT_SIZES。 */
+  --gc-font-title: 20px;
+  --gc-font-subtitle: 16px;
+  --gc-font-body: 13px;
+  --gc-font-hint: 11px;
 
   --gc-z-popover: 40;
   --gc-z-dialog: 60;

@@ -1,0 +1,73 @@
+/* 字段行布局（右栏检查器 / 左栏字段设置共用）。
+   只做尺寸与排布，不引入任何颜色字面量：取色一律走 var(--text-3) 之类的主题变量，
+   这样样式基线脚本里的颜色计数不会被抬高。 */
+
+.loom-field-row {
+  min-width: 0;
+}
+
+/* 一行式：标题列固定宽度（外层用 --loom-field-row-label-w 覆盖），控件占剩余宽度。
+   标题列用固定值而不是 max-content，多行之间才能左对齐；控件列 minmax(0, 1fr)
+   保证窄栏里控件先收窄，不会把面板撑出横向滚动。 */
+.loom-field-row.is-inline {
+  display: grid;
+  grid-template-columns: var(--loom-field-row-label-w, 92px) minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--loom-field-row-gap, 8px);
+  row-gap: 3px;
+  min-width: 0;
+}
+
+/* 纵向：标题在上、控件在下；用于长文本 / 数组 / 字典等需要整行宽度的控件。 */
+.loom-field-row.is-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.loom-field-row-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+/* 纵向时徽标靠右，与改造前的字段头一致。 */
+.loom-field-row.is-stacked .loom-field-row-label {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.loom-field-row-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 相对于纵向行，一行式的标题列很窄：允许徽标换到第二行、标题本身折行，
+   宁可多一行也不丢字（省略号只留给纵向行）。 */
+.loom-field-row.is-inline .loom-field-row-label {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.loom-field-row.is-inline .loom-field-row-label-text {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.loom-field-row-trailing {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.loom-field-row-control {
+  min-width: 0;
+}

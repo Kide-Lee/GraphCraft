@@ -16,6 +16,7 @@ import type {
   IntegerSpec,
   ScalarSpec,
   StringSpec,
+  Vector3Spec,
 } from '../../types';
 import { toForwardSlashes } from '../../paths';
 import { Icon } from '../../Icon';
@@ -66,6 +67,8 @@ export function ScalarSpecForm({ spec, onChange, base = '', defaultLabel = '默�
       return <FileSpecFields spec={spec} onChange={onChange} prefix={prefix} defaultLabel={defaultLabel} />;
     case 'color':
       return <ColorSpecFields spec={spec} onChange={onChange} prefix={prefix} defaultLabel={defaultLabel} />;
+    case 'vector3':
+      return <Vector3SpecFields spec={spec} onChange={onChange} prefix={prefix} defaultLabel={defaultLabel} />;
     default:
       return null;
   }
@@ -291,7 +294,8 @@ function StringSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPr
           />
         </SettingsField>
       </div>
-      <SettingsField label={t(defaultLabel)}>
+      {/* 长文本默认值是文本域，需要整行宽度：保持标签在上、控件在下的纵向布局。 */}
+      <SettingsField label={t(defaultLabel)} inline={!spec.multiline}>
         {spec.multiline ? (
           <textarea
             className="input loom-settings-textarea"
@@ -323,16 +327,16 @@ function StringSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPr
 
 function BooleanSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsProps<BooleanSpec>) {
   const t = useT();
+  // 布尔默认值也是「标签 + 控件同行」：与整数字段的最小值/最大值保持同一列宽。
   return (
-    <div className="loom-settings-inline-row">
-      <span className="loom-settings-label">{t(defaultLabel)}</span>
+    <SettingsField label={t(defaultLabel)}>
       <Switch
         checked={spec.default}
         onChange={(next) => onChange({ ...spec, default: next })}
         testId={`${prefix}default`}
         label={t(defaultLabel)}
       />
-    </div>
+    </SettingsField>
   );
 }
 
@@ -366,13 +370,14 @@ function EnumSpecFields({
   return (
     <>
       <div className="loom-settings-grid">
-        <SettingsField label={t('目标枚举类型')} hint={lockEnumTarget ? t('内置字段的目标类型不可修改') : undefined}>
+        <SettingsField label={t('目标枚举类型')}>
           <select
             className="input"
             data-testid={`${prefix}target`}
             value={displayTarget}
             onChange={(event) => changeTarget(event.target.value)}
             aria-label={t('目标枚举类型')}
+            title={lockEnumTarget ? t('内置字段的目标类型不可修改') : undefined}
             disabled={lockEnumTarget}
           >
             {displayTarget === '' ? <option value="">{t('（请选择目标类型）')}</option> : null}
@@ -481,8 +486,9 @@ function FileSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsProp
             ]}
           />
         </SettingsField>
+        {/* 目录输入与「选择目录」按钮要并排，纵向布局才放得下。 */}
         {spec.rootMode === 'custom' ? (
-          <SettingsField label={t('自定义根目录')} hint={t('必须是绝对路径')}>
+          <SettingsField label={t('自定义根目录')} inline={false}>
             <div className="loom-settings-inline-control">
               <input
                 className="input"
@@ -490,6 +496,7 @@ function FileSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsProp
                 value={spec.rootPath}
                 onChange={(event) => onChange({ ...spec, rootPath: toForwardSlashes(event.target.value) })}
                 aria-label={t('自定义根目录')}
+                title={t('必须是绝对路径')}
                 placeholder={t('例如：D:/game/assets')}
                 spellCheck={false}
               />
@@ -555,17 +562,81 @@ function FileSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsProp
         <p className="loom-settings-help">{t('留空表示不限文件类型；扩展名会规范成小写 `.ext`。')}</p>
       </div>
 
-      <SettingsField label={t(defaultLabel)} hint={t('相对路径用正斜杠；也可以直接填绝对路径')}>
+      <SettingsField label={t(defaultLabel)}>
         <input
           className="input"
           data-testid={`${prefix}default`}
           value={spec.default}
           onChange={(event) => onChange({ ...spec, default: toForwardSlashes(event.target.value) })}
           aria-label={t(`文件地址${defaultLabel}`)}
+          title={t('相对路径用正斜杠；也可以直接填绝对路径')}
           placeholder={t('例如：textures/iron.png')}
           spellCheck={false}
         />
       </SettingsField>
+    </>
+  );
+}
+
+/* ── 三维向量 ─────────────────────────────────────────────── */
+
+const VECTOR_AXES = ['x', 'y', 'z'] as const;
+
+function Vector3SpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsProps<Vector3Spec>) {
+  const t = useT();
+  const defaultAria = t(`三维向量${defaultLabel}`);
+  const setDefaultAxis = (axis: (typeof VECTOR_AXES)[number], next: number | undefined) => {
+    onChange({ ...spec, default: { ...spec.default, [axis]: next ?? Number.NaN } });
+  };
+  return (
+    <>
+      <div className="loom-settings-grid">
+        <SettingsField label={t('最小值')}>
+          <NumberField
+            value={spec.min}
+            onChange={(min) => onChange({ ...spec, min })}
+            allowEmpty
+            testId={`${prefix}min`}
+            ariaLabel={t('三维向量最小值')}
+            placeholder={t('不限')}
+          />
+        </SettingsField>
+        <SettingsField label={t('最大值')}>
+          <NumberField
+            value={spec.max}
+            onChange={(max) => onChange({ ...spec, max })}
+            allowEmpty
+            testId={`${prefix}max`}
+            ariaLabel={t('三维向量最大值')}
+            placeholder={t('不限')}
+          />
+        </SettingsField>
+        <SettingsField label={t('步长')}>
+          <NumberField
+            value={spec.step}
+            onChange={(next) => onChange({ ...spec, step: next ?? Number.NaN })}
+            testId={`${prefix}step`}
+            ariaLabel={t('三维向量步长')}
+            placeholder="1"
+          />
+        </SettingsField>
+        <SettingsField label={t(defaultLabel)}>
+          <div className="loom-vector loom-vector--settings" role="group" aria-label={defaultAria}>
+            {VECTOR_AXES.map((axis) => (
+              <NumberField
+                key={axis}
+                value={spec.default[axis]}
+                onChange={(next) => setDefaultAxis(axis, next)}
+                testId={`${prefix}default-${axis}`}
+                ariaLabel={`${defaultAria} ${axis.toUpperCase()}`}
+              />
+            ))}
+          </div>
+        </SettingsField>
+      </div>
+      <p className="loom-settings-help">
+        {t('三维向量的 X、Y、Z 三个坐标共用这里的取值范围和步长；默认值必须三个坐标都是有效数字。')}
+      </p>
     </>
   );
 }

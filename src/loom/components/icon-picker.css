@@ -34,7 +34,7 @@ html[data-theme='light'] .icon-picker-dialog {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 14px;
+  font-size: var(--gc-font-subtitle);
 }
 
 .icon-picker-tabs {
@@ -109,12 +109,12 @@ html[data-theme='light'] .icon-picker-dialog {
   padding: 28px 8px;
   text-align: center;
   color: var(--text-3, var(--gc-text-3));
-  font-size: 12px;
+  font-size: var(--gc-font-body);
 }
 
 .icon-picker-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--gc-font-hint);
   line-height: 1.5;
   color: var(--text-3, var(--gc-text-3));
 }

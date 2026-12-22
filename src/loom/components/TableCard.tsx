@@ -22,6 +22,7 @@ import {
   getField,
   getType,
   localizedValueFor,
+  normalizeScalarValue,
   orderedElementNames,
   scalarDefaultValue,
   scalarSpecOf,
@@ -909,10 +910,13 @@ export function TableCard(props: TableCardProps) {
     }
     const spec = scalarSpecOf(field);
     if (!spec) return { editable: false, content: null };
+    // 三维向量的值是对象，按 spec 规范化后交给 TableScalarCell（其它标量照旧原样传递）。
     const scalar: ScalarValue =
-      typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean'
-        ? value
-        : scalarDefaultValue(spec, doc);
+      spec.type === 'vector3'
+        ? normalizeScalarValue(spec, value, doc)
+        : typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean'
+          ? value
+          : scalarDefaultValue(spec, doc);
     return {
       editable: true,
       content: (
@@ -920,6 +924,7 @@ export function TableCard(props: TableCardProps) {
           doc={doc}
           spec={spec}
           value={scalar}
+          ariaLabel={field.name}
           onCommit={(next) => commitCellValue(field, raw, rowName, next)}
         />
       ),

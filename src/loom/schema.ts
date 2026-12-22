@@ -33,6 +33,8 @@ import {
   type ScalarType,
   type ScalarValue,
   type StringSpec,
+  type Vector3Spec,
+  type Vector3Value,
 } from './types';
 import { isAbsolutePath, normalizePath, toForwardSlashes } from './paths';
 import { normalizeColor } from './color';
@@ -71,8 +73,8 @@ export const BUILTIN_ITEM_TYPE: string[] = [ITEM_TYPE, ITEM_KIND_TYPE];
 export const BUILTIN_RECIPE_TYPE: string[] = [RECIPE_TYPE, RECIPE_KIND_TYPE];
 export const BUILTIN_BUILDING_TYPE: string[] = [BUILDING_TYPE, BUILDING_KIND_TYPE];
 
-export const FIELD_TYPES: FieldType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'array', 'dict'];
-export const SCALAR_TYPES: ScalarType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color'];
+export const FIELD_TYPES: FieldType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'vector3', 'array', 'dict'];
+export const SCALAR_TYPES: ScalarType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'vector3'];
 
 /** 图标库 / 卡片样式 / 表格尺寸的默认与限制常量（设置面板、表格拖拽与 core 清洗共用）。 */
 export const CARD_STYLE_LIMITS = {
@@ -209,6 +211,10 @@ export function isLocalizedFieldValue(
   if (!keys.every((key) => isLanguageLikeKey(key, languages))) return false;
   if (field.type === 'dict') return keys.every((key) => isPlainObject(raw[key]));
   if (field.type === 'array') return keys.every((key) => Array.isArray(raw[key]));
+  // 三维向量的语言值本身就是普通对象 { x, y, z }，不能按「非对象」的标量规则排除；
+  // 只要键全是语言代码就按语言映射处理，某个语言的坏值由 normalizePlainFieldValue
+  // 逐语言清洗 / 回退，不会连累其它语言；旧纯值 { x, y, z } 的键不是语言代码，仍走迁移。
+  if (field.type === 'vector3') return true;
   return keys.every((key) => !isPlainObject(raw[key]) && !Array.isArray(raw[key]));
 }
 
@@ -418,6 +424,15 @@ function defaultColorSpec(): ColorSpec {
   return { type: 'color', default: '#ffffff', swatches: [...DEFAULT_COLOR_SWATCHES] };
 }
 
+/** 新建零向量（每次返回全新对象）。 */
+export function zeroVector3Value(): Vector3Value {
+  return { x: 0, y: 0, z: 0 };
+}
+
+function defaultVector3Spec(): Vector3Spec {
+  return { type: 'vector3', step: 1, default: zeroVector3Value() };
+}
+
 function clonableScalarSpec(spec: ScalarSpec): ScalarSpec {
   switch (spec.type) {
     case 'integer':
@@ -434,6 +449,8 @@ function clonableScalarSpec(spec: ScalarSpec): ScalarSpec {
       return { ...spec, allowedExtensions: [...spec.allowedExtensions] };
     case 'color':
       return { ...spec, swatches: [...spec.swatches] };
+    case 'vector3':
+      return { ...spec, default: { ...spec.default } };
     default:
       return { ...(spec as unknown as Record<string, unknown>) } as unknown as ScalarSpec;
   }
@@ -441,7 +458,11 @@ function clonableScalarSpec(spec: ScalarSpec): ScalarSpec {
 
 function cloneField(field: FieldDef): FieldDef {
   if (field.type === 'array') {
-    return { ...field, element: clonableScalarSpec(field.element), default: [...field.default] } as FieldDef;
+    return {
+      ...field,
+      element: clonableScalarSpec(field.element),
+      default: clonePlainValue(field.default),
+    } as FieldDef;
   }
   if (field.type === 'dict') {
     const key: DictKeySpec = field.key.kind === 'enum' ? { ...field.key } : { ...field.key };
@@ -449,7 +470,7 @@ function cloneField(field: FieldDef): FieldDef {
     for (const [keyName, valueSpec] of Object.entries(field.valueByKey)) {
       valueByKey[keyName] = clonableScalarSpec(valueSpec);
     }
-    const defaults: Record<string, ScalarValue> = { ...field.default };
+    const defaults: Record<string, ScalarValue> = clonePlainValue(field.default);
     return { ...field, key, value: clonableScalarSpec(field.value), valueByKey, default: defaults } as FieldDef;
   }
   return { ...cloneSpec(field) } as FieldDef;
@@ -640,6 +661,49 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+/** 三维向量值守卫：三个分量都是有限数字（不把数字文本当作向量）。 */
+export function isVector3Value(value: unknown): value is Vector3Value {
+  return (
+    isPlainObject(value) &&
+    isFiniteNumber(value.x) &&
+    isFiniteNumber(value.y) &&
+    isFiniteNumber(value.z)
+  );
+}
+
+/** 单个向量分量解析：接受有限数字或数字文本；其余（含 NaN / Infinity / 空串）返回 null。 */
+function vectorComponentNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const numeric = Number(raw);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+  return null;
+}
+
+/**
+ * 规范化向量：每个分量非法 / 缺失时回退到 fallback 的对应分量（fallback 也非法则回退 0），
+ * 然后按 min / max 截断（与 integer / decimal 的规范化一致）；-0 归 0。
+ */
+function normalizeVector3Value(
+  raw: unknown,
+  fallback: Partial<Vector3Value> | null | undefined,
+  min?: number,
+  max?: number,
+): Vector3Value {
+  const source = isPlainObject(raw) ? raw : {};
+  const fallbackSource: Partial<Vector3Value> = isPlainObject(fallback) ? (fallback as Partial<Vector3Value>) : {};
+  const axis = (name: 'x' | 'y' | 'z'): number => {
+    const parsed = vectorComponentNumber(source[name]);
+    const fallbackParsed = vectorComponentNumber(fallbackSource[name]);
+    let value = parsed ?? fallbackParsed ?? 0;
+    if (min !== undefined) value = Math.max(min, value);
+    if (max !== undefined) value = Math.min(max, value);
+    return Object.is(value, -0) ? 0 : value;
+  };
+  return { x: axis('x'), y: axis('y'), z: axis('z') };
+}
+
 function clampNumber(value: number, min?: number, max?: number): number {
   let result = value;
   if (min !== undefined) result = Math.max(min, result);
@@ -665,6 +729,8 @@ export function scalarDefaultValue(spec: ScalarSpec, doc: LoomDoc): ScalarValue 
     case 'file':
       return normalizeScalarValue(spec, spec.default, doc);
     case 'color':
+      return normalizeScalarValue(spec, spec.default, doc);
+    case 'vector3':
       return normalizeScalarValue(spec, spec.default, doc);
     default:
       return '';
@@ -738,6 +804,8 @@ export function normalizeScalarValue(spec: ScalarSpec, raw: unknown, doc: LoomDo
       if (typeof raw !== 'string' || !raw.trim()) return fallback;
       return normalizeColor(raw.trim(), fallback);
     }
+    case 'vector3':
+      return normalizeVector3Value(raw, spec.default, spec.min, spec.max);
     default:
       return '';
   }
@@ -953,6 +1021,12 @@ export function formatScalarValue(spec: ScalarSpec, value: ScalarValue, doc: Loo
       if (typeof value !== 'string' || !value.trim()) return fallback;
       return normalizeColor(value.trim(), fallback);
     }
+    case 'vector3': {
+      if (!isPlainObject(value)) return '—';
+      const formattedAxis = (raw: unknown): string =>
+        typeof raw === 'number' && Number.isFinite(raw) ? formatDecimal(raw) : '—';
+      return `(${formattedAxis(value.x)}, ${formattedAxis(value.y)}, ${formattedAxis(value.z)})`;
+    }
     default:
       return '';
   }
@@ -1023,6 +1097,8 @@ export function makeDefaultField(name: string, type: FieldType, doc: LoomDoc, ow
       return { ...defaultFileSpec(), name };
     case 'color':
       return { ...defaultColorSpec(), name };
+    case 'vector3':
+      return { ...defaultVector3Spec(), name };
     case 'array':
       return {
         type: 'array',
@@ -1184,6 +1260,20 @@ function checkScalarDefault(
       }
       return;
     }
+    case 'vector3': {
+      if (!isPlainObject(raw)) fail(`${label}必须是三维向量（包含 x、y、z 三个分量）`);
+      for (const [axis, axisName] of [['x', 'X'], ['y', 'Y'], ['z', 'Z']] as const) {
+        const component = raw[axis];
+        if (!isFiniteNumber(component)) fail(`${label}的 ${axisName} 坐标必须是有效数字`);
+        if (spec.min !== undefined && component < spec.min) {
+          fail(`${label}的 ${axisName} 坐标不能小于 ${spec.min}`);
+        }
+        if (spec.max !== undefined && component > spec.max) {
+          fail(`${label}的 ${axisName} 坐标不能大于 ${spec.max}`);
+        }
+      }
+      return;
+    }
     default:
       return;
   }
@@ -1302,6 +1392,16 @@ function validateScalarSpecConfig(
       }
       return;
     }
+    case 'vector3': {
+      if (spec.min !== undefined && !isFiniteNumber(spec.min)) fail(`${label}的下限必须是数字`);
+      if (spec.max !== undefined && !isFiniteNumber(spec.max)) fail(`${label}的上限必须是数字`);
+      if (spec.min !== undefined && spec.max !== undefined && spec.min > spec.max) {
+        fail(`${label}的下限不能大于上限`);
+      }
+      if (!isFiniteNumber(spec.step) || spec.step <= 0) fail(`${label}的步进必须是正数`);
+      checkScalarDefault(spec, spec.default, doc, `${label}的默认值`, targetContext);
+      return;
+    }
     default:
       fail(`${label}的类型不合法`);
   }
@@ -1323,6 +1423,7 @@ function validateFieldDef(
     case 'enum':
     case 'file':
     case 'color':
+    case 'vector3':
       validateScalarSpecConfig(field, doc, label, context);
       return;
     case 'array': {

@@ -65,7 +65,7 @@
   padding: 0 8px;
   border-radius: 7px;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--gc-font-body);
   font-weight: 500;
   white-space: nowrap;
   transition: background 0.13s, color 0.13s;
@@ -117,7 +117,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--gc-font-body);
   font-weight: 600;
   line-height: 30px;
   white-space: nowrap;
@@ -127,7 +127,7 @@
 .filename-suffix {
   flex: none;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: var(--gc-font-body);
   font-weight: 450;
   white-space: nowrap;
   user-select: none;
@@ -190,7 +190,7 @@
 
 .topbar .save-state {
   margin-right: 2px;
-  font-size: 11px;
+  font-size: var(--gc-font-hint);
 }
 
 .topbar .menu {
@@ -215,13 +215,12 @@
 
 @media (max-width: 980px) {
   .topbar .save-state {
-    font-size: 0;
     gap: 0;
     margin-right: 2px;
   }
 
   .filename-suffix {
-    font-size: 11px;
+    font-size: var(--gc-font-hint);
   }
 }
 
@@ -350,7 +349,7 @@
   min-width: 44px;
   height: 30px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--gc-font-body);
   font-weight: 600;
 }
 
@@ -363,7 +362,7 @@
 }
 
 .zoom-capsule .dock-fit span {
-  font-size: 11.5px;
+  font-size: var(--gc-font-body);
 }
 
 @media (max-width: 920px) {
@@ -461,10 +460,12 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
   color: var(--text);
 }
 
+/* 导航选中态：填色 / 描边 / 文字全部从同一个主题强调色派生，不掺灰或墨色，
+   深色与浅色各自干净成立；底栏标签页的选中态沿用同一组取值。 */
 .library-rail-btn.is-active {
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent);
+  border-color: color-mix(in srgb, var(--gc-accent) 52%, transparent);
+  background: color-mix(in srgb, var(--gc-accent) 16%, transparent);
+  color: var(--gc-accent);
 }
 
 .library-rail-icon {
@@ -475,7 +476,7 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
 }
 
 .library-rail-label {
-  font-size: 11px;
+  font-size: var(--gc-font-hint);
   font-weight: 600;
   line-height: 1.25;
   white-space: nowrap;
@@ -486,7 +487,7 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
   top: 3px;
   right: 4px;
   color: var(--text-3);
-  font-size: 8.5px;
+  font-size: var(--gc-font-hint);
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -526,7 +527,7 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
 .recipe-sidebar .sidebar-list-head {
   min-height: 36px;
   padding: 14px 12px 0 16px;
-  font-size: 12px;
+  font-size: var(--gc-font-body);
 }
 
 .recipe-sidebar .sidebar-list {
@@ -665,9 +666,9 @@ html[data-theme='light'] .library-rail-btn:hover {
 }
 
 html[data-theme='light'] .library-rail-btn.is-active {
-  border-color: var(--gc-border-strong);
-  background: color-mix(in srgb, var(--accent) 26%, rgba(24, 35, 52, 0.04));
-  color: var(--text);
+  border-color: color-mix(in srgb, var(--gc-accent) 46%, transparent);
+  background: color-mix(in srgb, var(--gc-accent) 16%, transparent);
+  color: var(--gc-accent);
 }
 
 /* 画布提示与右侧检查器要为更完整的底栏让位。 */
@@ -703,7 +704,7 @@ html[data-theme='light'] .library-rail-btn.is-active {
   }
 
   .library-rail-label {
-    font-size: 10px;
+    font-size: var(--gc-font-hint);
   }
 
   .recipe-sidebar {
@@ -795,9 +796,11 @@ html[data-theme='light'] .topbar .window-controls {
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
 }
 
+/* 底栏标签页选中态：描边与底纹都只取主题强调色（dark 下压在玻璃底上），
+   与左栏导航选中项同色系。 */
 .bottom-bar .sheet-tab.is-active {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: color-mix(in srgb, var(--accent) 16%, var(--bar-surface));
+  border-color: color-mix(in srgb, var(--gc-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--gc-accent) 18%, var(--bar-surface));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26);
 }
 
@@ -833,8 +836,8 @@ html[data-theme='light'] .bottom-bar .sheet-tab-add:hover {
 }
 
 html[data-theme='light'] .bottom-bar .sheet-tab.is-active {
-  border-color: var(--gc-border-strong);
-  background: color-mix(in srgb, var(--accent) 26%, #fffdf8);
+  border-color: color-mix(in srgb, var(--gc-accent) 46%, transparent);
+  background: color-mix(in srgb, var(--gc-accent) 16%, var(--gc-surface-1));
 }
 
 /* 外层标签容器保持透明：只有每个标签与新建按钮自带胶囊背景。 */
@@ -893,7 +896,7 @@ html[data-theme='light'] .canvas-hint {
   height: 38px;
   padding: 0 10px;
   border-radius: 10px;
-  font-size: 12px;
+  font-size: var(--gc-font-body);
 }
 
 .sidebar-bottom .sidebar-add {
@@ -937,7 +940,7 @@ html[data-theme='light'] .canvas-hint {
   border-bottom: 1px solid var(--border);
   border-radius: 7px;
   color: var(--text-3);
-  font-size: 10px;
+  font-size: var(--gc-font-hint);
   transition: background 0.13s, color 0.13s;
 }
 
@@ -947,7 +950,7 @@ html[data-theme='light'] .canvas-hint {
 }
 
 .library-rail-back-label {
-  font-size: 9.5px;
+  font-size: var(--gc-font-hint);
 }
 
 .library-rail-category-list {
@@ -975,7 +978,7 @@ html[data-theme='light'] .canvas-hint {
   width: 100%;
   padding: 0 2px;
   overflow: hidden;
-  font-size: 10px;
+  font-size: var(--gc-font-hint);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1152,7 +1155,7 @@ html[data-theme='light'] .library-drag-ghost.is-lifted .sidebar-item-title {
     0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent),
     0 0 20px -6px color-mix(in srgb, var(--accent) 48%, transparent);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--gc-font-body);
   font-weight: 600;
   white-space: nowrap;
   pointer-events: none;

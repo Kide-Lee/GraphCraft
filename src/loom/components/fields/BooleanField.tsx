@@ -1,7 +1,6 @@
 /** 布尔字段控件：复用 ui/Switch（role="switch"），点击立即提交并保留错误反馈。 */
 
 import type { BooleanSpec, CommitResult, LoomDoc } from '../../types';
-import { useT } from '../../i18n';
 import { Switch } from '../../ui';
 import { useCommitFeedback } from './shared';
 // Switch 的样式仍定义在 enum-settings.css（设置面板样式表）。检查器可能在
@@ -27,7 +26,6 @@ export function BooleanField({
   disabled = false,
   onCommit,
 }: BooleanFieldProps) {
-  const t = useT();
   const feedback = useCommitFeedback();
 
   const toggle = (next: boolean) => {
@@ -37,9 +35,14 @@ export function BooleanField({
 
   return (
     <div className={`loom-boolean ${compact ? 'is-compact' : ''}`}>
+      {/* 开关本身就是字段的控件：可访问名称来自 aria-label，开关状态由 role="switch"
+          + aria-checked 表达，不再额外渲染「开启 / 关闭」文字。 */}
       <Switch checked={value} onChange={toggle} testId={anchorId} label={ariaLabel} disabled={disabled} />
-      <span className="loom-switch-label">{value ? t('开启') : t('关闭')}</span>
-      {feedback.error && <div className="field-error">{feedback.error}</div>}
+      {feedback.error && (
+        <div className="field-error" role="alert">
+          {feedback.error}
+        </div>
+      )}
     </div>
   );
 }

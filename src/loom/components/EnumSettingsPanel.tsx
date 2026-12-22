@@ -8,7 +8,7 @@
  *
  * 职责：
  * - 维护 EnumTypeMeta 的本地草稿（类型名 / 是否可作卡片 / 卡片字段 / 字段定义）；
- * - 提供 8 种字段类型的配置编辑器（标量配置复用 ScalarSpecForm）；
+ * - 提供 9 种字段类型的配置编辑器（标量配置复用 ScalarSpecForm）；
  * - 保存前做本地校验（名称、字段重名、字典默认值键、schema 的完整配置校验），
  *   失败时把错误显示在面板底部，不关闭；
  * - 调用 onApply / onDelete，由 App 负责真正写入文档、关闭面板、toast。
@@ -226,6 +226,8 @@ function scalarKindLabel(spec: ScalarSpec, t: TFunc): string {
       return t('文件地址');
     case 'color':
       return t('颜色');
+    case 'vector3':
+      return t('三维向量');
     default:
       return '';
   }
@@ -294,6 +296,16 @@ function scalarSummary(spec: ScalarSpec, t: TFunc): string {
       return swatchCount
         ? t('默认 {default}，{count} 个参考色', { default: def, count: swatchCount })
         : t('默认 {default}', { default: def });
+    }
+    case 'vector3': {
+      const range =
+        spec.min === undefined && spec.max === undefined
+          ? t('不限')
+          : `${spec.min === undefined ? '−∞' : numberText(spec.min, t)} ~ ${spec.max === undefined ? '+∞' : numberText(spec.max, t)}`;
+      const axes = (['x', 'y', 'z'] as const).map((axis) =>
+        Number.isFinite(spec.default?.[axis]) ? numberText(spec.default[axis], t) : '—',
+      );
+      return t('{range}，默认 {default}', { range, default: `(${axes.join(', ')})` });
     }
     default:
       return '';
@@ -1113,39 +1125,26 @@ export function EnumSettingsPanel({
               </div>
 
               <div className="loom-settings-grid">
-                <div className="loom-settings-cell">
-                  <span className="loom-settings-label">{t('卡片显示')}</span>
-                  <div className="loom-settings-inline-row">
-                    <Switch
-                      checked={draft.card}
-                      onChange={setCard}
-                      testId="settings-card-toggle"
-                      label={t('允许作为卡片显示在画布上')}
-                    />
-                  </div>
-                </div>
+                <SettingsField label={t('卡片显示')}>
+                  <Switch
+                    checked={draft.card}
+                    onChange={setCard}
+                    testId="settings-card-toggle"
+                    label={t('允许作为卡片显示在画布上')}
+                  />
+                </SettingsField>
 
-                <div className="loom-settings-cell">
-                  <span className="loom-settings-label">{t('在一级菜单中显示（资源库大类）')}</span>
-                  <div className="loom-settings-inline-row">
-                    <Switch
-                      checked={draft.primary}
-                      onChange={(next) => updateDraft((prev) => ({ ...prev, primary: next }))}
-                      testId="config-primary"
-                      label={t('在一级菜单中显示（资源库大类）')}
-                    />
-                  </div>
-                  {draft.builtin ? null : (
-                    <span className="loom-settings-hint" data-testid="config-primary-hint">
-                      {t('开启后会自动创建「类型」枚举字段指向「{name}类型」。', {
-                        name: selfDisplayName,
-                      })}
-                    </span>
-                  )}
-                </div>
+                <SettingsField label={t('在一级菜单中显示（资源库大类）')}>
+                  <Switch
+                    checked={draft.primary}
+                    onChange={(next) => updateDraft((prev) => ({ ...prev, primary: next }))}
+                    testId="config-primary"
+                    label={t('在一级菜单中显示（资源库大类）')}
+                  />
+                </SettingsField>
 
-                <div className="loom-settings-cell">
-                  <span className="loom-settings-label">{t('类型图标')}</span>
+                {/* 类型图标是「预览 + 两个按钮」的整行控件，保持纵向布局。 */}
+                <SettingsField label={t('类型图标')} inline={false}>
                   <div className="loom-settings-icon-row">
                     <button
                       type="button"
@@ -1178,14 +1177,7 @@ export function EnumSettingsPanel({
                       </Button>
                     ) : null}
                   </div>
-                  {draft.icon ? (
-                    <span className="loom-settings-hint">
-                      {draft.icon.source === 'file'
-                        ? t('本地图标：{path}', { path: draft.icon.value })
-                        : t('图标库：{name}', { name: draft.icon.value })}
-                    </span>
-                  ) : null}
-                </div>
+                </SettingsField>
               </div>
 
               {draft.card ? (
@@ -1371,8 +1363,7 @@ export function EnumSettingsPanel({
 
               {addFieldOpen ? (
                 <div className="loom-settings-add-field">
-                  <div className="loom-settings-cell loom-settings-add-name">
-                    <span className="loom-settings-label">{t('字段名称')}</span>
+                  <SettingsField label={t('字段名称')} className="loom-settings-add-name">
                     <input
                       ref={addFieldNameRef}
                       className="input"
@@ -1394,9 +1385,8 @@ export function EnumSettingsPanel({
                       aria-label={t('新字段名称')}
                       aria-invalid={addFieldError ? true : undefined}
                     />
-                  </div>
-                  <div className="loom-settings-cell">
-                    <span className="loom-settings-label">{t('字段类型')}</span>
+                  </SettingsField>
+                  <SettingsField label={t('字段类型')}>
                     <select
                       className="input"
                       data-testid="new-field-type"
@@ -1410,7 +1400,7 @@ export function EnumSettingsPanel({
                         </option>
                       ))}
                     </select>
-                  </div>
+                  </SettingsField>
                   <div className="loom-settings-add-actions">
                     <Button variant="primary" data-testid="new-field-confirm" onClick={confirmAddField}>
                       {t('添加')}
@@ -1525,8 +1515,7 @@ export function EnumSettingsPanel({
                       {isExpanded ? (
                         <div className="loom-settings-field-body">
                           <div className="loom-settings-grid">
-                            <div className="loom-settings-cell">
-                              <span className="loom-settings-label">{t('字段名称')}</span>
+                            <SettingsField label={t('字段名称')}>
                               <input
                                 className="input"
                                 data-testid="field-name-input"
@@ -1538,9 +1527,8 @@ export function EnumSettingsPanel({
                                 disabled={locked}
                                 aria-label={t('字段 {index} 名称', { index: index + 1 })}
                               />
-                            </div>
-                            <div className="loom-settings-cell">
-                              <span className="loom-settings-label">{t('字段类型')}</span>
+                            </SettingsField>
+                            <SettingsField label={t('字段类型')}>
                               <select
                                 className="input"
                                 data-testid="field-type-select"
@@ -1548,6 +1536,11 @@ export function EnumSettingsPanel({
                                 onChange={(event) => changeFieldType(field.key, event.target.value as FieldType)}
                                 disabled={locked}
                                 aria-label={t('字段 {index} 类型', { index: index + 1 })}
+                                title={
+                                  locked
+                                    ? t('内置字段：名称与类型不可修改，类型配置仍可调整')
+                                    : t('改变类型会重置该字段配置。')
+                                }
                               >
                                 {fieldTypeOptions.map((type) => (
                                   <option key={type} value={type}>
@@ -1555,31 +1548,19 @@ export function EnumSettingsPanel({
                                   </option>
                                 ))}
                               </select>
-                              {locked ? (
-                                <span className="loom-settings-hint">
-                                  {t('内置字段：名称与类型不可修改，类型配置仍可调整')}
-                                </span>
-                              ) : (
-                                <span className="loom-settings-hint">
-                                  {t('改变类型会重置该字段配置。')}
-                                </span>
-                              )}
-                            </div>
+                            </SettingsField>
                           </div>
 
                           <div className="loom-settings-localized">
-                            <div className="loom-settings-cell">
-                              <span className="loom-settings-label">{t('支持多语言')}</span>
-                              <div className="loom-settings-inline-row">
-                                <Switch
-                                  checked={field.def.type === 'string' || field.def.localized === true}
-                                  onChange={(next) => setFieldLocalized(field.key, next)}
-                                  disabled={field.def.type === 'string'}
-                                  testId="config-localized"
-                                  label={t('支持多语言')}
-                                />
-                              </div>
-                            </div>
+                            <SettingsField label={t('支持多语言')}>
+                              <Switch
+                                checked={field.def.type === 'string' || field.def.localized === true}
+                                onChange={(next) => setFieldLocalized(field.key, next)}
+                                disabled={field.def.type === 'string'}
+                                testId="config-localized"
+                                label={t('支持多语言')}
+                              />
+                            </SettingsField>
                           </div>
 
                           <div className="loom-settings-config">

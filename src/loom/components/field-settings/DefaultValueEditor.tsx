@@ -6,7 +6,7 @@
  */
 
 import type { ScalarSpec, ScalarValue } from '../../types';
-import { scalarDefaultValue } from '../../schema';
+import { isVector3Value, scalarDefaultValue } from '../../schema';
 import { toForwardSlashes } from '../../paths';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
@@ -132,6 +132,23 @@ export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, d
           fallbackColor={text}
           disabled={disabled}
         />
+      );
+    }
+    case 'vector3': {
+      const vector = isVector3Value(value) ? value : spec.default;
+      return (
+        <div className="loom-vector loom-vector--settings" role="group" aria-label={ariaLabel}>
+          {(['x', 'y', 'z'] as const).map((axis) => (
+            <NumberField
+              key={axis}
+              value={vector[axis]}
+              onChange={(next) => onChange({ ...vector, [axis]: next ?? Number.NaN })}
+              testId={testId ? `${testId}-${axis}` : undefined}
+              ariaLabel={`${ariaLabel} ${axis.toUpperCase()}`}
+              disabled={disabled}
+            />
+          ))}
+        </div>
       );
     }
     default:

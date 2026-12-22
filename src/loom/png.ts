@@ -18,6 +18,7 @@ import type {
   TableState,
 } from './types';
 import { elementRefKey } from './types';
+import { FONT_SIZES, type FontRole } from './typography';
 import {
   CARD_HEAD_H,
   CARD_ROW_H,
@@ -203,8 +204,9 @@ function accentBar(accent: string, theme: 'light' | 'dark'): string {
   return theme === 'light' ? mixHex(accent, '#263241', 0.24) : accent;
 }
 
-function font(weight: number, size: number): string {
-  return `${weight} ${size}px ${FONT_STACK}`;
+/** 导出字号只接受语义角色，实际 px 取自全局四字号常量（typography.ts）。 */
+function font(weight: number, role: FontRole): string {
+  return `${weight} ${FONT_SIZES[role]}px ${FONT_STACK}`;
 }
 
 function roundRectPath(
@@ -296,6 +298,12 @@ function formatScalar(spec: ScalarSpec, raw: unknown): string {
     }
     case 'color':
       return typeof raw === 'string' && raw.length > 0 ? raw : '—';
+    case 'vector3': {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return '—';
+      const vector = raw as Record<string, unknown>;
+      const axis = (value: unknown): string => (typeof value === 'number' ? formatNumber(value) : '—');
+      return `(${axis(vector.x)}, ${axis(vector.y)}, ${axis(vector.z)})`;
+    }
     default:
       return '—';
   }
@@ -315,6 +323,10 @@ function displayValue(
   const localized = field.type === 'string' || field.localized === true;
   if (!localized) return value;
   const record = value as Record<string, unknown>;
+  // 未经 reconcileDoc 规范化的旧纯向量 { x, y, z } 本身是字段值，不是「语言代码 → 值」映射。
+  if (field.type === 'vector3' && (hasOwn(record, 'x') || hasOwn(record, 'y') || hasOwn(record, 'z'))) {
+    return value;
+  }
   const candidates = [
     language,
     ...(Array.isArray(fallbackLanguages) ? fallbackLanguages : []),
@@ -400,8 +412,8 @@ function drawCard(
   ctx.fillStyle = barColor;
   ctx.fillRect(x, y, size.w, 4);
 
-  drawText(ctx, type.name, x + 14, y + 17, font(500, 9.5), palette.headerType, 'left', size.w - 28);
-  drawText(ctx, elementName || '未命名', x + 14, y + 32, font(600, 13), palette.headerTitle, 'left', size.w - 28);
+  drawText(ctx, type.name, x + 14, y + 17, font(500, 'hint'), palette.headerType, 'left', size.w - 28);
+  drawText(ctx, elementName || '未命名', x + 14, y + 32, font(600, 'body'), palette.headerTitle, 'left', size.w - 28);
 
   if (fields.length > 0) {
     ctx.beginPath();
@@ -423,14 +435,14 @@ function drawCard(
       ctx.stroke();
     }
     const baseline = rowTop + 15;
-    drawText(ctx, field.name, x + 14, baseline, font(500, 10.5), palette.fieldLabel, 'left', 82);
+    drawText(ctx, field.name, x + 14, baseline, font(500, 'hint'), palette.fieldLabel, 'left', 82);
     const valueText = formatFieldValue(field, values[field.name], language, languages);
     drawText(
       ctx,
       valueText,
       x + size.w - 14,
       baseline,
-      font(500, 11),
+      font(500, 'hint'),
       valueText === '—' ? palette.fieldLabel : palette.fieldValue,
       'right',
       94,
@@ -535,7 +547,7 @@ function drawTable(
     type ? type.name : table.enumType || '元素',
     rect.x + 12,
     headBaseline,
-    font(600, 10.5),
+    font(600, 'hint'),
     palette.tableHeadText,
     'left',
     Math.max(0, firstColWidth - 24),
@@ -547,7 +559,7 @@ function drawTable(
       columnName,
       cellX + 10,
       headBaseline,
-      font(600, 10.5),
+      font(600, 'hint'),
       palette.tableHeadText,
       'left',
       Math.max(0, columnWidths[index] - 20),
@@ -565,7 +577,7 @@ function drawTable(
       elementName,
       rect.x + 12,
       baseline,
-      font(500, 11.5),
+      font(500, 'body'),
       palette.tableRowText,
       'left',
       Math.max(0, firstColWidth - 24),
@@ -583,7 +595,7 @@ function drawTable(
         text,
         numeric ? cellX + cellWidth - 10 : cellX + 10,
         baseline,
-        font(500, 10.7),
+        font(500, 'hint'),
         text === '—' ? palette.tableHeadText : palette.tableCellText,
         numeric ? 'right' : 'left',
         Math.max(0, cellWidth - 20),
@@ -640,7 +652,7 @@ function drawArrowLabel(
 ): void {
   if (!label) return;
   ctx.save();
-  ctx.font = font(500, 10.5);
+  ctx.font = font(500, 'hint');
   const textWidth = ctx.measureText(label).width;
   const width = textWidth + 16;
   const height = 20;
@@ -652,7 +664,7 @@ function drawArrowLabel(
   ctx.strokeStyle = palette.labelBorder;
   ctx.lineWidth = 1;
   ctx.stroke();
-  drawText(ctx, label, x + 8, point.y + 3.5, font(500, 10.5), palette.labelText);
+  drawText(ctx, label, x + 8, point.y + 3.5, font(500, 'hint'), palette.labelText);
   ctx.restore();
 }
 

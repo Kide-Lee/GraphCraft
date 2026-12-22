@@ -47,6 +47,8 @@ import {
   type TablePatch,
   type TableState,
   type UIState,
+  type Vector3Spec,
+  type Vector3Value,
 } from './types';
 import {
   BUILTIN_TYPE_NAMES,
@@ -124,6 +126,11 @@ function setOwnKey(target: Record<string, unknown>, key: string, value: unknown)
     return;
   }
   target[key] = value;
+}
+
+/** 写入字典记录：键可为 `__proto__` / `toString` 等任意用户键名，始终作为自有属性。 */
+function setScalarKey(record: Record<string, ScalarValue>, key: string, value: unknown): void {
+  setOwnKey(record as unknown as Record<string, unknown>, key, value);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -462,7 +469,7 @@ function migratePlainFieldValueForElementRename(
       const nextValue =
         spec.type === 'enum' && spec.enumType === typeName && rawValue === from ? to : rawValue;
       if (nextKey !== key || nextValue !== rawValue) changed = true;
-      next[nextKey] = nextValue as ScalarValue;
+      setScalarKey(next, nextKey, nextValue);
     }
     return changed ? next : value;
   }
@@ -654,7 +661,7 @@ function cleanFieldSpecForDeletedElement(field: FieldDef, typeName: string, name
       const spec = dictValueSpec({ ...field, valueByKey: nextValueByKey }, key);
       const nextVal = spec.type === 'enum' && spec.enumType === typeName && val === name ? '' : val;
       if (nextVal !== val) defaultChanged = true;
-      rebuiltDefault[key] = nextVal;
+      setScalarKey(rebuiltDefault, key, nextVal);
     }
     if (defaultChanged) {
       nextDefault = rebuiltDefault;
@@ -1034,6 +1041,24 @@ export function setFieldValue(
         if (typeof raw !== 'string') throw new LoomError(`字段「${fieldLabel}」需要颜色文本`);
         return normalizeScalarValue(spec, raw, workingDoc);
       }
+      case 'vector3': {
+        if (!isPlainObject(raw)) {
+          throw new LoomError(`字段「${fieldLabel}」需要三维向量（包含 x、y、z 三个分量）`);
+        }
+        for (const [axis, axisName] of [['x', 'X'], ['y', 'Y'], ['z', 'Z']] as const) {
+          const component = raw[axis];
+          const numeric =
+            typeof component === 'number'
+              ? component
+              : typeof component === 'string' && component.trim() !== ''
+                ? Number(component)
+                : NaN;
+          if (!Number.isFinite(numeric)) {
+            throw new LoomError(`字段「${fieldLabel}」的 ${axisName} 坐标需要有效数字`);
+          }
+        }
+        return normalizeScalarValue(spec, raw, workingDoc);
+      }
       default:
         throw new LoomError(`字段「${fieldLabel}」类型不合法`);
     }
@@ -1057,7 +1082,7 @@ export function setFieldValue(
           ensureCreatedElement(field.key.enumType, key, field.key.autoExtend, field.name);
         }
         const spec = dictValueSpec(field, key);
-        result[key] = prepareScalar(spec, rawValue, field.name);
+        setScalarKey(result, key, prepareScalar(spec, rawValue, field.name));
       }
       return result;
     }
@@ -2309,15 +2334,15 @@ export function applyReferenceWrite(state: EditorSnapshot, write: ReferenceWrite
     const current: Record<string, ScalarValue> = isPlainObject(resolved)
       ? { ...(resolved as Record<string, ScalarValue>) }
       : {};
-    if (!(key in current)) {
-      current[key] = scalarDefaultValue(dictValueSpec(field, key), state.doc);
+    if (!hasOwnKey(current, key)) {
+      setScalarKey(current, key, scalarDefaultValue(dictValueSpec(field, key), state.doc));
     }
     const nextValue = withLocalizedValue(field, currentRaw, state.doc, localization.displayLanguage, current);
     return setFieldValue(state, write.holder, write.field, nextValue);
   }
   const current: Record<string, ScalarValue> = isPlainObject(currentRaw) ? { ...(currentRaw as Record<string, ScalarValue>) } : {};
-  if (!(key in current)) {
-    current[key] = scalarDefaultValue(dictValueSpec(field, key), state.doc);
+  if (!hasOwnKey(current, key)) {
+    setScalarKey(current, key, scalarDefaultValue(dictValueSpec(field, key), state.doc));
   }
   return setFieldValue(state, write.holder, write.field, current);
 }
@@ -2351,9 +2376,11 @@ function buildCopiedPlainValue(
   if (field.type === 'array') {
     const list = Array.isArray(raw) ? raw : [];
     const elementSpec = field.element;
-    return elementSpec.type === 'enum'
-      ? list.map((item) => (typeof item === 'string' ? redirectEnumReference(item, elementSpec.enumType, copyMap) : item))
-      : list.slice();
+    if (elementSpec.type === 'enum') {
+      return list.map((item) => (typeof item === 'string' ? redirectEnumReference(item, elementSpec.enumType, copyMap) : item));
+    }
+    // 向量等对象值必须深拷贝，避免副本与原元素共享同一分量对象。
+    return elementSpec.type === 'vector3' ? list.map((item) => clonePlain(item)) : list.slice();
   }
   if (field.type === 'dict') {
     const source = isPlainObject(raw) ? raw : {};
@@ -2362,9 +2389,13 @@ function buildCopiedPlainValue(
     for (const [key, item] of Object.entries(source)) {
       const nextKey = keyTarget ? redirectEnumReference(key, keyTarget, copyMap) : key;
       const spec = dictValueSpec(field, key);
-      const nextValue =
-        spec.type === 'enum' && typeof item === 'string' ? redirectEnumReference(item, spec.enumType, copyMap) : item;
-      rebuilt[nextKey] = nextValue as ScalarValue;
+      let nextValue: unknown = item;
+      if (spec.type === 'enum' && typeof item === 'string') {
+        nextValue = redirectEnumReference(item, spec.enumType, copyMap);
+      } else if (spec.type === 'vector3') {
+        nextValue = clonePlain(item);
+      }
+      setScalarKey(rebuilt, nextKey, nextValue);
     }
     return rebuilt;
   }
@@ -2439,10 +2470,10 @@ function bindBoundaryDictValue(
   const rebuilt: Record<string, ScalarValue> = {};
   let localChanged = false;
   for (const [key, item] of Object.entries(raw)) {
-    rebuilt[key] = item as ScalarValue;
+    setScalarKey(rebuilt, key, item);
     const newName = copyMap.get(elementRefKey({ type: field.key.enumType, name: key }));
-    if (newName && !(newName in rebuilt) && !(newName in raw)) {
-      rebuilt[newName] = clonePlain(item as ScalarValue);
+    if (newName && !hasOwnKey(rebuilt, newName) && !hasOwnKey(raw, newName)) {
+      setScalarKey(rebuilt, newName, clonePlain(item as ScalarValue));
       localChanged = true;
     }
   }
@@ -2698,7 +2729,7 @@ function cloneAndRebase(doc: LoomDoc, oldBase: string | null, newBase: string | 
         const rebuilt: Record<string, ScalarValue> = {};
         for (const [key, value] of Object.entries(field.default)) {
           const spec = dictValueSpec(field, key);
-          rebuilt[key] = rebaseValueForSpec(spec, value, oldBase, newBase) as ScalarValue;
+          setScalarKey(rebuilt, key, rebaseValueForSpec(spec, value, oldBase, newBase));
         }
         field.default = rebuilt;
       } else {
@@ -2742,7 +2773,7 @@ function rebasePlainElementValue(
     const rebuilt: Record<string, ScalarValue> = {};
     for (const [key, value] of Object.entries(raw)) {
       const spec = dictValueSpec(field, key);
-      rebuilt[key] = rebaseValueForSpec(spec, value, oldBase, newBase) as ScalarValue;
+      setScalarKey(rebuilt, key, rebaseValueForSpec(spec, value, oldBase, newBase));
     }
     return rebuilt;
   }
@@ -2873,6 +2904,33 @@ function repairScalarSpec(
     return { type: 'color', default: defaultColor, swatches };
   }
 
+  if (rawType === 'vector3') {
+    let min = finiteNumber(input.min);
+    let max = finiteNumber(input.max);
+    if (min !== undefined && max !== undefined && min > max) {
+      const swap = min;
+      min = max;
+      max = swap;
+    }
+    const stepRaw = finiteNumber(input.step);
+    const step = stepRaw !== undefined && stepRaw > 0 ? stepRaw : 1;
+    const rawDefault = isPlainObject(input.default) ? input.default : {};
+    const axisValue = (axis: 'x' | 'y' | 'z'): number => {
+      let value = finiteNumber(rawDefault[axis]) ?? 0;
+      if (min !== undefined) value = Math.max(min, value);
+      if (max !== undefined) value = Math.min(max, value);
+      return Object.is(value, -0) ? 0 : value;
+    };
+    const spec: Vector3Spec = {
+      type: 'vector3',
+      step,
+      default: { x: axisValue('x'), y: axisValue('y'), z: axisValue('z') },
+    };
+    if (min !== undefined) spec.min = min;
+    if (max !== undefined) spec.max = max;
+    return spec;
+  }
+
   // file
   let rootMode: 'project' | 'custom' = input.rootMode === 'custom' ? 'custom' : 'project';
   let rootPath = typeof input.rootPath === 'string' ? normalizePath(toForwardSlashes(input.rootPath)) : '';
@@ -2898,6 +2956,26 @@ function repairScalarSpec(
   return spec;
 }
 
+/** 修复时判断一个原始值是否像该标量 spec 的合法值（仅做粗筛，后续还会再规范化）。 */
+function isRepairableScalarValue(spec: ScalarSpec, value: unknown): value is ScalarValue {
+  if (spec.type === 'vector3') {
+    // 向量默认值只接受三个分量都可解析为有限数字的对象；原始数字 / 文本不能拼成向量。
+    if (!isPlainObject(value)) return false;
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const component = value[axis];
+      const numeric =
+        typeof component === 'number'
+          ? component
+          : typeof component === 'string' && component.trim() !== ''
+            ? Number(component)
+            : NaN;
+      if (!Number.isFinite(numeric)) return false;
+    }
+    return true;
+  }
+  return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean';
+}
+
 function repairFieldDef(
   raw: unknown,
   name: string,
@@ -2913,7 +2991,7 @@ function repairFieldDef(
   if (type === 'array') {
     const element = repairScalarSpec(raw.element, 'integer', knownTypeNames, ownerTypeName, firstTypeName);
     const defaultList = Array.isArray(raw.default)
-      ? raw.default.filter((item): item is ScalarValue => typeof item === 'number' || typeof item === 'string' || typeof item === 'boolean')
+      ? raw.default.filter((item): item is ScalarValue => isRepairableScalarValue(element, item))
       : [];
     return applyRepairedLocalized({ name, type: 'array', element, default: defaultList } as FieldDef, raw);
   }
@@ -2950,9 +3028,8 @@ function repairFieldDef(
     const defaultRaw = isPlainObject(raw.default) ? raw.default : {};
     const defaults: Record<string, ScalarValue> = {};
     for (const [entryKey, entryValue] of Object.entries(defaultRaw)) {
-      if (typeof entryValue === 'number' || typeof entryValue === 'string' || typeof entryValue === 'boolean') {
-        defaults[entryKey] = entryValue;
-      }
+      const effectiveSpec = key.kind === 'enum' && hasOwnKey(valueByKey, entryKey) ? valueByKey[entryKey] : value;
+      if (isRepairableScalarValue(effectiveSpec, entryValue)) setScalarKey(defaults, entryKey, entryValue);
     }
     return applyRepairedLocalized({ name, type: 'dict', key, value, valueByKey, default: defaults } as FieldDef, raw);
   }
@@ -2995,6 +3072,8 @@ function cleanScalarSpecDefault(spec: ScalarSpec, doc: LoomDoc): void {
       }
       spec.swatches = swatches;
     }
+  } else if (spec.type === 'vector3') {
+    spec.default = normalizeScalarValue(spec, spec.default, doc) as Vector3Value;
   }
 }
 

@@ -600,6 +600,15 @@ export function ColorField({
     };
   }, [open, panelKey]);
 
+  // 打开后把焦点移入浮层（role="dialog"），键盘用户可以直接操作调色盘。
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => {
+      popoverRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent): void => {
@@ -613,6 +622,8 @@ export function ColorField({
       if (event.key === 'Escape') {
         event.stopPropagation();
         setOpen(false);
+        // Esc 关闭后把焦点还给色块按钮，键盘用户可以继续 Tab 浏览。
+        triggerRef.current?.focus({ preventScroll: true });
       }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -680,14 +691,42 @@ export function ColorField({
               data-testid={`${anchorId}-popover`}
               role="dialog"
               aria-label={ariaLabel || t('选择颜色')}
+              tabIndex={-1}
               style={{ left: popoverPos.left, top: popoverPos.top }}
               onPointerDown={(event) => event.stopPropagation()}
               onMouseDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                if (event.key !== 'Tab') return;
+                const popover = popoverRef.current;
+                if (!popover) return;
+                const focusable = Array.from(
+                  popover.querySelectorAll<HTMLElement>(
+                    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                  ),
+                );
+                if (focusable.length === 0) return;
+                const first = focusable[0];
+                const last = focusable[focusable.length - 1];
+                const active = document.activeElement;
+                if (!event.shiftKey && (active === last || active === popover)) {
+                  event.preventDefault();
+                  first.focus();
+                } else if (event.shiftKey && (active === first || active === popover)) {
+                  event.preventDefault();
+                  last.focus();
+                }
+              }}
             >
               {panel}
               <div className="loom-color-popover-foot">
-                <Button variant="subtle" onClick={() => setOpen(false)}>
+                <Button
+                  variant="subtle"
+                  onClick={() => {
+                    setOpen(false);
+                    triggerRef.current?.focus({ preventScroll: true });
+                  }}
+                >
                   {t('完成')}
                 </Button>
               </div>

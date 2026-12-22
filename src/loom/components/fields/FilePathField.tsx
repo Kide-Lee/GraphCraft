@@ -256,6 +256,7 @@ export function FilePathField({
           data-testid={`${anchorId}-pick`}
           disabled={disabled || busy}
           onClick={() => void pickFile()}
+          aria-label={`${t('选择文件')}：${ariaLabel}`}
           title={t('用系统文件选择器选择文件')}
         >
           <Icon name="folderOpen" size={13} />
@@ -292,7 +293,11 @@ export function FilePathField({
           {note}
         </div>
       ))}
-      {feedback.error && <div className="field-error">{feedback.error}</div>}
+      {feedback.error && (
+        <div className="field-error" role="alert">
+          {feedback.error}
+        </div>
+      )}
     </div>
   );
 }

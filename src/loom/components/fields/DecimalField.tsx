@@ -7,6 +7,10 @@
  *   数字输入不受吸附影响；
  * - 当前值与数字输入、存储使用同一个格式化（最多 6 位小数、去掉浮点尾差），
  *   避免「当前 0.33 / 输入 0.334」式的显示与数据不一致。
+ *
+ * 两种排布：
+ * - 默认（数组 / 字典 / 表格等）：当前值 + 数字输入一行、滑动条整行；
+ * - `inline`（右栏检查器的一行式字段）：滑动条与数字输入并排同一行，标题由外层字段行提供。
  */
 
 import { useEffect, useState } from 'react';
@@ -27,6 +31,8 @@ export interface DecimalFieldProps {
   anchorId: string;
   ariaLabel: string;
   compact?: boolean;
+  /** true = 滑动条与数字输入并排一行（标题由外层字段行提供）。 */
+  inline?: boolean;
   disabled?: boolean;
   onCommit(next: number): CommitResult;
 }
@@ -37,6 +43,7 @@ export function DecimalField({
   anchorId,
   ariaLabel,
   compact = false,
+  inline = false,
   disabled = false,
   onCommit,
 }: DecimalFieldProps) {
@@ -124,6 +131,86 @@ export function DecimalField({
     }
   };
 
+  const sliderNode = (
+    <div className="loom-slider">
+      <span className="loom-slider-rail" aria-hidden="true" />
+      <span
+        className="loom-slider-fill"
+        style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
+        aria-hidden="true"
+      />
+      <span className="loom-slider-ticks" aria-hidden="true">
+        {renderTicks.map((tick, index) => {
+          const tickPercent = span > 0 ? ((tick - left) / span) * 100 : 0;
+          return (
+            <span
+              key={`${tick}-${index}`}
+              className="loom-slider-tick"
+              style={{ left: `${Math.max(0, Math.min(100, tickPercent))}%` }}
+              title={t('刻度 {tick}', { tick: formatNumberInput(tick) })}
+            />
+          );
+        })}
+      </span>
+      <input
+        className="loom-slider-input"
+        type="range"
+        min={left}
+        max={right}
+        step="any"
+        value={sliderValue}
+        disabled={disabled}
+        data-testid={`${anchorId}-slider`}
+        aria-label={t('{label} 滑动条', { label: ariaLabel })}
+        onChange={(event) => commitSlider(Number(event.target.value))}
+      />
+    </div>
+  );
+
+  const numberNode = (
+    <input
+      className="input loom-decimal-number"
+      type="number"
+      inputMode="decimal"
+      step="any"
+      min={spec.min}
+      max={spec.max}
+      value={draft}
+      disabled={disabled}
+      data-testid={`${anchorId}-input`}
+      aria-label={ariaLabel}
+      aria-invalid={feedback.error ? true : undefined}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        feedback.clearError();
+      }}
+      onBlur={() => commitNumber(draft)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          commitNumber(draft);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          revert();
+          feedback.clearError();
+        }
+      }}
+    />
+  );
+
+  if (inline) {
+    return (
+      <div className={`loom-decimal is-inline ${compact ? 'is-compact' : ''}`}>
+        <div className="loom-decimal-row">
+          {sliderNode}
+          {numberNode}
+        </div>
+        {feedback.error && <div className="field-error">{feedback.error}</div>}
+      </div>
+    );
+  }
+
   return (
     <div className={`loom-decimal ${compact ? 'is-compact' : ''}`}>
       <div className="loom-decimal-head">
@@ -133,70 +220,10 @@ export function DecimalField({
         >
           {t('当前')} {currentText}
         </span>
-        <input
-          className="input loom-decimal-number"
-          type="number"
-          inputMode="decimal"
-          step="any"
-          min={spec.min}
-          max={spec.max}
-          value={draft}
-          disabled={disabled}
-          data-testid={`${anchorId}-input`}
-          aria-label={ariaLabel}
-          aria-invalid={feedback.error ? true : undefined}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            feedback.clearError();
-          }}
-          onBlur={() => commitNumber(draft)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault();
-              commitNumber(draft);
-            } else if (event.key === 'Escape') {
-              event.preventDefault();
-              event.stopPropagation();
-              revert();
-              feedback.clearError();
-            }
-          }}
-        />
+        {numberNode}
       </div>
 
-      <div className="loom-slider">
-        <span className="loom-slider-rail" aria-hidden="true" />
-        <span
-          className="loom-slider-fill"
-          style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
-          aria-hidden="true"
-        />
-        <span className="loom-slider-ticks" aria-hidden="true">
-          {renderTicks.map((tick, index) => {
-            const tickPercent = span > 0 ? ((tick - left) / span) * 100 : 0;
-            return (
-              <span
-                key={`${tick}-${index}`}
-                className="loom-slider-tick"
-                style={{ left: `${Math.max(0, Math.min(100, tickPercent))}%` }}
-                title={t('刻度 {tick}', { tick: formatNumberInput(tick) })}
-              />
-            );
-          })}
-        </span>
-        <input
-          className="loom-slider-input"
-          type="range"
-          min={left}
-          max={right}
-          step="any"
-          value={sliderValue}
-          disabled={disabled}
-          data-testid={`${anchorId}-slider`}
-          aria-label={t('{label} 滑动条', { label: ariaLabel })}
-          onChange={(event) => commitSlider(Number(event.target.value))}
-        />
-      </div>
+      {sliderNode}
 
       {feedback.error && <div className="field-error">{feedback.error}</div>}
     </div>

@@ -39,6 +39,7 @@ const FIELD_TYPE_LABEL: Record<FieldType, string> = {
   array: '列表',
   dict: '字典',
   color: '颜色',
+  vector3: '三维向量',
 };
 
 const stopEvent = (event: { stopPropagation(): void }): void => {

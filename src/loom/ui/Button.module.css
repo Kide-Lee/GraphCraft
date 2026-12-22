@@ -11,7 +11,7 @@
   border: 1px solid transparent;
   border-radius: var(--gc-radius-md);
   font-family: var(--gc-font-ui);
-  font-size: var(--gc-text-body);
+  font-size: var(--gc-font-body);
   font-weight: 550;
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -98,14 +98,14 @@
 .sm {
   height: 28px;
   padding: 0 9px;
-  font-size: var(--gc-text-sm);
+  font-size: var(--gc-font-hint);
 }
 
 .lg {
   height: 40px;
   padding: 0 16px;
   border-radius: var(--gc-radius-lg);
-  font-size: var(--gc-text-lg);
+  font-size: var(--gc-font-subtitle);
 }
 
 .block {

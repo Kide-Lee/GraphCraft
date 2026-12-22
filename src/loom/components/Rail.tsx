@@ -49,7 +49,12 @@ export interface RailProps {
   onPromotePrimary(typeName: string): void;
   /** 大类拖拽排序（仅 primary 类型名，按新顺序）。 */
   onReorderPrimary(orderedNames: string[]): void;
-  /** 从资源库移除大类（× 按钮）；内置也允许移除。 */
+  /**
+   * 从资源库移除大类。
+   * 界面已不再提供图标角上的「×」按钮：显隐统一走设置面板的
+   * 「在一级菜单中显示（资源库大类）」开关。保留该 prop 只为兼容既有调用方，
+   * Rail 自己不再触发它。
+   */
   onRemovePrimary(typeName: string): void;
   /** 小类拖拽排序（仅真实小类元素名，按新顺序；全部/未分类不参与）。 */
   onReorderSubcategories(orderedNames: string[]): void;
@@ -67,10 +72,11 @@ function typeIconRef(type: EnumType): IconRef {
 }
 
 /**
- * 左侧按钮列。
- * - 收起：资源库大类（doc.types 中 primary 的类型，可拖拽排序 / 移除）+ 枚举 + 新增大类。
- * - 资源库大类展开：顶部返回 + 该大类的小类列表（全部、分类元素、未分类；真实小类可拖拽排序）+ 新建小类。
+ * 左侧按钮列（收起态与展开态是两个同构的导航条：行高、字号、角标与「新增」入口一致）。
+ * - 收起：资源库大类（doc.types 中 primary 的类型，可拖拽排序）+ 枚举 + 新增。
+ * - 资源库大类展开：顶部返回 + 该大类的小类列表（全部、分类元素、未分类；真实小类可拖拽排序）+ 新增。
  * - 枚举展开：顶部返回 + 仅非内置且非 primary 的自定义枚举类型 + 新建类型。
+ * 大类的显隐只在设置面板里切换，导航条上不再有移除角标。
  */
 export function Rail({
   doc,
@@ -88,7 +94,6 @@ export function Rail({
   onNewPrimaryType,
   onPromotePrimary,
   onReorderPrimary,
-  onRemovePrimary,
   onReorderSubcategories,
   onCollapse,
 }: RailProps) {
@@ -115,7 +120,7 @@ export function Rail({
     .filter((category) => category.kind === 'sub')
     .map((category) => category.key);
 
-  // 「新增大类」菜单：展开左栏或点外部时关闭。
+  // 收起态「新增」菜单：展开左栏或点外部时关闭。
   useEffect(() => {
     if (expanded) setMenuOpen(false);
   }, [expanded]);
@@ -275,21 +280,6 @@ export function Rail({
                 <span className="library-rail-label">{type.name}</span>
                 <span className="library-rail-count">{countElementsOf(type)}</span>
               </button>
-              <button
-                type="button"
-                className="rail-remove-primary"
-                data-testid="rail-remove-primary"
-                data-rail-kind={type.name}
-                aria-label={t('从资源库移除{type}', { type: type.name })}
-                title={t('从资源库移除{type}', { type: type.name })}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onRemovePrimary(type.name);
-                }}
-              >
-                <Icon name="close" size={10} strokeWidth={2.4} />
-              </button>
             </div>
           );
         })}
@@ -315,8 +305,8 @@ export function Rail({
             type="button"
             className={`library-rail-btn rail-new-primary${menuOpen ? ' is-active' : ''}`}
             data-testid="rail-new-primary"
-            aria-label={t('新增大类')}
-            title={t('新增大类')}
+            aria-label={t('新增')}
+            title={t('新增')}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((open) => !open)}
@@ -324,7 +314,7 @@ export function Rail({
             <span className="library-rail-icon">
               <Icon name="plus" size={16} />
             </span>
-            <span className="library-rail-label">{t('新增大类')}</span>
+            <span className="library-rail-label">{t('新增')}</span>
           </button>
           {menuOpen && menuStyle
             ? createPortal(
@@ -486,14 +476,14 @@ export function Rail({
             type="button"
             className="library-rail-btn rail-new-type"
             data-testid="rail-new-subcategory"
-            aria-label={t('新建小类')}
-            title={t('新建小类')}
+            aria-label={t('新增')}
+            title={t('新增')}
             onClick={onCreateSubcategory}
           >
             <span className="library-rail-icon">
               <Icon name="plus" size={16} />
             </span>
-            <span className="library-rail-label library-rail-category-name">{t('新建小类')}</span>
+            <span className="library-rail-label library-rail-category-name">{t('新增')}</span>
           </button>
         </>
       ) : (

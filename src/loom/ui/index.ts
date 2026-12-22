@@ -9,6 +9,7 @@
 
 export { cx } from './cx';
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button';
+export { FieldRow, type FieldRowProps } from './FieldRow';
 export { Switch, type SwitchProps } from './Switch';
 export { NumberField, type NumberFieldProps } from './NumberField';
 export { Segmented, type SegmentedOption, type SegmentedProps } from './Segmented';

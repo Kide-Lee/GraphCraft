@@ -33,53 +33,117 @@ html[data-theme='light'] .nav-type-dot {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
-/* ── Rail 展开态：底部「新建枚举类型」 ──────────────────────── */
-.library-rail .rail-new-type {
+/* ═══ 两导航同构：收起态「资源库大类」列 / 展开态「小类」列 ═══
+   两条导航是同一个控件系统的两种状态，行高、内边距、图标框、字号、
+   计数角标与底部「新增」入口必须一致；这里用一套规则覆盖 styles.css /
+   workspace.css 里的旧值（本文件先于它们加载，所以选择器多带一层
+   .library-rail 以保证生效）。 */
+.library-rail .library-rail-btn {
+  height: 44px;
+  padding: 4px 2px;
+  gap: 2px;
+  border-radius: 10px;
+}
+
+.library-rail .library-rail-btn .library-rail-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+/* 68px 宽的列里，四字类型名用省略号收尾，完整名称由 title / aria-label 给出。 */
+.library-rail .library-rail-btn .library-rail-label {
+  display: block;
+  width: 100%;
+  padding: 0 2px;
+  overflow: hidden;
+  font-size: var(--gc-font-hint);
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.library-rail .library-rail-btn .library-rail-count {
+  top: 3px;
+  right: 4px;
+  font-size: var(--gc-font-hint);
+}
+
+/* 两条导航的项间距一致；展开态的分类列表与返回按钮、新增入口同用这一间距。 */
+.library-rail.library-rail-categories {
+  gap: 4px;
+}
+
+.library-rail.library-rail-categories .library-rail-category-list {
+  gap: 4px;
+}
+
+/* 展开态顶部「返回」条：和行内文字同一档字号，高度与行节奏一致。 */
+.library-rail .library-rail-back {
+  height: 28px;
+}
+
+.library-rail .library-rail-back .library-rail-back-label {
+  font-size: var(--gc-font-hint);
+}
+
+/* ── 导航条末项「新增」入口（收起态大类 / 展开态资源小类 / 枚举类型） ──
+   虚线按钮，两态同尺寸；枚举列表的「新建类型」也共用这一份样式。 */
+.library-rail .rail-new-type,
+.library-rail .rail-new-primary {
   flex: none;
-  height: 50px;
+  height: 44px;
   margin-top: 2px;
   border: 1px dashed var(--border-strong);
   border-radius: 10px;
   color: var(--text-3);
 }
 
-.library-rail .rail-new-type:hover {
+.library-rail .rail-new-type:hover,
+.library-rail .rail-new-primary:hover {
   border-color: color-mix(in srgb, var(--accent) 48%, var(--border-strong));
-  background: var(--bar-button-hover);
+  background: var(--gc-surface-hover);
   color: var(--text);
 }
 
-html[data-theme='light'] .library-rail .rail-new-type:hover {
-  background: rgba(24, 35, 52, 0.055);
-}
-
-/* 按钮列只有 68px 宽：新建入口的两行小字放得下，长类型名仍用省略号 + title。 */
-.library-rail .rail-new-type .library-rail-label {
+.library-rail .rail-new-type .library-rail-label,
+.library-rail .rail-new-primary .library-rail-label {
   max-width: 100%;
-  font-size: 9.5px;
+  font-size: var(--gc-font-hint);
   line-height: 1.2;
-  text-align: center;
-  white-space: normal;
+  white-space: nowrap;
 }
 
-/* 窄窗口（--rail-w: 56px）时，四字中文类型名会贴着 44px 内宽被截断。
-   这里把展开态的类型名缩小到 9px，让「物品类型 / 配方类型 / 建筑类型」完整显示；
-   更长的自定义类型名仍按 title 提示省略。 */
+/* 窄窗口（--rail-w: 56px）：类型名降一档字号，四字中文名仍完整显示；
+   更长的自定义类型名按 title 提示省略。 */
 @media (max-width: 920px) {
-  .library-rail-categories .library-rail-category .library-rail-label {
-    font-size: 9px;
-    letter-spacing: -0.02em;
+  .library-rail .library-rail-btn .library-rail-label {
+    font-size: var(--gc-font-hint);
+    letter-spacing: -0.01em;
   }
 
-  .library-rail-categories .rail-new-type .library-rail-label {
-    font-size: 9px;
+  .library-rail .library-rail-btn .library-rail-count {
+    top: 2px;
+    right: 3px;
+  }
+
+  .library-rail .rail-new-type .library-rail-label,
+  .library-rail .rail-new-primary .library-rail-label {
+    font-size: var(--gc-font-hint);
     letter-spacing: 0;
   }
 
-  .library-rail-categories .library-rail-count {
-    top: 2px;
-    right: 2px;
-    font-size: 8px;
+  .library-rail.library-rail-categories {
+    gap: 3px;
+    padding: 4px;
+  }
+
+  .library-rail.library-rail-categories .library-rail-category-list {
+    gap: 3px;
   }
 }
 
@@ -102,7 +166,7 @@ html[data-theme='light'] .library-rail .rail-new-type:hover {
   min-width: 0;
   overflow: hidden;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--gc-font-body);
   font-weight: 650;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -112,7 +176,7 @@ html[data-theme='light'] .library-rail .rail-new-type:hover {
 .recipe-sidebar.nav-sidebar .sidebar-head-type .sidebar-list-count {
   flex: none;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: var(--gc-font-hint);
   font-weight: 450;
   letter-spacing: 0;
 }
@@ -165,7 +229,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
 }
 
 .recipe-sidebar.nav-sidebar .sidebar-item-title {
-  font-size: 12.5px;
+  font-size: var(--gc-font-body);
 }
 
 .recipe-sidebar.nav-sidebar .sidebar-item-sub {
@@ -197,32 +261,6 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   .recipe-sidebar.nav-sidebar {
     left: 78px;
     width: min(300px, calc(100vw - 86px));
-  }
-
-  .library-rail.library-rail-categories .library-rail-category .library-rail-label {
-    font-size: 10px;
-    letter-spacing: -0.01em;
-  }
-
-  .library-rail.library-rail-categories .library-rail-count {
-    top: 2px;
-    right: 3px;
-    font-size: 9px;
-  }
-
-  .library-rail.library-rail-categories .rail-new-type .library-rail-label {
-    font-size: 9.5px;
-    white-space: nowrap;
-    letter-spacing: 0;
-  }
-
-  .library-rail.library-rail-categories .library-rail-back {
-    height: 28px;
-    font-size: 10px;
-  }
-
-  .library-rail.library-rail-categories .library-rail-back-label {
-    font-size: 10px;
   }
 
   /* 检查器 sheet 要压住 sidebar 遮罩（37），但不能盖住 Rail（39）；
@@ -277,33 +315,17 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   opacity: 1;
 }
 
-@media (min-width: 921px) {
-  .library-rail.library-rail-categories .library-rail-category .library-rail-label {
-    font-size: 10.5px;
-  }
-
-  .library-rail.library-rail-categories .library-rail-count {
-    font-size: 9px;
-  }
-
-  .library-rail.library-rail-categories .rail-new-type .library-rail-label {
-    font-size: 9.5px;
-    white-space: nowrap;
-    letter-spacing: 0;
-  }
-
-  .library-rail.library-rail-categories .library-rail-back,
-  .library-rail.library-rail-categories .library-rail-back-label {
-    font-size: 10px;
-  }
-}
-
 /* 中窄窗口保留可读的保存状态文字，不只剩一个绿点。 */
 @media (min-width: 641px) and (max-width: 980px) {
   .app .topbar .save-state {
     gap: 5px;
     margin-right: 3px;
-    font-size: 10.5px;
+    font-size: var(--gc-font-hint);
+  }
+
+  /* 与 styles.css ≤980 的隐藏规则配对：641–980 重新显示保存状态文字。 */
+  .app .topbar .save-state > span:last-child {
+    display: inline;
   }
 
   .app .topbar .save-state .save-dot {
@@ -316,7 +338,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
 .rail-empty-hint {
   padding: 10px 4px;
   color: var(--text-3);
-  font-size: 9.5px;
+  font-size: var(--gc-font-hint);
   line-height: 1.45;
   text-align: center;
 }
@@ -325,7 +347,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   flex: none;
   margin: 0 -3px;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--gc-font-hint);
 }
 
 .recipe-sidebar.nav-sidebar .sidebar-subcategory {
@@ -333,7 +355,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   max-width: 82px;
   overflow: hidden;
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--gc-font-body);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -344,7 +366,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   width: 86px;
   height: 24px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: var(--gc-font-body);
 }
 
 .recipe-sidebar.nav-sidebar .sidebar-subcategory-edit,
@@ -366,7 +388,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
 .recipe-sidebar.nav-sidebar .sidebar-sub-error {
   margin: 0;
   padding: 3px 16px 2px;
-  font-size: 10.5px;
+  font-size: var(--gc-font-hint);
   line-height: 1.35;
 }
 
@@ -374,7 +396,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
    v3 · 动态资源库大类（收起态）
    ═══════════════════════════════════════════════════════════ */
 
-/* 大类按钮包一层，用于挂载 hover 才显示的「移除」小按钮。 */
+/* 大类按钮包一层，作为拖拽排序的项容器（落点线画在它上面）。 */
 .rail-primary {
   position: relative;
   display: flex;
@@ -400,82 +422,6 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
 
 .rail-primary-main:active {
   cursor: grabbing;
-}
-
-/* 「从资源库移除」角标：默认安静，悬停大类 / 键盘聚焦时出现。 */
-.rail-primary .rail-remove-primary {
-  position: absolute;
-  top: -5px;
-  left: -5px;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 17px;
-  height: 17px;
-  padding: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 50%;
-  background: var(--bar-surface, #1b2029);
-  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.38);
-  color: var(--text-3);
-  opacity: 0;
-  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease,
-    border-color 0.12s ease;
-}
-
-.rail-primary:hover .rail-remove-primary,
-.rail-primary:focus-within .rail-remove-primary {
-  opacity: 1;
-}
-
-.rail-primary .rail-remove-primary:hover {
-  border-color: #ff8d8d;
-  background: #ff8d8d;
-  color: #1b2029;
-}
-
-.rail-primary.is-dragging .rail-remove-primary {
-  opacity: 0;
-  pointer-events: none;
-}
-
-html[data-theme='light'] .rail-primary .rail-remove-primary {
-  background: #fffdf8;
-  box-shadow: 0 2px 6px rgba(40, 48, 64, 0.18);
-}
-
-html[data-theme='light'] .rail-primary .rail-remove-primary:hover {
-  border-color: #d9534f;
-  background: #d9534f;
-  color: #fff;
-}
-
-/* 收起态「新增大类」入口：虚线按钮，和展开态的「新建类型」呼应。 */
-.library-rail .rail-new-primary {
-  flex: none;
-  height: 44px;
-  border: 1px dashed var(--border-strong);
-  border-radius: 10px;
-  color: var(--text-3);
-}
-
-.library-rail .rail-new-primary:hover {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--border-strong));
-  background: var(--bar-button-hover);
-  color: var(--text);
-}
-
-html[data-theme='light'] .library-rail .rail-new-primary:hover {
-  background: rgba(24, 35, 52, 0.055);
-}
-
-.library-rail .rail-new-primary .library-rail-label {
-  max-width: 100%;
-  font-size: 10px;
-  line-height: 1.2;
-  text-align: center;
-  white-space: nowrap;
 }
 
 /* ── 拖拽反馈：拖动中的大类 / 小类留出虚线占位与落点线 ──────── */
@@ -540,14 +486,7 @@ html[data-theme='light'] .library-rail .rail-new-primary:hover {
   object-fit: contain;
 }
 
-@media (max-width: 920px) {
-  .library-rail .rail-new-primary .library-rail-label {
-    font-size: 9px;
-    letter-spacing: -0.01em;
-  }
-}
-
-/* ── 「新增大类」菜单（收起态） ─────────────────────────────── */
+/* ── 收起态「新增」菜单（新建大类 / 加回已有类型） ──────────── */
 .rail-new-primary-anchor {
   flex: none;
   min-width: 0;
@@ -557,13 +496,14 @@ html[data-theme='light'] .library-rail .rail-new-primary:hover {
   width: 100%;
 }
 
+/* 菜单打开时「新增」入口保持强调态；只用主题 token，明暗一致。 */
 .library-rail .rail-new-primary.is-active {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--border-strong));
-  background: var(--bar-button-hover);
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
 }
 
-/* 「新增大类」菜单由 Rail.tsx portal 到 body：左栏是裁剪/滚动容器，
+/* 该菜单由 Rail.tsx portal 到 body：左栏是裁剪/滚动容器，
    留在里面会被 overflow 裁掉。定位坐标用内联 style 按按钮 rect 计算，
    这里只保留尺寸与内容样式。 */
 .rail-primary-menu.menu {
@@ -579,10 +519,6 @@ html[data-theme='light'] .library-rail .rail-new-primary:hover {
 .rail-menu-empty {
   padding: 7px 10px 8px;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: var(--gc-font-hint);
   line-height: 1.4;
-}
-
-html[data-theme='light'] .library-rail .rail-new-primary.is-active {
-  background: rgba(24, 35, 52, 0.06);
 }

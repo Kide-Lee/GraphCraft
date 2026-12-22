@@ -34,12 +34,12 @@ html[data-theme='light'] .language-settings-dialog {
 
 .language-settings-head h2 {
   margin: 2px 0 0;
-  font-size: 18px;
+  font-size: var(--gc-font-title);
   font-weight: 650;
 }
 
 .language-settings-eyebrow {
-  font-size: 11px;
+  font-size: var(--gc-font-hint);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-3, var(--gc-text-3));
@@ -59,13 +59,13 @@ html[data-theme='light'] .language-settings-dialog {
   align-items: center;
   gap: 8px;
   margin: 0 0 6px;
-  font-size: 13px;
+  font-size: var(--gc-font-body);
   font-weight: 650;
 }
 
 .language-settings-help {
   margin: 0 0 12px;
-  font-size: 12px;
+  font-size: var(--gc-font-body);
   line-height: 1.6;
   color: var(--text-3, var(--gc-text-3));
 }
@@ -79,7 +79,7 @@ html[data-theme='light'] .language-settings-dialog {
   padding: 0 6px;
   border-radius: 99px;
   background: var(--surface-2, rgba(255, 255, 255, 0.08));
-  font-size: 11px;
+  font-size: var(--gc-font-hint);
   font-weight: 500;
   color: var(--text-2, var(--gc-text-2));
 }
@@ -123,19 +123,19 @@ html[data-theme='light'] .language-settings-dialog {
 }
 
 .language-card-native {
-  font-size: 13px;
+  font-size: var(--gc-font-body);
   font-weight: 600;
 }
 
 .language-card-code {
-  font-size: 10.5px;
+  font-size: var(--gc-font-hint);
   color: var(--text-3, var(--gc-text-3));
   letter-spacing: 0.03em;
 }
 
 .language-card-meta {
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: var(--gc-font-hint);
   color: var(--text-2, var(--gc-text-2));
 }
 
@@ -145,7 +145,7 @@ html[data-theme='light'] .language-settings-dialog {
   border: 1px solid color-mix(in srgb, var(--accent, #c8f36b) 35%, transparent);
   border-radius: 9px;
   background: color-mix(in srgb, var(--accent, #c8f36b) 9%, transparent);
-  font-size: 11.5px;
+  font-size: var(--gc-font-body);
   line-height: 1.55;
   color: var(--text-2, var(--gc-text-2));
 }
@@ -163,7 +163,7 @@ html[data-theme='light'] .language-settings-dialog {
   padding: 6px 8px;
   border-radius: 8px;
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: var(--gc-font-body);
 }
 
 .language-check-row:hover {
@@ -189,7 +189,7 @@ html[data-theme='light'] .language-settings-dialog {
 .language-check-code {
   min-width: 0;
   overflow: hidden;
-  font-size: 10.5px;
+  font-size: var(--gc-font-hint);
   color: var(--text-3, var(--gc-text-3));
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -202,7 +202,7 @@ html[data-theme='light'] .language-settings-dialog {
   padding: 1px 6px;
   border-radius: 99px;
   background: color-mix(in srgb, var(--accent, #c8f36b) 18%, transparent);
-  font-size: 10px;
+  font-size: var(--gc-font-hint);
   color: var(--text, var(--gc-text-1));
 }
 
@@ -238,7 +238,7 @@ html[data-theme='light'] .language-settings-dialog {
 }
 
 .language-settings-current {
-  font-size: 11.5px;
+  font-size: var(--gc-font-body);
   color: var(--text-3, var(--gc-text-3));
 }
 

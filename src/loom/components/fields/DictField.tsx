@@ -89,7 +89,11 @@ function StringKeyInput({ value, anchorId, ariaLabel, disabled = false, onCommit
           }
         }}
       />
-      {feedback.error && <div className="field-error">{feedback.error}</div>}
+      {feedback.error && (
+        <div className="field-error" role="alert">
+          {feedback.error}
+        </div>
+      )}
     </div>
   );
 }
@@ -102,6 +106,8 @@ export interface DictFieldProps {
   projectSaved: boolean;
   /** 例如 'field-dict' → 添加按钮 testid = 'field-dict-add'。 */
   anchorId: string;
+  /** 无障碍分组名（通常就是字段名，可带当前编辑语言）。数量由检查器标题行展示。 */
+  ariaLabel?: string;
   disabled?: boolean;
   onCommit(next: Record<string, ScalarValue>): CommitResult;
   onRevealElement?(ref: ElementRef): void;
@@ -114,6 +120,7 @@ export function DictField({
   projectDir,
   projectSaved,
   anchorId,
+  ariaLabel,
   disabled = false,
   onCommit,
   onRevealElement,
@@ -223,11 +230,7 @@ export function DictField({
   };
 
   return (
-    <div className="loom-dict">
-      <div className="loom-list-head">
-        <span className="loom-list-count">{t('{count} 项', { count: entries.length })}</span>
-      </div>
-
+    <div className="loom-dict" role={ariaLabel ? 'group' : undefined} aria-label={ariaLabel}>
       {entries.length === 0 && pendingKeyId === null ? (
         <div className="loom-empty-hint">{t('还没有键值对，点「添加一项」。')}</div>
       ) : (
@@ -349,7 +352,11 @@ export function DictField({
         </button>
       </div>
 
-      {feedback.error && <div className="field-error">{feedback.error}</div>}
+      {feedback.error && (
+        <div className="field-error" role="alert">
+          {feedback.error}
+        </div>
+      )}
     </div>
   );
 }

@@ -327,6 +327,12 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
     await check('检查器颜色调色盘可精确提交 16 进制值', async () => {
       await page.locator('[data-testid="sidebar-item"]').filter({ hasText: '精密装配' }).first().click();
       await page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
+      // 颜色字段现在只渲染色块按钮，调色盘在点击后才挂到 body。
+      const trigger = page.locator('[data-testid="field-color"]');
+      await trigger.click();
+      const popover = page.locator('[data-testid="field-color-popover"]');
+      await popover.waitFor({ timeout: 5000 });
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'true', '点击色块按钮后调色盘应展开');
       const hex = page.locator('[data-testid="field-colorhex"]');
       await hex.fill('#ff8800');
       await hex.blur();
@@ -336,6 +342,9 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       );
       const swatches = page.locator('[data-testid^="field-color-swatch-"]');
       assert.ok((await swatches.count()) >= 2, '调色盘应显示参考色');
+      await page.keyboard.press('Escape');
+      await popover.waitFor({ state: 'detached', timeout: 5000 });
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false', 'Esc 关闭后 aria-expanded 应回落');
     });
 
     await check('元素图标可通过开源图标库搜索并选择', async () => {
@@ -506,15 +515,62 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       );
     });
 
-    await check('从资源库移除大类后可重新加入', async () => {
+    await check('导航条无移除角标，末项统一为「新增」，大类显隐由设置开关控制', async () => {
       await collapseSidebar();
-      const remove = page.locator('[data-testid="rail-remove-primary"][data-rail-kind="资源"]');
-      await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').hover();
-      await remove.click();
+      // 大类行不再挂 hover 才出现的「从资源库移除」角标按钮。
+      assert.equal(
+        await page.locator('[data-testid="rail-remove-primary"]').count(),
+        0,
+        '资源库列表不应再有「从资源库移除」角标',
+      );
+      const resourceEntry = page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]');
+      const resourceRow = page.locator('.rail-primary[data-library-entry-id="资源"]');
+      await resourceRow.hover();
+      assert.equal(
+        await resourceRow.locator('button').count(),
+        1,
+        '大类行内只留导航按钮一个按钮，不应再有移除角标',
+      );
+
+      // 收起态末项：文案 / title / aria 都是「新增」。
+      const addEntry = page.locator('[data-testid="rail-new-primary"]');
+      assert.equal((await addEntry.innerText()).trim(), '新增', '收起态末项应为「新增」');
+      assert.equal(await addEntry.getAttribute('title'), '新增', '收起态末项 title 应为「新增」');
+      assert.equal(
+        await addEntry.getAttribute('aria-label'),
+        '新增',
+        '收起态末项 aria-label 应为「新增」',
+      );
+
+      // 展开态（资源小类列表）末项同样叫「新增」。
+      await resourceEntry.click();
+      await page.locator('[data-testid="rail-subcategory"]').first().waitFor({ timeout: 5000 });
+      const addSubEntry = page.locator('[data-testid="rail-new-subcategory"]');
+      assert.equal((await addSubEntry.innerText()).trim(), '新增', '展开态末项应为「新增」');
+      assert.equal(await addSubEntry.getAttribute('title'), '新增', '展开态末项 title 应为「新增」');
+      assert.equal(
+        await addSubEntry.getAttribute('aria-label'),
+        '新增',
+        '展开态末项 aria-label 应为「新增」',
+      );
+
+      // 显隐改由设置面板的「在一级菜单中显示（资源库大类）」开关控制：
+      // 关掉 = 从左侧导航隐藏；再通过末项「新增」菜单的「加回已有类型」恢复。
+      await openSettingsForCurrentType();
+      // 侧栏齿轮默认停在「字段」页签，显隐开关在「类型」页签下。
+      await page.locator('[data-testid="settings-tab-type"]').click();
+      const primarySwitch = page.locator('[data-testid="config-primary"]');
+      await primarySwitch.waitFor({ timeout: 5000 });
+      assert.equal(await primarySwitch.getAttribute('aria-checked'), 'true', '资源大类初始应为显示');
+      await primarySwitch.click();
+      await page.locator('[data-testid="settings-save"]').click();
+      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
+      await collapseSidebar();
       await waitFor(
         async () => (await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').count()) === 0,
-        '资源大类从 Rail 移除',
+        '关闭显隐开关后资源大类从左侧导航消失',
       );
+
       await page.locator('[data-testid="rail-new-primary"]').click();
       await page.locator('[data-testid="rail-promote-primary"][data-promote-type="资源"]').click();
       await collapseSidebar();

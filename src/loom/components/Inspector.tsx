@@ -44,8 +44,7 @@ import { IconDisplay, IconPicker } from './IconChoice';
 import { ScalarValueControl } from './fields/ScalarValueControl';
 import { ArrayField } from './fields/ArrayField';
 import { DictField } from './fields/DictField';
-import { rangeLabel, type Translate } from './fields/shared';
-import { Button } from '../ui';
+import { Button, FieldRow } from '../ui';
 // Vite 负责处理 CSS 副作用导入；`*.css` 的全局类型声明由 lead 的 shell / vite-env 统一提供。
 // @ts-ignore -- CSS side-effect import
 import './inspector.css';
@@ -72,18 +71,6 @@ export interface InspectorProps {
   onSetElementIcon?(typeName: string, elementName: string, icon: IconRef | null): CommitResult;
 }
 
-const FIELD_TYPE_LABEL: Record<FieldType, string> = {
-  integer: '整数',
-  decimal: '小数',
-  string: '文本',
-  boolean: '布尔',
-  enum: '枚举',
-  file: '文件',
-  color: '颜色',
-  array: '数组',
-  dict: '字典',
-};
-
 /** 顶层标量控件的 data-testid 前缀（决定 decimal/file/enum 等控件的具体 testid）。 */
 function scalarAnchor(type: FieldType): string {
   switch (type) {
@@ -101,41 +88,53 @@ function scalarAnchor(type: FieldType): string {
       return 'field-file';
     case 'color':
       return 'field-color';
+    case 'vector3':
+      return 'field-vector3';
     default:
       return 'field-value';
   }
 }
 
-function fieldHint(field: FieldDef, t: Translate): string {
+/**
+ * 一行式字段：标题与控件同行，省掉一行的纵向空间。
+ *
+ * 覆盖：整数 / 小数 / 短文本 / 布尔 / 枚举 / 文件（路径 + 选择器）/
+ * 颜色（色块按钮，调色盘点击后展开）/ 三维向量（X/Y/Z 三个输入）。
+ * 长文本 textarea、数组与字典的可拖拽列表需要整行宽度，保持纵向的
+ * 「标题在上、控件在下」。
+ */
+function isInlineField(field: FieldDef): boolean {
   switch (field.type) {
     case 'integer':
     case 'decimal':
-      // 类型已由字段头徽标表达；这里只保留真正的取值限制（min/max）。
-      return field.min !== undefined || field.max !== undefined
-        ? rangeLabel(field.min, field.max, t)
-        : '';
-    case 'string':
-      return field.maxLength !== undefined ? t('最多 {max} 字', { max: field.maxLength }) : '';
+    case 'boolean':
     case 'enum':
-      // 目标枚举是真实约束；自动扩展是行为限制，只在该字段开启时提示。
-      return `${t('目标枚举类型')} · ${field.enumType}${
-        field.autoExtend ? ` · ${t('自动扩展')}` : ''
-      }`;
+    case 'file':
+    case 'color':
+    case 'vector3':
+      return true;
+    case 'string':
+      return !field.multiline;
     default:
-      // 布尔、文件、颜色、数组、字典的取值/结构在控件本身可见。
-      return '';
+      return false;
   }
+}
+
+/** 数组 / 字典的条目数量；其它字段返回 null。数量显示在字段标题右侧。 */
+function collectionCount(field: FieldDef, value: unknown): number | null {
+  if (field.type === 'array') return Array.isArray(value) ? value.length : 0;
+  if (field.type === 'dict') {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.keys(value as Record<string, unknown>).length
+      : 0;
+  }
+  return null;
 }
 
 /** 语言下拉菜单的可读标签：`zh-CN · 简体中文`。 */
 function languageLabel(code: string): string {
   const name = languageDisplayName(code);
   return name && name !== code ? `${code} · ${name}` : code;
-}
-
-/** 字段多语言标记里展示的短语言代码（与完整标签区分，保持字段头紧凑）。 */
-function languageBadgeLabel(code: string): string {
-  return code;
 }
 
 export function Inspector({
@@ -267,9 +266,13 @@ export function Inspector({
   const renderControl = (field: FieldDef): ReactNode => {
     const raw = (elementData.values as Record<string, FieldValue>)[field.name];
     const localized = isLocalizedField(field);
+    // 一行式字段的控件落在标题右侧的窄列里，用 compact 让「查看卡片」这类按钮只留图标。
+    const inline = isInlineField(field);
     // localized 字段先取出当前语言的值（schema 已按字段规则规范化）；非多语言字段照旧整值规范化。
     const fieldRaw = localized ? localizedValueFor(field, raw, doc, activeLanguage) : raw;
     const normalized = localized ? fieldRaw : normalizeFieldValue(field, raw, doc);
+    // 多语言字段的语言徽标已移除，把当前编辑语言保留在控件的可访问名称里。
+    const controlLabel = localized ? `${field.name}（${activeLanguage}）` : field.name;
     const commit = (value: FieldValue): CommitResult =>
       onChangeValue(
         element.type,
@@ -288,6 +291,7 @@ export function Inspector({
           projectDir={projectDir}
           projectSaved={projectSaved}
           anchorId="field-array"
+          ariaLabel={controlLabel}
           onCommit={commit}
           onRevealElement={onRevealElement}
         />
@@ -306,6 +310,7 @@ export function Inspector({
           projectDir={projectDir}
           projectSaved={projectSaved}
           anchorId="field-dict"
+          ariaLabel={controlLabel}
           onCommit={commit}
           onRevealElement={onRevealElement}
         />
@@ -321,7 +326,9 @@ export function Inspector({
         projectSaved={projectSaved}
         anchorId={scalarAnchor(field.type)}
         revealTestId={field.type === 'enum' ? 'field-reveal' : undefined}
-        ariaLabel={field.name}
+        ariaLabel={controlLabel}
+        compact={inline}
+        inline={inline}
         onCommit={commit}
         onRevealElement={onRevealElement}
       />
@@ -396,13 +403,19 @@ export function Inspector({
               {type.fields.map((field) => {
                 const raw = (elementData.values as Record<string, FieldValue>)[field.name];
                 const localized = isLocalizedField(field);
+                const displayRaw = localized
+                  ? localizedValueFor(field, raw, doc, referenceLanguage)
+                  : raw;
+                const normalized = localized
+                  ? displayRaw
+                  : normalizeFieldValue(field, raw, doc);
                 const text = formatFieldValue(field, raw, doc, referenceLanguage).trim();
                 const isColor = field.type === 'color';
-                const colorRaw = localized ? localizedValueFor(field, raw, doc, referenceLanguage) : raw;
                 const colorText =
-                  isColor && typeof colorRaw === 'string'
-                    ? normalizeColor(colorRaw, normalizeColor(field.default, '#ffffff'))
+                  isColor && typeof displayRaw === 'string'
+                    ? normalizeColor(displayRaw, normalizeColor(field.default, '#ffffff'))
                     : '';
+                const count = collectionCount(field, normalized);
                 return (
                   <div
                     key={`${element.type}\u0000${element.name}\u0000${field.name}`}
@@ -410,22 +423,15 @@ export function Inspector({
                     data-testid="reference-field"
                     data-field-name={field.name}
                     data-field-type={field.type}
+                    data-localized={localized ? 'true' : undefined}
                   >
                     <div className="loom-field-head">
                       <span className="field-label loom-field-label">{field.name}</span>
-                      <span className="loom-field-tags">
-                        {localized && (
-                          <span
-                            className="loom-field-localized"
-                            data-testid="field-localized-badge"
-                            title={t('此字段按语言分别保存')}
-                          >
-                            <Icon name="languages" size={10} />
-                            {languageBadgeLabel(referenceLanguage)}
-                          </span>
-                        )}
-                        <span className="loom-field-type">{t(FIELD_TYPE_LABEL[field.type])}</span>
-                      </span>
+                      {count !== null && (
+                        <span className="loom-field-count" data-testid="reference-field-count">
+                          {t('{count} 项', { count })}
+                        </span>
+                      )}
                     </div>
                     <div
                       className={`loom-reference-value ${isColor ? 'is-color' : ''}`}
@@ -632,34 +638,37 @@ export function Inspector({
           <div className="loom-field-list">
             {type.fields.map((field) => {
               const localized = isLocalizedField(field);
-              const hint = fieldHint(field, t);
+              const inline = isInlineField(field);
+              const raw = (elementData.values as Record<string, FieldValue>)[field.name];
+              const fieldRaw = localized
+                ? localizedValueFor(field, raw, doc, activeLanguage)
+                : raw;
+              const normalized = localized
+                ? fieldRaw
+                : normalizeFieldValue(field, raw, doc);
+              const count = collectionCount(field, normalized);
+              // 数组 / 字典的数量放在原类型徽标位置（标题右侧），控件里不再重复。
               return (
-                <div
+                <FieldRow
                   key={`${element.type}\u0000${element.name}\u0000${field.name}`}
-                  className="field loom-inspector-field"
+                  className="loom-inspector-field"
+                  stacked={!inline}
+                  label={field.name}
+                  labelClassName="loom-field-label"
+                  trailing={
+                    count !== null ? (
+                      <span className="loom-field-count" data-testid="field-count">
+                        {t('{count} 项', { count })}
+                      </span>
+                    ) : undefined
+                  }
                   data-testid="inspector-field"
                   data-field-name={field.name}
                   data-field-type={field.type}
+                  data-localized={localized ? 'true' : undefined}
                 >
-                  <div className="loom-field-head">
-                    <span className="field-label loom-field-label">{field.name}</span>
-                    <span className="loom-field-tags">
-                      {localized && (
-                        <span
-                          className="loom-field-localized"
-                          data-testid="field-localized-badge"
-                          title={t('此字段按语言分别保存')}
-                        >
-                          <Icon name="languages" size={10} />
-                          {languageBadgeLabel(activeLanguage)}
-                        </span>
-                      )}
-                      <span className="loom-field-type">{t(FIELD_TYPE_LABEL[field.type])}</span>
-                    </span>
-                  </div>
-                  {hint !== '' && <div className="loom-field-hint">{hint}</div>}
                   {renderControl(field)}
-                </div>
+                </FieldRow>
               );
             })}
           </div>

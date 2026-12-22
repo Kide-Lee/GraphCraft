@@ -1152,7 +1152,7 @@ async function main() {
       assert.equal(await slider.inputValue(), '20', '滑块应饱和在右端点 20');
     });
 
-    await check('长文本 textarea 与字数计数生效', async () => {
+    await check('长文本 textarea 写入生效（字数计数展示已移除）', async () => {
       const field = inspectorField('长文本');
       const text = '这一段是用于验证长文本字段的多行说明。';
       const textarea = field.locator('[data-testid="field-string"]');
@@ -1166,7 +1166,7 @@ async function main() {
         },
         '长文本写入',
       );
-      assert.ok((await field.locator('.loom-char-count').innerText()).includes('/ 80 字'));
+      assert.equal(await field.locator('.loom-char-count').count(), 0, '字数计数展示已移除');
     });
 
     await check('布尔开关点击即写入', async () => {

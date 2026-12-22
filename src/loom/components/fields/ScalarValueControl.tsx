@@ -16,7 +16,10 @@ import type {
   ScalarSpec,
   ScalarValue,
   StringSpec,
+  Vector3Spec,
+  Vector3Value,
 } from '../../types';
+import { isVector3Value } from '../../schema';
 import { IntegerField } from './IntegerField';
 import { DecimalField } from './DecimalField';
 import { StringField } from './StringField';
@@ -24,6 +27,7 @@ import { BooleanField } from './BooleanField';
 import { EnumField } from './EnumField';
 import { FilePathField } from './FilePathField';
 import { ColorField } from './ColorField';
+import { Vector3Field } from './Vector3Field';
 
 export interface ScalarValueControlProps {
   spec: ScalarSpec;
@@ -37,6 +41,8 @@ export interface ScalarValueControlProps {
   /** 顶层枚举字段的「查看卡片」按钮 testid。 */
   revealTestId?: string;
   compact?: boolean;
+  /** true = 控件与标题在同一行（小数控件改为滑动条与数字输入并排）。 */
+  inline?: boolean;
   disabled?: boolean;
   onCommit(next: ScalarValue): CommitResult;
   onRevealElement?(ref: ElementRef): void;
@@ -50,8 +56,13 @@ function stringValue(spec: StringSpec | EnumSpec | FileSpec | ColorSpec, value: 
   return typeof value === 'string' ? value : spec.default;
 }
 
+function vectorValue(spec: Vector3Spec, value: ScalarValue): Vector3Value {
+  return isVector3Value(value) ? value : spec.default;
+}
+
 export function ScalarValueControl(props: ScalarValueControlProps) {
-  const { spec, value, anchorId, ariaLabel, compact, disabled, onCommit, onRevealElement } = props;
+  const { spec, value, anchorId, ariaLabel, compact, inline, disabled, onCommit, onRevealElement } =
+    props;
 
   switch (spec.type) {
     case 'integer':
@@ -76,6 +87,7 @@ export function ScalarValueControl(props: ScalarValueControlProps) {
           anchorId={anchorId}
           ariaLabel={ariaLabel}
           compact={compact}
+          inline={inline}
           disabled={disabled}
           onCommit={onCommit}
         />
@@ -145,6 +157,20 @@ export function ScalarValueControl(props: ScalarValueControlProps) {
           anchorId={anchorId}
           ariaLabel={ariaLabel}
           compact={compact}
+          disabled={disabled}
+          onCommit={onCommit}
+        />
+      );
+    case 'vector3':
+      return (
+        <Vector3Field
+          doc={props.doc}
+          spec={spec}
+          value={vectorValue(spec, value)}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
+          compact={compact}
+          inline={inline}
           disabled={disabled}
           onCommit={onCommit}
         />

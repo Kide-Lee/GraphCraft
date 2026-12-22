@@ -70,6 +70,7 @@ const TABLE_COL_WIDTH_BY_TYPE: Record<FieldType, number> = {
   array: 148,
   dict: 176,
   color: 112,
+  vector3: 168,
 };
 
 export const ZOOM_MIN = 0.2;
