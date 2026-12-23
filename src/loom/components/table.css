@@ -114,8 +114,9 @@ html[data-theme='light'] .loom-table-popover {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
   min-width: 0;
+  overflow: hidden;
   padding: 0 5px 0 8px;
   border-right: 1px solid var(--lt-line);
   color: var(--lt-text-2);
@@ -140,15 +141,28 @@ html[data-theme='light'] .loom-table-popover {
 }
 
 .loom-table-head-corner {
-  gap: 5px;
+  gap: 1px;
   padding-left: 7px;
   justify-content: flex-start;
+}
+
+/* 角格的设置 / 删除按钮常态不挤压类型名：类型名负右外边距铺到列头右缘，两个透明
+   按钮叠在其尾部（仍占 20×20 盒以保证可聚焦、可悬停）。hover / focus-within 时
+   类型名让出 2×20px 按钮 + 2×1px 间隙 = 42px，按钮才占位显现。 */
+.loom-table-head-corner .loom-table-type-name {
+  margin-right: -42px;
+}
+
+.loom-table-head-corner:hover .loom-table-type-name,
+.loom-table-head-corner:focus-within .loom-table-type-name {
+  margin-right: 0;
 }
 
 .loom-table-type-bar {
   flex: none;
   width: 3px;
   height: 17px;
+  margin-right: 4px;
   border-radius: 99px;
   background: var(--lt-type-color);
   box-shadow: 0 0 9px -2px var(--lt-type-color);
@@ -957,13 +971,19 @@ html[data-theme='light'] .loom-table-popover {
   height: 22px;
 }
 
-/* ── v3：表头 / 行头按钮 hover 才显示（opacity，不用 display） ───── */
+/* ── v3：表头 / 行头按钮 hover / focus 才显示（不用 display） ───── */
 
-.loom-table-action-btn {
-  flex: none;
+/* 表头里所有图标按钮（角格操作 + 列头排序 / 设置 / 隐藏）共用同一套
+   20×20 样式，全部留在常规流里垂直居中，不再把列头按钮绝对定位到右上角。
+   列头按钮组平时以 0 宽度贴在列头右缘并被裁剪，标题独占整列宽度；表头悬停或
+   键盘聚焦时按钮组才向左展开（见下方 .loom-table-head-actions），不挤占常态标题。 */
+.loom-table-action-btn,
+.loom-table-head-actions .loom-table-icon-btn,
+.loom-table-head-actions .loom-table-eye {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 20px;
   height: 20px;
   padding: 0;
@@ -974,15 +994,19 @@ html[data-theme='light'] .loom-table-popover {
   cursor: pointer;
   touch-action: none;
   opacity: 0;
+  pointer-events: none;
   transition: background 0.12s, color 0.12s, opacity 0.12s;
 }
 
-.loom-table-action-btn:hover {
+.loom-table-action-btn:hover,
+.loom-table-head-actions .loom-table-icon-btn:hover,
+.loom-table-head-actions .loom-table-eye:hover {
   background: var(--lt-hover-strong);
   color: var(--lt-text);
 }
 
-.loom-table-action-btn.is-danger:hover {
+.loom-table-action-btn.is-danger:hover,
+.loom-table-head-actions .loom-table-icon-btn.is-danger:hover {
   color: var(--lt-danger);
   background: color-mix(in srgb, var(--lt-danger) 14%, transparent);
 }
@@ -990,29 +1014,41 @@ html[data-theme='light'] .loom-table-popover {
 .loom-table-head-corner:hover .loom-table-action-btn,
 .loom-table-head-corner:focus-within .loom-table-action-btn {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .loom-table-head-actions {
-  position: absolute;
-  /* 贴在表头右上角：不遮挡表头纵向中线，保证从表头中部按下仍可拖动列排序 */
-  top: 0;
-  right: 3px;
   display: flex;
+  flex: none;
   align-items: center;
+  justify-content: flex-end;
   gap: 1px;
-  z-index: 2;
+  width: 0;
+  min-width: 0;
+  margin-left: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
-.loom-table-head-actions .loom-table-icon-btn,
-.loom-table-head-actions .loom-table-eye {
-  width: 16px;
-  height: 15px;
-  border-radius: 4px;
+/* 常态不可点；键盘 tab 仍可聚焦子按钮（pointer-events 不影响焦点），
+   :focus-within 会让按钮组展开并恢复指针事件。 */
+.loom-table-head-actions > button {
+  pointer-events: none;
 }
 
-.loom-table-head-actions .loom-table-icon-btn,
-.loom-table-head-actions .loom-table-eye {
-  opacity: 0;
+/* 悬停 / 聚焦展开：右缘固定在列头右缘，justify-content:flex-end 让各按钮的
+   展开前后位置一致（鼠标可以直接移向 / 点击按钮），标题此时才让出宽度并省略。 */
+.loom-table-head-cell:hover .loom-table-head-actions,
+.loom-table-head-cell:focus-within .loom-table-head-actions {
+  width: max-content;
+  margin-left: 1px;
+  overflow: visible;
+  pointer-events: auto;
+}
+
+.loom-table-head-cell:hover .loom-table-head-actions > button,
+.loom-table-head-cell:focus-within .loom-table-head-actions > button {
+  pointer-events: auto;
 }
 
 .loom-table-head-cell:hover .loom-table-head-actions .loom-table-icon-btn,
@@ -1022,13 +1058,10 @@ html[data-theme='light'] .loom-table-popover {
   opacity: 1;
 }
 
-/* 有激活排序时保留可见指示 */
-.loom-table-head-actions .loom-table-sort-btn.is-active {
-  opacity: 1;
-  color: var(--lt-accent);
-}
-
-.loom-table-sort-btn.is-active:hover {
+/* 有激活排序时只在 hover / focus-within 展开后显示强调色；常态随按钮组一起隐藏，
+   不覆盖标题（排序状态本身仍由数据与 aria-label / title 表达）。 */
+.loom-table-head-cell:hover .loom-table-head-actions .loom-table-sort-btn.is-active,
+.loom-table-head-cell:focus-within .loom-table-head-actions .loom-table-sort-btn.is-active {
   color: var(--lt-accent);
 }
 

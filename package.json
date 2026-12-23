@@ -21,6 +21,21 @@
     "test:field-ui": "node tests/field-ui.mjs",
     "test:field-layout": "node tests/field-layout.mjs",
     "test:choices": "node tests/choices-model.mjs",
+    "test:page-visibility": "node tests/page-visibility.mjs",
+    "test:inspector-write": "node tests/inspector-write.mjs",
+    "test:inspector-header": "node tests/inspector-header.mjs",
+    "test:slider-ticks": "node tests/slider-ticks.mjs",
+    "test:vector3-field": "node tests/vector3-field.mjs",
+    "test:vector3-model": "node tests/vector3-model.mjs",
+    "test:desktop-gateway": "node tests/desktop-gateway.mjs",
+    "test:field-types-registry": "node tests/field-types-registry.mjs",
+    "test:png-formatting": "node tests/png-formatting.mjs",
+    "test:editor-controller": "node tests/editor-controller.mjs",
+    "test:view-runtime": "node tests/view-runtime.mjs",
+    "test:graphcraft-runtime": "node tests/graphcraft-runtime.mjs",
+    "test:plugins-dialog": "node tests/plugins-dialog.mjs",
+    "test:unit": "npm run test:fonts && npm run test:field-ui && npm run test:field-layout && npm run test:choices && npm run test:page-visibility && npm run test:inspector-write && npm run test:inspector-header && npm run test:slider-ticks && npm run test:vector3-field && npm run test:vector3-model && npm run test:desktop-gateway && npm run test:field-types-registry && npm run test:png-formatting && npm run test:editor-controller && npm run test:view-runtime && npm run test:graphcraft-runtime && npm run test:plugins-dialog",
+    "test": "npm run test:unit",
     "test:choices-ui": "npm run build && node tests/choices-ui.mjs",
     "lint:dead": "node scripts/find-dead-css.mjs",
     "prune:css": "node scripts/prune-dead-css.mjs",
@@ -33,6 +48,7 @@
     "test:v3": "npm run build && node tests/loom-v3.mjs"
   },
   "dependencies": {
+    "@deepseek-ai/cordis": "^4.2.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
@@ -42,7 +58,9 @@
     "@vitejs/plugin-react": "^6.0.0",
     "electron": "^45.8.1",
     "electron-builder": "^26.18.0",
+    "jiti": "^2.7.0",
     "playwright-core": "^1.66.0",
+    "stylelint": "^17.16.0",
     "typescript": "^5.9.0",
     "vite": "^8.0.0"
   }

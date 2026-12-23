@@ -429,7 +429,7 @@ async function main() {
         '物品目标元素就绪',
       );
       assert.deepEqual(Object.keys(file.types['物品']).slice(0, 3), ['铁矿石', '铜矿石', '木材']);
-      assert.equal(Object.prototype.hasOwnProperty.call(file.types, '物品类型'), false);
+      assert.equal(Object.prototype.hasOwnProperty.call(file.types, '类型'), false);
     });
   });
 
@@ -446,10 +446,7 @@ async function main() {
       await page.locator('[data-testid="rail-new-type"]').click();
       await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
       await page.locator('[data-testid="settings-name"]').fill('选择验证');
-      // 让该类型可作为画布卡片显示（后续显示一张卡片以留出右键新建表格的空白区域）。
-      await page.locator('[data-testid="settings-tab-type"]').click();
-      await page.locator('[data-testid="settings-card-toggle"]').click();
-      await page.locator('[data-testid="settings-tab-fields"]').click();
+      // 新类型默认在当前页显示为卡片（无需旧的 card 开关）。
       await page.waitForTimeout(100);
 
       // 1) 引用单选（默认来源 reference）。
@@ -459,6 +456,15 @@ async function main() {
       assert.equal(await cfg.getAttribute('data-source'), 'reference');
       assert.equal(await cfg.getAttribute('data-multiple'), 'false');
       assert.equal(await cfg.getAttribute('data-category-locked'), 'false');
+      // 箭头朝向：下拉框，选项「自身」= 朝向持有者（direction='in'），「目标」= 朝向被引用者（direction='out'）。
+      const arrowDirection = row.locator('[data-testid="config-enum-direction"]');
+      assert.equal(await arrowDirection.evaluate((element) => element.tagName), 'SELECT', '箭头朝向应为下拉框');
+      assert.equal(await arrowDirection.getAttribute('aria-label'), '箭头朝向');
+      assert.deepEqual(
+        await arrowDirection.locator('option').evaluateAll((options) => options.map((option) => option.textContent)),
+        ['自身', '目标'],
+      );
+      assert.equal(await arrowDirection.inputValue(), 'out', '新建引用字段默认朝向目标');
       await row.locator('[data-testid="config-enum-target"]').selectOption('物品');
       await page.waitForTimeout(120);
       await row.locator('[data-testid="config-enum-default"]').selectOption('铁矿石');
@@ -468,6 +474,14 @@ async function main() {
       row = await expandSettingsRow('引用多选');
       await row.locator('[data-testid="config-enum-target"]').selectOption('物品');
       await page.waitForTimeout(100);
+      // 选「自身」：箭头朝向持有者，保存为 direction='in'。
+      await row.locator('[data-testid="config-enum-direction"]').selectOption('in');
+      await page.waitForTimeout(100);
+      assert.equal(await row.locator('[data-testid="config-enum-direction"]').inputValue(), 'in');
+      assert.equal(
+        await row.locator('[data-testid="config-enum-direction"] option:checked').innerText(),
+        '自身',
+      );
       await row.locator('[data-testid="config-enum-multiple"]').click();
       await page.waitForTimeout(120);
       assert.equal(await row.locator('[data-testid="config-enum-multiple"]').getAttribute('aria-checked'), 'true');
@@ -487,7 +501,7 @@ async function main() {
       assert.equal(await row.locator('[data-testid="config-enum-target"]').count(), 0, 'inline 不显示目标选择类型');
       assert.equal(await row.locator('[data-testid="config-enum-auto-extend"]').count(), 0, 'inline 不显示自动扩展');
       assert.equal(await row.locator('[data-testid="config-enum-allow-cycle"]').count(), 0, 'inline 不显示允许成环');
-      assert.equal(await row.locator('[data-testid="config-enum-direction-out"]').count(), 0, 'inline 不显示引用方向');
+      assert.equal(await row.locator('[data-testid="config-enum-direction"]').count(), 0, 'inline 不显示箭头朝向');
       await addInlineOptions(row, 'config-enum-', ['红', '绿', '蓝']);
       await row.locator('[data-testid="config-enum-default"]').selectOption('红');
 
@@ -565,6 +579,7 @@ async function main() {
       assert.equal(refMulti.source, 'reference');
       assert.equal(refMulti.multiple, true);
       assert.equal(refMulti.enumType, '物品');
+      assert.equal(refMulti.direction, 'in', '「自身」应保存为 in（箭头朝向持有者）');
       assert.deepEqual(refMulti.options, []);
       assert.deepEqual(refMulti.default, ['铁矿石', '铜矿石']);
       const inSingle = byName('内联单选');
@@ -683,7 +698,7 @@ async function main() {
       await page.waitForTimeout(100);
     });
 
-    await check('内联单选：只从选项选择、无查看卡片；未知文本回退且不提交；选中项写回', async () => {
+    await check('内联单选：只读不可键入，只能从选项选择；无查看卡片；选中项写回且不扩展选项', async () => {
       await ensureSampleInspector();
       const field = inspectorField('内联单选');
       const root = field.locator('.loom-enum[data-multiple="false"]');
@@ -691,6 +706,8 @@ async function main() {
       assert.equal(await field.locator('[data-testid="field-reveal"]').count(), 0, '内联选择不显示查看卡片按钮');
       const input = field.locator('[data-testid="field-enum-input"]');
       assert.equal(await input.inputValue(), '红');
+      assert.equal(await input.isEditable(), false, '不允许自动扩展的选择控件应只读，不能输入内容');
+      assert.equal(await input.getAttribute('aria-readonly'), 'true');
       await field.locator('[data-testid="field-enum-toggle"]').click();
       const options = field.locator('[data-testid="field-enum-option"]');
       assert.deepEqual(await options.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-value'))), ['红', '绿', '蓝']);
@@ -698,11 +715,13 @@ async function main() {
       await field.locator('[data-testid="field-enum-option"][data-value="蓝"]').click();
       await waitForFile((file) => fieldValue(file, '选择验证', '样本甲', '内联单选') === '蓝', '内联单选写入蓝');
       assert.equal(await input.inputValue(), '蓝');
-      // 未知文本：inline 不应创建选项/目标，失焦或 Enter 回退当前值。
-      await input.fill('紫');
+      // 只读控件：键入不会改变显示值，也不会提交 / 创建新选项或目标。
+      await input.click();
+      await page.keyboard.type('紫');
+      assert.equal(await input.inputValue(), '蓝', '只读单选不接收键入文本');
       await input.press('Enter');
       await page.waitForTimeout(200);
-      assert.equal(await input.inputValue(), '蓝', '未知文本应回退为当前值');
+      assert.equal(await input.inputValue(), '蓝', 'Enter 不会把键入内容当作新值');
       await page.waitForTimeout(200);
       const file = await waitForFile((value) => fieldValue(value, '选择验证', '样本甲', '内联单选') === '蓝', '内联单选保持蓝');
       assert.deepEqual(schemaField(file, '选择验证', '内联单选').options, ['红', '绿', '蓝'], '未知文本不得扩展内联选项');
@@ -1360,11 +1379,11 @@ async function main() {
         '示例工程 v3 存档',
       );
       assert.deepEqual(Object.keys(file.types), ['物品', '配方', '建筑', '科技']);
-      for (const name of ['物品类型', '配方类型', '建筑类型']) {
+      for (const name of ['物品类型', '配方类型', '建筑类型', '类型']) {
         assert.equal(Object.prototype.hasOwnProperty.call(file.types, name), false, `不得有独立分类类型「${name}」`);
       }
       assert.equal(file.editor.version, 3);
-      const itemKind = schemaField(file, '物品', '物品类型');
+      const itemKind = schemaField(file, '物品', '类型');
       assert.equal(itemKind.source, 'inline');
       assert.equal(itemKind.multiple, false);
       assert.deepEqual(itemKind.options, ['矿物', '金属', '零件', '产品']);
@@ -1372,44 +1391,44 @@ async function main() {
       assert.equal(trait.source, 'inline');
       assert.equal(trait.multiple, true);
       assert.deepEqual(fieldValue(file, '物品', '铁矿石', '特性'), ['基础材料', '可堆叠', '可熔炼']);
-      assert.equal(fieldValue(file, '物品', '铁矿石', '物品类型'), '矿物');
+      assert.equal(fieldValue(file, '物品', '铁矿石', '类型'), '矿物');
       assert.deepEqual(fieldValue(file, '科技', '基础冶炼', '解锁建筑'), ['采矿机', '熔炼炉', '拉丝机', '高炉']);
       assert.deepEqual(fieldValue(file, '科技', '精密装配', '解锁建筑'), ['组装机', '蚀刻机', '装配中心']);
       assert.equal(schemaField(file, '配方', '生产建筑').source, 'reference');
       assert.equal(schemaField(file, '科技', '解锁建筑').multiple, true);
       const recipeFields = file.editor.schema['配方'].fields.map((field) => field.name);
-      assert.deepEqual(recipeFields, ['配方类型', '生产建筑', '每批耗时', '原料', '产物', '优先级', '所需科技']);
+      assert.deepEqual(recipeFields, ['类型', '生产建筑', '每批耗时', '原料', '产物', '优先级', '所需科技']);
       const matrix = file.editor.sheets.find((sheet) => sheet.name === '配方矩阵')?.tables?.[0];
       assert.deepEqual(matrix?.columnOrder, recipeFields, '配方矩阵表列顺序应跟随新字段');
     });
 
-    await check('资源分类字段在设置面板锁定为内联单选：来源按钮与多选开关 disabled，无引用类配置；选项与默认值仍可编辑', async () => {
+    await check('预置类型字段与自建类型一致：分类字段可改来源/多选，名称、类型、删除按钮和选项均可编辑，无大类锁定', async () => {
       await openTypeFromRail('物品');
       await page.locator('[data-testid="sidebar-settings"]').click();
       await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
-      const row = await expandSettingsRow('物品类型');
-      assert.equal(await row.getAttribute('data-category-field'), 'true');
-      assert.equal(await row.getAttribute('data-category-locked'), 'true');
+      const row = await expandSettingsRow('类型');
+      assert.equal(await row.getAttribute('data-category-field'), null, '不再标记内置分类字段');
+      assert.equal(await row.getAttribute('data-category-locked'), null, '不再有分类字段锁定态');
       const cfg = row.locator('[data-testid="config-enum-config"]');
       assert.equal(await cfg.getAttribute('data-source'), 'inline');
       assert.equal(await cfg.getAttribute('data-multiple'), 'false');
-      assert.equal(await cfg.getAttribute('data-category-locked'), 'true');
+      assert.equal(await cfg.getAttribute('data-category-locked'), 'false');
       const refBtn = row.locator('[data-testid="config-enum-source-reference"]');
       const inlineBtn = row.locator('[data-testid="config-enum-source-inline"]');
-      assert.equal(await refBtn.isDisabled(), true, '分类字段不能切回引用来源');
-      assert.equal(await inlineBtn.isDisabled(), true, '分类字段来源按钮锁定');
+      assert.equal(await refBtn.isDisabled(), false, '预置类型的字段可切换来源');
+      assert.equal(await inlineBtn.isDisabled(), false, '来源按钮不再按内置身份锁定');
       assert.equal(await inlineBtn.getAttribute('aria-pressed'), 'true');
       const multipleSwitch = row.locator('[data-testid="config-enum-multiple"]');
-      assert.equal(await multipleSwitch.isDisabled(), true, '分类字段不能改为多选');
+      assert.equal(await multipleSwitch.isDisabled(), false, '预置类型的字段可改多选');
       assert.equal(await multipleSwitch.getAttribute('aria-checked'), 'false');
-      assert.ok((await row.locator('[data-testid="config-enum-mode-hint"]').innerText()).includes('资源分类字段固定为内联单选'));
-      for (const absent of ['config-enum-target', 'config-enum-auto-extend', 'config-enum-allow-cycle', 'config-enum-direction-row', 'config-enum-direction-out', 'config-enum-direction-in']) {
-        assert.equal(await row.locator(`[data-testid="${absent}"]`).count(), 0, `分类字段不应渲染 ${absent}`);
+      assert.ok((await row.locator('[data-testid="config-enum-mode-hint"]').innerText()).includes('单选：只能选择一个选项'));
+      for (const absent of ['config-enum-target', 'config-enum-auto-extend', 'config-enum-allow-cycle', 'config-enum-direction-row', 'config-enum-direction', 'config-enum-direction-out', 'config-enum-direction-in']) {
+        assert.equal(await row.locator(`[data-testid="${absent}"]`).count(), 0, `inline 字段不渲染引用类配置 ${absent}`);
       }
-      // 锁定字段的名称 / 类型 / 删除按钮 disabled。
-      assert.equal(await row.locator('[data-testid="field-name-input"]').isDisabled(), true);
-      assert.equal(await row.locator('[data-testid="field-type-select"]').isDisabled(), true);
-      assert.equal(await row.locator('[data-testid="field-delete"]').isDisabled(), true);
+      // 预置字段与普通字段一样可改名、改类型、删除。
+      assert.equal(await row.locator('[data-testid="field-name-input"]').isDisabled(), false);
+      assert.equal(await row.locator('[data-testid="field-type-select"]').isDisabled(), false);
+      assert.equal(await row.locator('[data-testid="field-delete"]').isDisabled(), false);
       // options 可编辑：现有行 4 项。
       assert.deepEqual(
         await row.locator('[data-testid="config-enum-option-input"]').evaluateAll((elements) => elements.map((element) => element.value)),
@@ -1435,18 +1454,18 @@ async function main() {
       await page.locator('[data-testid="rail-new-subcategory"]').click();
       await waitFor(async () => (await railSubcategoryKeys()).includes('新小类'), 'Rail 出现新小类', 5000);
       let file = await waitForFile(
-        (value) => schemaField(value, '物品', '物品类型').options.includes('新小类'),
+        (value) => schemaField(value, '物品', '类型').options.includes('新小类'),
         '新小类写入 物品类型.options',
       );
-      assert.deepEqual(schemaField(file, '物品', '物品类型').options, ['矿物', '金属', '零件', '产品', '新小类']);
+      assert.deepEqual(schemaField(file, '物品', '类型').options, ['矿物', '金属', '零件', '产品', '新小类']);
       assert.deepEqual(Object.keys(file.types), ['物品', '配方', '建筑', '科技'], '新增小类不得创建独立枚举类型');
       // 新建元素：自动预设当前小类「新小类」。
       await addAndRenameElement('物品', '分类样本');
       file = await waitForFile(
-        (value) => fieldValue(value, '物品', '分类样本', '物品类型') === '新小类',
+        (value) => fieldValue(value, '物品', '分类样本', '类型') === '新小类',
         '新元素预设当前小类',
       );
-      assert.equal(fieldValue(file, '物品', '分类样本', '物品类型'), '新小类');
+      assert.equal(fieldValue(file, '物品', '分类样本', '类型'), '新小类');
       // 通过侧栏头部改名「新小类」→「测试分类」：选项与已有元素值同步迁移。
       await page.locator('[data-testid="sidebar-subcategory-edit"]').click();
       const renameInput = page.locator('[data-testid="sidebar-subcategory-input"]');
@@ -1456,15 +1475,15 @@ async function main() {
       await waitFor(async () => (await page.locator('[data-testid="sidebar-subcategory-input"]').count()) === 0, '退出小类改名编辑', 4000);
       file = await waitForFile(
         (value) =>
-          schemaField(value, '物品', '物品类型').options.includes('测试分类') &&
-          fieldValue(value, '物品', '分类样本', '物品类型') === '测试分类' &&
-          !schemaField(value, '物品', '物品类型').options.includes('新小类'),
+          schemaField(value, '物品', '类型').options.includes('测试分类') &&
+          fieldValue(value, '物品', '分类样本', '类型') === '测试分类' &&
+          !schemaField(value, '物品', '类型').options.includes('新小类'),
         '小类改名写回 options 且同步元素值',
       );
-      assert.deepEqual(schemaField(file, '物品', '物品类型').options, ['矿物', '金属', '零件', '产品', '测试分类']);
+      assert.deepEqual(schemaField(file, '物品', '类型').options, ['矿物', '金属', '零件', '产品', '测试分类']);
       assert.deepEqual(await railSubcategoryKeys(), ['矿物', '金属', '零件', '产品', '测试分类']);
       // 其它资源字段与元素值不受影响。
-      assert.equal(fieldValue(file, '物品', '铁矿石', '物品类型'), '矿物');
+      assert.equal(fieldValue(file, '物品', '铁矿石', '类型'), '矿物');
       assert.deepEqual(fieldValue(file, '物品', '分类样本', '特性'), []);
     });
 
@@ -1479,21 +1498,21 @@ async function main() {
       }, '删除被使用小类的提示', 6000);
       assert.ok(toast.includes('引用') || toast.includes('仍被'), `提示应说明仍被引用，实际：${toast}`);
       let file = await waitForFile(
-        (value) => schemaField(value, '物品', '物品类型').options.includes('测试分类'),
+        (value) => schemaField(value, '物品', '类型').options.includes('测试分类'),
         '被拒后小类仍存在',
       );
-      assert.equal(fieldValue(file, '物品', '分类样本', '物品类型'), '测试分类', '被拒后元素分类值保持不变');
+      assert.equal(fieldValue(file, '物品', '分类样本', '类型'), '测试分类', '被拒后元素分类值保持不变');
       // 新增一个未使用的空小类（自动名「新小类」再次可用），直接删除应成功并回到「全部」。
       await page.locator('[data-testid="rail-new-subcategory"]').click();
       await waitFor(async () => (await railSubcategoryKeys()).includes('新小类'), 'Rail 出现第二个新小类', 5000);
-      await waitForFile((value) => schemaField(value, '物品', '物品类型').options.includes('新小类'), '空小类写入 options');
+      await waitForFile((value) => schemaField(value, '物品', '类型').options.includes('新小类'), '空小类写入 options');
       await page.locator('[data-testid="sidebar-subcategory-delete"]').click();
       await waitFor(async () => !(await railSubcategoryKeys()).includes('新小类'), '空小类从 Rail 消失', 5000);
       file = await waitForFile(
-        (value) => !schemaField(value, '物品', '物品类型').options.includes('新小类'),
+        (value) => !schemaField(value, '物品', '类型').options.includes('新小类'),
         '空小类从 options 删除',
       );
-      assert.deepEqual(schemaField(file, '物品', '物品类型').options, ['矿物', '金属', '零件', '产品', '测试分类']);
+      assert.deepEqual(schemaField(file, '物品', '类型').options, ['矿物', '金属', '零件', '产品', '测试分类']);
       await waitFor(
         async () => (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '物品',
         '删除空小类后仍停留在物品大类（回到全部）',
@@ -1521,21 +1540,21 @@ async function main() {
       await page.waitForTimeout(100);
       await page.mouse.up();
       const file = await waitForFile(
-        (value) => schemaField(value, '物品', '物品类型').options[0] === '测试分类',
+        (value) => schemaField(value, '物品', '类型').options[0] === '测试分类',
         '最后一个小类拖到最前并写回 options',
       );
       const expected = ['测试分类', '矿物', '金属', '零件', '产品'];
-      assert.deepEqual(schemaField(file, '物品', '物品类型').options, expected);
+      assert.deepEqual(schemaField(file, '物品', '类型').options, expected);
       assert.deepEqual(await railSubcategoryKeys(), expected);
       // 元素值与其它字段/类型不变。
-      assert.equal(fieldValue(file, '物品', '分类样本', '物品类型'), '测试分类');
-      assert.equal(fieldValue(file, '物品', '铁矿石', '物品类型'), '矿物');
+      assert.equal(fieldValue(file, '物品', '分类样本', '类型'), '测试分类');
+      assert.equal(fieldValue(file, '物品', '铁矿石', '类型'), '矿物');
       assert.deepEqual(fieldValue(file, '物品', '铁矿石', '特性'), ['基础材料', '可堆叠', '可熔炼']);
       assert.deepEqual(fieldValue(file, '科技', '精密装配', '解锁建筑'), ['组装机', '蚀刻机', '装配中心']);
       assert.deepEqual(Object.keys(file.types), Object.keys(before.types));
       assert.deepEqual(Object.keys(file.types), ['物品', '配方', '建筑', '科技']);
-      assert.equal(schemaField(file, '物品', '物品类型').source, 'inline');
-      assert.equal(schemaField(file, '物品', '物品类型').multiple, false);
+      assert.equal(schemaField(file, '物品', '类型').source, 'inline');
+      assert.equal(schemaField(file, '物品', '类型').multiple, false);
     });
 
     await check('示例物品表格：实际显示内联单选分类与内联多选摘要；多选菜单切换后仍显示新值并写回存档', async () => {
@@ -1554,7 +1573,7 @@ async function main() {
       assert.equal(await trigger.getAttribute('data-selected-count'), '3');
       assert.equal((await trigger.locator('.loom-table-multi-summary').innerText()).trim(), '基础材料、可堆叠、可熔炼');
       // 内联单选分类列直接显示值。
-      const kindCell = cell('铁矿石', '物品类型');
+      const kindCell = cell('铁矿石', '类型');
       assert.equal(await kindCell.locator('[data-testid="table-enum-input"]').inputValue(), '矿物');
       // 打开多选菜单：选项为 物品.特性.options；切换「可导电」追加后摘要在单元格更新。
       await trigger.click();

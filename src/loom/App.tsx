@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   CommitResult,
   EditorSnapshot,
   ElementPositionUpdate,
   ElementRef,
   EnumTypeMeta,
+  FieldDef,
   IconRef,
   LocalizationConfig,
   FieldValue,
@@ -12,6 +13,7 @@ import type {
   LoomDoc,
   Point,
   Rect,
+  ReferenceArrow,
   ReferenceWrite,
   SheetMeta,
   TablePatch,
@@ -19,8 +21,15 @@ import type {
   Viewport,
   ViewState,
 } from './types';
-import { LoomError, elementRefKey } from './types';
-import { getElement, getType, orderedElementNames } from './schema';
+import { LoomError, elementRefKey, isElementVisibleOnSheet, isTypeVisibleOnSheet } from './types';
+import {
+  CLASSIFIER_FIELD_NAME,
+  getElement,
+  getType,
+  hasPrimaryCategoryField,
+  makeInlineEnumSpec,
+  orderedElementNames,
+} from './schema';
 import {
   addElement,
   addSheet,
@@ -36,6 +45,7 @@ import {
   moveElements,
   moveTable,
   rebaseProjectFilePaths,
+  removeReferenceArrow,
   reorderTypes,
   removeSheet,
   renameElement,
@@ -44,12 +54,12 @@ import {
   setElementVisible,
   setElementIcon,
   setFieldValue,
+  setTypeVisible,
   updateLocalization,
   updateEnumType,
   updateTable,
 } from './document';
 import { createBlankProject, parseProjectText, serializeProject } from './serialize';
-import { loadStoredProject, saveStoredProject } from './storage';
 import { commitInspectorFieldValue } from './inspectorWrite';
 import {
   autoLayoutSheet,
@@ -65,6 +75,7 @@ import {
   visibleElementRefs,
 } from './geometry';
 import { dirnamePath, normalizePath } from './paths';
+import { desktopGateway } from '../application/ports/desktopGateway';
 import {
   RESOURCE_NONE_KEY,
   RESOURCE_ALL_KEY,
@@ -87,6 +98,7 @@ import { Toast, type ToastData } from './Toast';
 import { Icon } from './Icon';
 import { Button } from './ui';
 import { I18nProvider, translate, type TranslateParams } from './i18n';
+import type { GraphCraftRuntime } from '../application/runtime/graphCraftRuntime';
 
 /**
  * 非首屏的大模块按需加载：检查器（8 种字段控件）、左栏设置面板（字段配置）、
@@ -101,6 +113,9 @@ const EnumSettingsPanel = lazy(() =>
 );
 const HelpDialog = lazy(() =>
   import('./components/HelpDialog').then((module) => ({ default: module.HelpDialog })),
+);
+const PluginsDialog = lazy(() =>
+  import('./components/PluginsDialog').then((module) => ({ default: module.PluginsDialog })),
 );
 const LanguageSettingsDialog = lazy(() =>
   import('./components/LanguageSettingsDialog').then((module) => ({
@@ -122,8 +137,6 @@ interface SettingsState {
   tab?: 'fields' | 'type';
 }
 
-const MAX_HISTORY = 100;
-const COALESCE_MS = 900;
 const EMPTY_VIEW: Viewport = { x: 0, y: 0, zoom: 1 };
 
 function defaultViewport(): Viewport {
@@ -257,31 +270,35 @@ function typeOfSelection(snapshot: EditorSnapshot, refs: ElementRef[]): ElementR
   return refs.filter((ref) => Boolean(getElement(snapshot.doc, ref)));
 }
 
-function initialBoot(): { snapshot: EditorSnapshot; view: ViewState; projectPath: string | null } {
-  try {
-    const stored = loadStoredProject();
-    if (stored) {
-      return { snapshot: stored.snapshot, view: stored.view, projectPath: stored.projectPath };
-    }
-  } catch (error) {
-    console.warn('[graphcraft] 读取本地存档失败，将从空白工程开始', error);
-  }
-  const blank = createBlankProject();
-  return { snapshot: blank.snapshot, view: blank.view, projectPath: null };
-}
-
-export default function App() {
-  const [initial] = useState(initialBoot);
-  const [snapshot, setSnapshotState] = useState<EditorSnapshot>(initial.snapshot);
-  const [view, setViewState] = useState<ViewState>(initial.view);
-  const [projectPath, setProjectPath] = useState<string | null>(initial.projectPath);
+export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
+  const editor = runtime.ctx.graphcraftEditorSession;
+  const autosave = runtime.ctx.graphcraftAutosave;
+  const saved = useSyncExternalStore(autosave.subscribe, autosave.getState, autosave.getState);
+  const saveState = { ...saved, status: saved.status === 'idle' ? 'saved' as const : saved.status };
+  const lifecycleRef = useRef(0);
+  useEffect(() => {
+    const generation = ++lifecycleRef.current;
+    return () => {
+      // StrictMode replays effects immediately; only a genuine unmount disposes the owner.
+      queueMicrotask(() => {
+        if (lifecycleRef.current === generation) runtime.dispose();
+      });
+    };
+  }, [runtime]);
+  const editorState = useSyncExternalStore(editor.subscribe, editor.getState, editor.getState);
+  const snapshot = editorState.snapshot;
+  const view = editorState.view;
+  const projectPath = editorState.projectPath;
   const [defaultProjectDir, setDefaultProjectDir] = useState('');
   const [theme, setTheme] = useState<Theme>(resolveInitialTheme);
 
-  const [selection, setSelection] = useState<ElementRef[]>([]);
-  const [selectedTableIds, setSelectedTableIds] = useState<string[]>([]);
+  const selection = [...editorState.selection];
+  const selectedTableIds = [...editorState.selectedTableIds];
+  const setSelection = (refs: ElementRef[]) => editor.setSelection(refs, editor.getState().selectedTableIds);
+  const setSelectedTableIds = (ids: string[]) => editor.setSelection(editor.getState().selection, ids);
   const [railMode, setRailMode] = useState<RailMode>('resource');
-  const [activeSubcategory, setActiveSubcategory] = useState<string>(RESOURCE_ALL_KEY);
+  // null 表示当前没有选中的小类（取消选中后清除 Rail 高亮，但仍停留在分类菜单）。
+  const [activeSubcategory, setActiveSubcategory] = useState<string | null>(RESOURCE_ALL_KEY);
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
   const [languageSettingsOpen, setLanguageSettingsOpen] = useState(false);
   const [editLanguage, setEditLanguage] = useState<string | null>(null);
@@ -290,32 +307,19 @@ export default function App() {
   /** 双栏被两侧关闭按钮退出后为 true；重新选择任一栏语言时复位以再次进入对照。 */
   const [comparisonDismissed, setComparisonDismissed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [pluginsOpen, setPluginsOpen] = useState(false);
   const [toast, setToast] = useState<ToastData | null>(null);
-  const [saveState, setSaveState] = useState<{ status: 'saved' | 'saving' | 'error'; at: number | null }>({
-    status: 'saved',
-    at: initial.projectPath ? Date.now() : null,
-  });
-  const [, setHistoryTick] = useState(0);
-
-  const snapshotRef = useRef(snapshot);
-  snapshotRef.current = snapshot;
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  const projectPathRef = useRef(projectPath);
-  projectPathRef.current = projectPath;
+  // 旧回调的只读适配：每次读取都取控制器最新值，不保存第二份快照。
+  const [snapshotRef] = useState(() => ({ get current() { return editor.getSnapshot(); } }));
+  const viewRef = { get current() { return editor.getState().view; }, set current(next: ViewState) { editor.setView(next); } };
+  const projectPathRef = { get current() { return editor.getState().projectPath; }, set current(next: string | null) { editor.setProjectPath(next); } };
   const defaultDirRef = useRef(defaultProjectDir);
   defaultDirRef.current = defaultProjectDir;
-  const selectionRef = useRef(selection);
-  selectionRef.current = selection;
-  const tableSelRef = useRef<string[]>(selectedTableIds);
-  tableSelRef.current = selectedTableIds;
+  const selectionRef = { get current() { return [...editor.getState().selection]; }, set current(next: ElementRef[]) { editor.setSelection(next, editor.getState().selectedTableIds); } };
+  const tableSelRef = { get current() { return [...editor.getState().selectedTableIds]; }, set current(next: string[]) { editor.setSelection(editor.getState().selection, next); } };
   const settingsRef = useRef(settingsState);
   settingsRef.current = settingsState;
 
-  const undoRef = useRef<EditorSnapshot[]>([]);
-  const redoRef = useRef<EditorSnapshot[]>([]);
-  const lastCoalesceRef = useRef<{ key: string; at: number } | null>(null);
-  const gestureRef = useRef<EditorSnapshot | null>(null);
   const clipboardRef = useRef<ElementRef[]>([]);
   const toastSeqRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
@@ -350,11 +354,10 @@ export default function App() {
 
   function replaceSelection(refs: ElementRef[], tableIds: string[] = []): void {
     const next = typeOfSelection(snapshotRef.current, refs);
-    selectionRef.current = next;
-    setSelection(next);
     const nextTables = cleanTableIds(tableIds);
+    selectionRef.current = next;
+    editor.setSelection(next, nextTables);
     tableSelRef.current = nextTables;
-    setSelectedTableIds(nextTables);
   }
 
   function clearSelectionUI(): void {
@@ -368,13 +371,11 @@ export default function App() {
       ...prev,
       layout: { ...prev.layout, ui: { ...prev.layout.ui, ...patch } },
     };
-    snapshotRef.current = next;
-    setSnapshotState(next);
+    editor.controller.replaceSnapshot(next);
   }
 
   function setView(next: ViewState): void {
-    viewRef.current = next;
-    setViewState(next);
+    editor.setView(next);
   }
 
   function updateViewportFor(sheetId: string, viewport: Viewport): void {
@@ -409,82 +410,33 @@ export default function App() {
   }
 
   /* ── 撤销 / 重做 ──────────────────────────────────────────── */
-  function preserveUI(restored: EditorSnapshot, ui: UIState): EditorSnapshot {
-    const activeType =
-      ui.activeType && getType(restored.doc, ui.activeType)
-        ? ui.activeType
-        : (restored.doc.types[0]?.name ?? null);
-    return {
-      ...restored,
-      layout: { ...restored.layout, ui: { ...ui, activeType } },
-    };
-  }
-
-  function pushUndoSnapshot(prev: EditorSnapshot): void {
-    undoRef.current.push(prev);
-    if (undoRef.current.length > MAX_HISTORY) undoRef.current.shift();
-    redoRef.current = [];
-    setHistoryTick((tick) => tick + 1);
-  }
-
   function commitSnapshot(next: EditorSnapshot, options: { historyKey?: string } = {}): boolean {
-    const prev = snapshotRef.current;
-    if (next === prev) return false;
-    const key = options.historyKey ?? null;
-    const now = Date.now();
-    const coalesced =
-      key !== null &&
-      lastCoalesceRef.current !== null &&
-      lastCoalesceRef.current.key === key &&
-      now - lastCoalesceRef.current.at < COALESCE_MS;
-    if (!coalesced) pushUndoSnapshot(prev);
-    lastCoalesceRef.current = key !== null ? { key, at: now } : null;
-    snapshotRef.current = next;
-    setSnapshotState(next);
-    return true;
+    return editor.commitSnapshot(next, options);
   }
 
   function setSnapshotTransient(next: EditorSnapshot): void {
-    if (next === snapshotRef.current) return;
-    snapshotRef.current = next;
-    setSnapshotState(next);
+    editor.setTransient(next);
   }
 
   function undo(): void {
-    const current = snapshotRef.current;
-    const prev = undoRef.current.pop();
-    if (!prev) return;
-    redoRef.current.push(current);
-    const restored = preserveUI(prev, current.layout.ui);
-    snapshotRef.current = restored;
-    setSnapshotState(restored);
-    lastCoalesceRef.current = null;
-    gestureRef.current = null;
-    setHistoryTick((tick) => tick + 1);
+      runtime.ctx.graphcraftHistory.undo();
   }
 
   function redo(): void {
-    const current = snapshotRef.current;
-    const next = redoRef.current.pop();
-    if (!next) return;
-    undoRef.current.push(current);
-    const restored = preserveUI(next, current.layout.ui);
-    snapshotRef.current = restored;
-    setSnapshotState(restored);
-    lastCoalesceRef.current = null;
-    gestureRef.current = null;
-    setHistoryTick((tick) => tick + 1);
+      runtime.ctx.graphcraftHistory.redo();
   }
 
   /* ── 磁盘 / 本地保存 ─────────────────────────────────────── */
-  function saveNow(show = false): void {
+  async function saveNow(show = false): Promise<void> {
     try {
-      saveStoredProject(snapshotRef.current, viewRef.current, projectPathRef.current);
-      setSaveState({ status: 'saved', at: Date.now() });
-      if (show) showToast(t('已保存到本机'), { tone: 'success' });
+      const result = await autosave.saveNow();
+      if (result.ok) {
+        if (show) showToast(t('已保存到本机'), { tone: 'success' });
+      } else {
+        if (show) showToast(t('本地保存失败，请检查存储空间'), { tone: 'error' });
+      }
     } catch (error) {
       console.warn('[graphcraft] 本地保存失败', error);
-      setSaveState({ status: 'error', at: Date.now() });
       if (show) showToast(t('本地保存失败，请检查存储空间'), { tone: 'error' });
     }
   }
@@ -567,7 +519,7 @@ export default function App() {
     const occupied = occupiedRects(working.doc, sheetFor(working, sheetId));
     for (const ref of refs) {
       const type = getType(working.doc, ref.type);
-      if (!type || !type.card) continue;
+      if (!type) continue;
       const sheet = sheetFor(working, sheetId);
       if (isVisibleOnSheet(sheet, ref)) continue;
       const size = cardSize(type);
@@ -583,16 +535,12 @@ export default function App() {
     factory: (prev: EditorSnapshot) => EditorSnapshot | { state: EditorSnapshot; created?: ElementRef[] },
     options: { historyKey?: string; showCreatedNear?: ElementRef | null; silent?: boolean } = {},
   ): CommitResult {
-    const prev = snapshotRef.current;
     try {
-      const raw = factory(prev);
-      const isResult = typeof raw === 'object' && raw !== null && 'state' in raw;
-      const result = isResult ? (raw as { state: EditorSnapshot; created?: ElementRef[] }) : { state: raw as EditorSnapshot };
-      let next = result.state;
-      if (result.created && result.created.length > 0 && options.showCreatedNear) {
-        next = revealRefsInSnapshot(next, result.created, options.showCreatedNear);
-      }
-      commitSnapshot(next, { historyKey: options.historyKey });
+      editor.runMutation(factory, {
+        historyKey: options.historyKey,
+        prepare: (next, created) => created.length > 0 && options.showCreatedNear
+          ? revealRefsInSnapshot(next, created, options.showCreatedNear) : next,
+      });
       return { ok: true };
     } catch (error) {
       const message = t(errorMessage(error));
@@ -603,13 +551,8 @@ export default function App() {
 
   /* ── 新建 / 打开 / 示例 ──────────────────────────────────── */
   function resetToProject(project: ImportedProject, filePath: string | null, fit: boolean): void {
-    undoRef.current = [];
-    redoRef.current = [];
-    lastCoalesceRef.current = null;
-    gestureRef.current = null;
     const nextSnap = project.snapshot;
-    snapshotRef.current = nextSnap;
-    setSnapshotState(nextSnap);
+    editor.reset(nextSnap);
     const activeId = nextSnap.layout.sheets.some((sheet) => sheet.id === project.view.activeSheetId)
       ? project.view.activeSheetId
       : nextSnap.layout.sheets[0].id;
@@ -624,18 +567,15 @@ export default function App() {
     };
     setView(nextView);
     projectPathRef.current = filePath;
-    setProjectPath(filePath);
+    editor.setProjectPath(filePath);
     selectionRef.current = [];
-    setSelection([]);
+    editor.setSelection([], []);
     tableSelRef.current = [];
-    setSelectedTableIds([]);
     setEditLanguage(null);
     setReferenceLanguage(null);
     setComparisonDismissed(false);
     setActiveSubcategory(RESOURCE_ALL_KEY);
     setRailMode('resource');
-    setSaveState({ status: 'saving', at: Date.now() });
-    setHistoryTick((tick) => tick + 1);
   }
 
   function handleNewBlank(): void {
@@ -652,7 +592,7 @@ export default function App() {
         ...project.snapshot,
         layout: {
           ...project.snapshot.layout,
-          ui: { ...project.snapshot.layout.ui, sidebarOpen: false },
+          ui: { ...project.snapshot.layout.ui, sidebarOpen: false, railOpen: false },
         },
       };
       resetToProject(project, null, true);
@@ -672,13 +612,12 @@ export default function App() {
       const doc = rebaseProjectFilePaths(snap.doc, oldBase, newBase);
       return doc === snap.doc ? snap : { ...snap, doc };
     };
-    undoRef.current = undoRef.current.map(rebaseSnapshot);
-    redoRef.current = redoRef.current.map(rebaseSnapshot);
+    editor.mapHistory(rebaseSnapshot);
   }
 
   async function handleOpen(): Promise<void> {
     try {
-      const opened = await window.graphCraft.openProject();
+      const opened = await desktopGateway().openProject();
       if (!opened) return;
       const imported = parseProjectText(opened.text);
       resetToProject(imported, opened.path, true);
@@ -692,7 +631,7 @@ export default function App() {
   async function handleExportJson(): Promise<void> {
     try {
       const current = snapshotRef.current;
-      const prepared = await window.graphCraft.prepareExport({
+      const prepared = await desktopGateway().prepareExport({
         kind: 'json',
         suggestedName: `${sanitizeFileName(current.doc.name)}.json`,
       });
@@ -701,7 +640,7 @@ export default function App() {
       let oldBase = projectPathRef.current ? dirnamePath(projectPathRef.current) : defaultDirRef.current;
       if (!oldBase) {
         try {
-          oldBase = await window.graphCraft.files.defaultProjectDir();
+          oldBase = await desktopGateway().files.defaultProjectDir();
           defaultDirRef.current = oldBase;
           setDefaultProjectDir(oldBase);
         } catch {
@@ -716,7 +655,7 @@ export default function App() {
       }
       const text = serializeProject(nextSnap, viewRef.current, true);
       const bytes = new TextEncoder().encode(text);
-      const written = await window.graphCraft.writeExport(prepared.token, bytes);
+      const written = await desktopGateway().writeExport(prepared.token, bytes);
       if (!written.saved) return;
       const rootChanged = Boolean(
         oldBase && newBase && normalizePath(oldBase) !== normalizePath(newBase),
@@ -725,12 +664,11 @@ export default function App() {
       // 导出不是一次内容编辑：重定位后的当前快照直接换入，不新增撤销步骤；
       // 历史快照已同步重定位，撤销仍然指向同一批实际文件。
       if (nextSnap !== snapshotRef.current) {
-        snapshotRef.current = nextSnap;
-        setSnapshotState(nextSnap);
-        lastCoalesceRef.current = null;
+        editor.replaceSnapshot(nextSnap);
+        editor.breakCoalescing();
       }
       projectPathRef.current = prepared.filePath;
-      setProjectPath(prepared.filePath);
+      editor.setProjectPath(prepared.filePath);
       showToast(t('JSON 文件已导出'), { tone: 'success' });
     } catch (error) {
       console.warn('[graphcraft] 导出 JSON 失败', error);
@@ -745,15 +683,16 @@ export default function App() {
       const sheet = sheetFor(current, activeId);
       // 先渲染再弹保存对话框：空页/无可见内容时直接失败，不打扰用户选路径，
       // 也避免 prepareExport 留下的未使用 token。
-      const { exportSheetToPng } = await import('./png');
-      const blob = await exportSheetToPng(current.doc, sheet, theme);
-      const prepared = await window.graphCraft.prepareExport({
+      const exporter = runtime.ctx.get('graphcraftPngExport');
+      if (!exporter) throw new Error('PNG 导出插件未启用');
+      const blob = await exporter.exportSheet(current.doc, sheet, theme);
+      const prepared = await desktopGateway().prepareExport({
         kind: 'png',
         suggestedName: `${sanitizeFileName(current.doc.name)}.png`,
       });
       if (!prepared) return;
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const written = await window.graphCraft.writeExport(prepared.token, bytes);
+      const written = await desktopGateway().writeExport(prepared.token, bytes);
       if (written.saved) showToast(t('PNG 高清图已导出'), { tone: 'success' });
     } catch (error) {
       console.warn('[graphcraft] 导出 PNG 失败', error);
@@ -767,7 +706,7 @@ export default function App() {
     setSettingsState(null);
     setRailMode('resource');
     setActiveSubcategory(RESOURCE_ALL_KEY);
-    updateUI({ sidebarOpen: true, activeType: typeName });
+    updateUI({ sidebarOpen: true, railOpen: true, activeType: typeName });
   }
 
   function handleRailEnums(): void {
@@ -778,13 +717,13 @@ export default function App() {
       active && getType(prev.doc, active) && !isResourceBigType(prev.doc, active) ? active : null;
     const fallback =
       reusable ??
-      prev.doc.types.find((type) => !type.builtin && !type.primary)?.name ??
-      prev.doc.types.find((type) => !type.builtin)?.name ??
+      prev.doc.types.find((type) => !isResourceBigType(prev.doc, type.name))?.name ??
       null;
     setRailMode('enum');
     setActiveSubcategory(RESOURCE_ALL_KEY);
     updateUI({
       sidebarOpen: true,
+      railOpen: true,
       activeType: fallback,
     });
   }
@@ -794,7 +733,7 @@ export default function App() {
     setSettingsState(null);
     setRailMode('enum');
     setActiveSubcategory(RESOURCE_ALL_KEY);
-    updateUI({ sidebarOpen: true, activeType: typeName });
+    updateUI({ sidebarOpen: true, railOpen: true, activeType: typeName });
   }
 
   function handleRailSelectSubcategory(key: string): void {
@@ -803,8 +742,15 @@ export default function App() {
     if (!isResourceBigType(prev.doc, activeType)) return;
     setSettingsState(null);
     setRailMode('resource');
+    // 再次点击当前已选中的小类 = 取消选中：清除高亮并收起右侧元素列表，
+    // 但 Rail 仍保持展开在当前大类的分类菜单（不退回一级资源库菜单）。
+    if (activeSubcategory === key) {
+      setActiveSubcategory(null);
+      updateUI({ sidebarOpen: false, railOpen: true, activeType });
+      return;
+    }
     setActiveSubcategory(key);
-    updateUI({ sidebarOpen: true, activeType });
+    updateUI({ sidebarOpen: true, railOpen: true, activeType });
   }
 
   function handleRailCreateSubcategory(): void {
@@ -833,7 +779,7 @@ export default function App() {
 
   function handleRailCollapse(): void {
     setSettingsState(null);
-    updateUI({ sidebarOpen: false });
+    updateUI({ sidebarOpen: false, railOpen: false });
   }
 
   function handleRenameSubcategory(nextName: string): CommitResult {
@@ -915,7 +861,6 @@ export default function App() {
     if (!type) return null;
     return {
       name: type.name,
-      card: type.card,
       primary: type.primary,
       icon: type.icon,
       cardStyle: type.cardStyle,
@@ -926,7 +871,11 @@ export default function App() {
   }
 
   function handleRemovePrimary(typeName: string): void {
-    const meta = metaFromType(typeName, { primary: false });
+    const existing = getType(snapshotRef.current.doc, typeName);
+    if (!existing) return;
+    const meta = metaFromType(typeName, {
+      fields: existing.fields.filter((field) => field.name.trim() !== CLASSIFIER_FIELD_NAME),
+    });
     if (!meta) return;
     const res = runMutation((prev) => updateEnumType(prev, typeName, meta), { silent: true });
     if (!res.ok) {
@@ -935,11 +884,26 @@ export default function App() {
     }
     setActiveSubcategory(RESOURCE_ALL_KEY);
     const active = snapshotRef.current.layout.ui.activeType;
-    if (active === typeName) setRailMode('resource');
+    if (active === typeName) setRailMode('enum');
   }
 
   function handlePromotePrimary(typeName: string): void {
-    const meta = metaFromType(typeName, { primary: true });
+    const existing = getType(snapshotRef.current.doc, typeName);
+    if (!existing) return;
+    let fields = existing.fields;
+    if (!hasPrimaryCategoryField(existing)) {
+      // 把类型放回一级菜单的唯一方式：确保存在合法的「类型」字段（自定义选项 · 单选）。
+      const classifier: FieldDef = {
+        ...makeInlineEnumSpec([], false),
+        name: CLASSIFIER_FIELD_NAME,
+      };
+      const index = fields.findIndex((field) => field.name.trim() === CLASSIFIER_FIELD_NAME);
+      fields =
+        index >= 0
+          ? fields.map((field, fieldIndex) => (fieldIndex === index ? classifier : field))
+          : [...fields, classifier];
+    }
+    const meta = metaFromType(typeName, { fields });
     if (!meta) return;
     const res = runMutation((prev) => updateEnumType(prev, typeName, meta), { silent: true });
     if (!res.ok) {
@@ -948,7 +912,7 @@ export default function App() {
     }
     setRailMode('resource');
     setActiveSubcategory(RESOURCE_ALL_KEY);
-    updateUI({ sidebarOpen: true, activeType: typeName });
+    updateUI({ sidebarOpen: true, railOpen: true, activeType: typeName });
   }
 
   function handleReorderPrimary(orderedNames: string[]): void {
@@ -1025,7 +989,10 @@ export default function App() {
         const activeType = getType(next.doc, meta.name) ? meta.name : next.layout.ui.activeType;
         return {
           ...next,
-          layout: { ...next.layout, ui: { ...next.layout.ui, sidebarOpen: true, activeType } },
+          layout: {
+            ...next.layout,
+            ui: { ...next.layout.ui, sidebarOpen: true, railOpen: true, activeType },
+          },
         };
       },
       { silent: true },
@@ -1034,9 +1001,9 @@ export default function App() {
       setSettingsState(null);
       clearSelectionUI();
       const nextType = snapshotRef.current.doc.types.find((type) => type.name === meta.name);
-      if (nextType && (nextType.primary || nextType.builtin)) {
+      if (nextType && isResourceBigType(snapshotRef.current.doc, nextType.name)) {
         setRailMode('resource');
-      } else if (nextType && !nextType.builtin) {
+      } else if (nextType) {
         setRailMode('enum');
       } else {
         setRailMode('resource');
@@ -1062,9 +1029,12 @@ export default function App() {
       updateUI({
         activeType: snapshotRef.current.doc.types[0]?.name ?? null,
         sidebarOpen: true,
+        railOpen: true,
       });
       const nextType = snapshotRef.current.doc.types[0];
-      setRailMode(nextType && !nextType.builtin && !nextType.primary ? 'enum' : 'resource');
+      setRailMode(
+        nextType && !isResourceBigType(snapshotRef.current.doc, nextType.name) ? 'enum' : 'resource',
+      );
       setActiveSubcategory(RESOURCE_ALL_KEY);
     }
     return res;
@@ -1132,10 +1102,6 @@ export default function App() {
     if (!type || !isVisibleOnSheet(sheet, ref)) return;
     const rect = elementRect(sheet, type, ref.name);
     if (rect) centerOnRect(rect, true);
-  }
-
-  function handleSelectFromTable(ref: ElementRef): void {
-    handleSelectFromSidebar(ref);
   }
 
   /* ── 字段编辑 ────────────────────────────────────────────── */
@@ -1207,50 +1173,123 @@ export default function App() {
     const sheet = sheetFor(snap, activeId);
     const type = getType(snap.doc, ref.type);
     if (!type) return;
-    if (isVisibleOnSheet(sheet, ref)) {
+    // 行级眼睛只表达元素自身的显隐（与类型级显隐解耦）：类型隐藏时仍可先
+    // 取消 / 标记元素是否出现在本页，待类型重新显示后按该状态恢复。
+    if (isElementVisibleOnSheet(sheet, ref)) {
       runMutation((prev) => setElementVisible(prev, activeId, ref, false));
       return;
     }
+    // 若类型在本页隐藏，按「类型显示后」的占用为这个元素预留空闲位置，但不改动类型显隐。
+    const preview = isTypeVisibleOnSheet(sheet, ref.type)
+      ? snap
+      : setTypeVisible(snap, activeId, ref.type, true).state;
+    const previewSheet = sheetFor(preview, activeId);
     let position: Point | undefined;
-    if (!sheet.positions[ref.type]?.[ref.name]) {
+    if (!previewSheet.positions[ref.type]?.[ref.name]) {
       const size = cardSize(type);
-      const occupied = occupiedRects(snap.doc, sheet);
+      const occupied = occupiedRects(preview.doc, previewSheet);
       const desired = activeAreaCenterWorld(snap, activeId, selectionRef.current.length > 0);
       position = findFreePosition(occupied, desired, size.w, size.h);
     }
-    runMutation((prev) => setElementVisible(prev, activeId, ref, true, position));
+    // 行级眼睛只切换元素自身的显示标记；类型仍隐藏时延迟到类型显示后生效
+    // （Sidebar 在类型隐藏时用专门的 tooltip/aria 说明，不误报当前已可见）。
+    runMutation((prev) => setElementVisible(prev, activeId, ref, true, position).state);
+  }
+
+  /**
+   * Inspector 头部的「显示 / 隐藏这张卡片」：
+   * 类型被隐藏时等价于 reveal（恢复类型显示 + 确保元素可见 + 定位）；
+   * 类型可见时切换元素级显隐。
+   */
+  function handleInspectorToggleVisible(ref: ElementRef): void {
+    const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    if (!isTypeVisibleOnSheet(sheetFor(snap, activeId), ref.type)) {
+      handleRevealElement(ref);
+      return;
+    }
+    handleToggleVisible(ref);
   }
 
   function handleRevealElement(ref: ElementRef): void {
     const snap = snapshotRef.current;
     const type = getType(snap.doc, ref.type);
     if (!type) return;
-    if (!type.card) {
-        showToast(t('「{type}」未允许作为卡片显示，可在左栏齿轮里开启', { type: ref.type }), { tone: 'info' });
-      return;
-    }
     const activeId = currentActiveSheetId();
-    const sheet = sheetFor(snap, activeId);
+    let sheet = sheetFor(snap, activeId);
     let working = snap;
-    if (!isVisibleOnSheet(sheet, ref)) {
+    if (!isTypeVisibleOnSheet(sheet, ref.type)) {
+      working = setTypeVisible(working, activeId, ref.type, true).state;
+      sheet = sheetFor(working, activeId);
+    }
+    if (!isElementVisibleOnSheet(sheet, ref)) {
       let position: Point | undefined;
       if (!sheet.positions[ref.type]?.[ref.name]) {
         const size = cardSize(type);
-        const occupied = occupiedRects(snap.doc, sheet);
-        const desired = activeAreaCenterWorld(snap, activeId, true);
+        const occupied = occupiedRects(working.doc, sheet);
+        const desired = activeAreaCenterWorld(working, activeId, true);
         position = findFreePosition(occupied, desired, size.w, size.h);
       }
       try {
-        working = setElementVisible(snap, activeId, ref, true, position).state;
-        commitSnapshot(working);
+        working = setElementVisible(working, activeId, ref, true, position).state;
       } catch (error) {
         showToast(errorMessage(error), { tone: 'error' });
         return;
       }
     }
+    if (working !== snap) commitSnapshot(working);
     replaceSelection([ref], []);
     const rect = elementRect(sheetFor(working, activeId), type, ref.name);
     if (rect) centerOnRect(rect, true);
+  }
+
+  /** 双击卡片：只把该元素从当前页的显示列表移出（位置 / 数据 / 其它页不受影响）。 */
+  function handleHideCard(ref: ElementRef): void {
+    const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    const sheet = sheetFor(snap, activeId);
+    if (!isElementVisibleOnSheet(sheet, ref)) return;
+    runMutation((prev) => setElementVisible(prev, activeId, ref, false), { silent: true });
+    const hiddenKey = elementRefKey(ref);
+    if (selectionRef.current.some((item) => elementRefKey(item) === hiddenKey)) {
+      replaceSelection(
+        selectionRef.current.filter((item) => elementRefKey(item) !== hiddenKey),
+        [],
+      );
+    }
+  }
+
+  /**
+   * 点击卡片上的带圈数字：恢复该数字对应的、元素自身被隐藏的被引用卡片。
+   * 若某个目标所属类型已被用户整体隐藏，则跳过它（不通过带圈数字改动类型级显隐）。
+   */
+  function handleRevealHiddenReferences(targets: ElementRef[]): void {
+    let working = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    let changed = false;
+    for (const target of targets) {
+      const type = getType(working.doc, target.type);
+      if (!type || !Object.prototype.hasOwnProperty.call(type.elements, target.name)) continue;
+      const currentSheet = sheetFor(working, activeId);
+      if (!isTypeVisibleOnSheet(currentSheet, target.type)) continue;
+      if (!isElementVisibleOnSheet(currentSheet, target)) {
+        let position: Point | undefined;
+        if (!currentSheet.positions[target.type]?.[target.name]) {
+          const size = cardSize(type);
+          const occupied = occupiedRects(working.doc, currentSheet);
+          const desired = activeAreaCenterWorld(working, activeId, selectionRef.current.length > 0);
+          position = findFreePosition(occupied, desired, size.w, size.h);
+        }
+        working = setElementVisible(working, activeId, target, true, position).state;
+        changed = true;
+      }
+    }
+    if (changed) commitSnapshot(working);
+  }
+
+  /** 选中连线后按 Delete：只移除这条连线对应的字段引用值，不删除卡片。 */
+  function handleDeleteReferenceArrow(arrow: ReferenceArrow): void {
+    runMutation((prev) => removeReferenceArrow(prev, arrow));
   }
 
   function handleAddElement(): void {
@@ -1276,7 +1315,8 @@ export default function App() {
       commitSnapshot(working);
       if (ref) {
         replaceSelection([ref], []);
-        if (type.card) {
+        // 类型当前页可见且新增元素默认隐藏时才提示如何显示。
+        if (isTypeVisibleOnSheet(sheetFor(working, currentActiveSheetId()), typeName)) {
           showToast(t('已添加「{name}」，默认隐藏；点左侧眼睛显示到画布', { name: ref.name }), { tone: 'info' });
         }
       }
@@ -1430,16 +1470,11 @@ export default function App() {
 
   /* ── 表格 / 画布移动 ─────────────────────────────────────── */
   function handleBeginTransient(): void {
-    if (!gestureRef.current) gestureRef.current = snapshotRef.current;
-    lastCoalesceRef.current = null;
+    editor.beginTransient();
   }
 
   function handleEndTransient(): void {
-    const before = gestureRef.current;
-    gestureRef.current = null;
-    lastCoalesceRef.current = null;
-    if (!before || before === snapshotRef.current) return;
-    pushUndoSnapshot(before);
+    editor.endTransient();
   }
 
   function handleMoveElements(updates: ElementPositionUpdate[]): void {
@@ -1489,11 +1524,11 @@ export default function App() {
   function handleRequestCreateElement(typeName: string, world: Point): void {
     const snap = snapshotRef.current;
     const type = getType(snap.doc, typeName);
-    if (!type || !type.card) {
-      showToast(t('该选择类型未允许作为卡片显示'), { tone: 'error' });
+    const activeId = currentActiveSheetId();
+    if (!type || !isTypeVisibleOnSheet(sheetFor(snap, activeId), typeName)) {
+      showToast(t('该选择类型在当前页已隐藏，请先在左栏显示'), { tone: 'error' });
       return;
     }
-    const activeId = currentActiveSheetId();
     try {
       const result = addElement(snap, typeName);
       const ref = result.created?.[0] ?? newElementRef(snap, result.state, typeName);
@@ -1541,30 +1576,57 @@ export default function App() {
   /* ── 空状态 / 显示全部 / 自动布局 ───────────────────────── */
   function handleEmptyCreate(): void {
     const snap = snapshotRef.current;
-    const type = snap.doc.types.find((entry) => entry.card);
+    const activeId = currentActiveSheetId();
+    const sheet = sheetFor(snap, activeId);
+    const type = snap.doc.types.find((entry) => isTypeVisibleOnSheet(sheet, entry.name));
     if (!type) {
-      showToast(t('请先在左栏齿轮设置里，允许至少一种选择类型作为卡片显示'), { tone: 'info' });
+      showToast(t('请先在左栏显示至少一种选择类型'), { tone: 'info' });
       return;
     }
-    const activeId = currentActiveSheetId();
     const world = activeAreaCenterWorld(snap, activeId, false);
     handleRequestCreateElement(type.name, world);
   }
 
   function handleShowAll(): void {
     const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    const activeSheet = sheetFor(snap, activeId);
+    let working = snap;
+    for (const type of snap.doc.types) {
+      if (!isTypeVisibleOnSheet(activeSheet, type.name)) {
+        working = setTypeVisible(working, activeId, type.name, true).state;
+      }
+    }
     const refs: ElementRef[] = [];
     for (const type of snap.doc.types) {
-      if (!type.card) continue;
       for (const name of orderedElementNames(type)) refs.push({ type: type.name, name });
     }
     if (!refs.length) {
       showToast(t('还没有元素可以显示'), { tone: 'info' });
       return;
     }
-    const activeId = currentActiveSheetId();
-    const next = revealRefsInSnapshot(snap, refs, null);
+    const next = revealRefsInSnapshot(working, refs, null);
     if (next !== snap) commitSnapshot(next);
+  }
+
+  /** 当前类型在当前标签页的显隐按钮（Sidebar 头部眼睛）；仅影响本页卡片。 */
+  function handleToggleTypeVisible(): void {
+    const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    const typeName = snap.layout.ui.activeType;
+    const sheet = sheetFor(snap, activeId);
+    if (!typeName || !getType(snap.doc, typeName)) return;
+    const nextVisible = !isTypeVisibleOnSheet(sheet, typeName);
+    const res = runMutation((prev) => setTypeVisible(prev, activeId, typeName, nextVisible));
+    if (!res.ok) return;
+    if (!nextVisible) {
+      // 隐藏当前类型时，一并收起属于该类型的选中卡片，避免检查器停留在不可见卡片上。
+      const selected = selectionRef.current;
+      const remaining = selected.filter((ref) => ref.type !== typeName);
+      if (remaining.length !== selected.length) {
+        replaceSelection(remaining, tableSelRef.current);
+      }
+    }
   }
 
   function handleAutoLayout(): void {
@@ -1602,7 +1664,7 @@ export default function App() {
     const views = current.views[sheetId] ? current.views : { ...current.views, [sheetId]: defaultViewport() };
     setView({ activeSheetId: sheetId, views });
     clearSelectionUI();
-    gestureRef.current = null;
+    editor.clearTransient();
   }
 
   function handleAddSheet(): void {
@@ -1677,7 +1739,7 @@ export default function App() {
       }
       if (snapshotRef.current.layout.ui.sidebarOpen) {
         event.preventDefault();
-        updateUI({ sidebarOpen: false });
+        updateUI({ sidebarOpen: false, railOpen: false });
       }
       return;
     }
@@ -1741,7 +1803,7 @@ export default function App() {
 
   useEffect(() => {
     const end = () => {
-      if (gestureRef.current) handleEndTransient();
+      if (editor.hasTransient) handleEndTransient();
     };
     window.addEventListener('pointerup', end);
     window.addEventListener('pointercancel', end);
@@ -1759,7 +1821,7 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     try {
-      window.graphCraft.files
+      desktopGateway().files
         .defaultProjectDir()
         .then((dir) => {
           if (!alive) return;
@@ -1776,23 +1838,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setSaveState((prev) => (prev.status === 'saving' ? prev : { ...prev, status: 'saving' }));
-    const timer = window.setTimeout(() => {
-      try {
-        saveStoredProject(snapshot, view, projectPath);
-        setSaveState({ status: 'saved', at: Date.now() });
-      } catch (error) {
-        console.warn('[graphcraft] 自动保存失败', error);
-        setSaveState({ status: 'error', at: Date.now() });
-      }
-    }, 420);
-    return () => window.clearTimeout(timer);
-  }, [snapshot, view, projectPath]);
-
-  useEffect(() => {
     const flush = () => {
       try {
-        saveStoredProject(snapshotRef.current, viewRef.current, projectPathRef.current);
+        autosave.saveNow();
       } catch {
         // 页面退出时尽力保存。
       }
@@ -1877,7 +1925,8 @@ export default function App() {
     if (isResourceBigType(snapshot.doc, typeName)) {
       setRailMode('resource');
       const subs = resourceSubcategories(snapshot.doc, typeName);
-      if (!subs.some((entry) => entry.key === activeSubcategory)) {
+      // null 是「未选中任何小类」的合法状态，保持不高亮；只有已选中的小类失效才回退「全部」。
+      if (activeSubcategory !== null && !subs.some((entry) => entry.key === activeSubcategory)) {
         setActiveSubcategory(RESOURCE_ALL_KEY);
       }
     } else if (getType(snapshot.doc, typeName)) {
@@ -1925,13 +1974,15 @@ export default function App() {
   const activeType =
     activeTypeCandidate && getType(snapshot.doc, activeTypeCandidate) ? activeTypeCandidate : null;
   const sidebarOpen = snapshot.layout.ui.sidebarOpen && Boolean(activeType);
+  // Rail 展开独立于 Sidebar：sidebarOpen=false 且 railOpen=true 时只露出分类 Rail。
+  const railExpanded = snapshot.layout.ui.railOpen === true || snapshot.layout.ui.sidebarOpen === true;
   const activeIsResource = isResourceBigType(snapshot.doc, activeType);
   const resourceSubs =
     activeIsResource && activeType ? resourceSubcategories(snapshot.doc, activeType) : [];
-  const activeSubEntry = activeIsResource
+  const activeSubEntry = activeIsResource && activeSubcategory !== null
     ? resourceSubs.find((entry) => entry.key === activeSubcategory) ?? resourceSubs[0]
     : null;
-  const activeSubKey = activeSubEntry?.key ?? RESOURCE_ALL_KEY;
+  const activeSubKey = activeSubEntry?.key ?? null;
   const activeClassifier = resourceClassifierFor(snapshot.doc, activeType);
   const sidebarSubcategory =
     activeIsResource && activeSubEntry && activeClassifier
@@ -1942,6 +1993,7 @@ export default function App() {
         }
       : null;
   const visibleSet = new Set(activeType ? (activeSheet.visible[activeType] ?? []) : []);
+  const activeTypeVisible = activeType ? isTypeVisibleOnSheet(activeSheet, activeType) : false;
   const primaryRef = selection.length ? selection[selection.length - 1] : null;
   const primaryType = primaryRef ? getType(snapshot.doc, primaryRef.type) : undefined;
   const primaryExists = Boolean(primaryRef && getElement(snapshot.doc, primaryRef));
@@ -1958,10 +2010,8 @@ export default function App() {
 
   const hasVisibleContent =
     visibleElementRefs(snapshot.doc, activeSheet).length > 0 || activeSheet.tables.length > 0;
-  const docHasCardElements = snapshot.doc.types.some(
-    (type) => type.card && Object.keys(type.elements).length > 0,
-  );
-  const allHidden = !hasVisibleContent && docHasCardElements;
+  const docHasElements = snapshot.doc.types.some((type) => Object.keys(type.elements).length > 0);
+  const allHidden = !hasVisibleContent && docHasElements;
   const projectDir = projectPath ? dirnamePath(projectPath) : defaultProjectDir;
   const projectSaved = projectPath !== null;
   return (
@@ -1985,15 +2035,16 @@ export default function App() {
         onExportJson={() => void handleExportJson()}
         onExportPng={() => void handleExportPng()}
         onLayout={handleAutoLayout}
-        canUndo={undoRef.current.length > 0}
-        canRedo={redoRef.current.length > 0}
+        canUndo={editorState.canUndo}
+        canRedo={editorState.canRedo}
         onUndo={undo}
         onRedo={redo}
         onNewBlank={handleNewBlank}
         onLoadSample={handleLoadSample}
         onOpenHelp={() => setHelpOpen(true)}
+        onOpenPlugins={() => setPluginsOpen(true)}
         onOpenLanguageSettings={() => setLanguageSettingsOpen(true)}
-        onToggleDevTools={() => window.graphCraft.toggleDevTools()}
+        onToggleDevTools={() => desktopGateway().toggleDevTools()}
       />
 
       <Canvas
@@ -2017,7 +2068,10 @@ export default function App() {
         onChangeTable={handleChangeTable}
         onDeleteTable={handleDeleteTable}
         onChangeValue={handleChangeValue}
-        onRevealElement={handleSelectFromTable}
+        onRevealElement={handleRevealElement}
+        onHideCard={handleHideCard}
+        onRevealHiddenReferences={handleRevealHiddenReferences}
+        onDeleteReference={handleDeleteReferenceArrow}
         projectDir={projectDir}
         onOpenFieldSettings={handleOpenFieldSettings}
         onOpenTypeSettings={handleOpenTypeSettings}
@@ -2036,7 +2090,7 @@ export default function App() {
 
       <Rail
         doc={snapshot.doc}
-        expanded={snapshot.layout.ui.sidebarOpen}
+        expanded={railExpanded}
         mode={railMode}
         activeType={activeType}
         activeSubcategory={activeSubKey}
@@ -2079,6 +2133,8 @@ export default function App() {
           projectDir={projectDir}
           typeName={activeType}
           visible={visibleSet}
+          typeVisible={activeTypeVisible}
+          onToggleTypeVisible={handleToggleTypeVisible}
           selected={primaryRef}
           onSelect={handleSelectFromSidebar}
           onAdd={handleAddElement}
@@ -2191,7 +2247,7 @@ export default function App() {
                   onLanguageChange={handleSelectEditLanguage}
                   onCommitFieldValue={handleInspectorFieldValue}
                   onRename={handleRenameElement}
-                  onToggleVisible={() => handleToggleVisible(primaryRef)}
+                  onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}
                   onDelete={() => deleteRefs([primaryRef])}
                   onRevealElement={handleRevealElement}
                   onClose={handleComparisonClose}
@@ -2210,7 +2266,7 @@ export default function App() {
                 onLanguageChange={handleSelectEditLanguage}
                 onCommitFieldValue={handleInspectorFieldValue}
                 onRename={handleRenameElement}
-                onToggleVisible={() => handleToggleVisible(primaryRef)}
+                onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}
                 onDelete={() => deleteRefs([primaryRef])}
                 onRevealElement={handleRevealElement}
                 onClose={clearSelectionUI}
@@ -2224,6 +2280,12 @@ export default function App() {
       {helpOpen && (
         <Suspense fallback={null}>
           <HelpDialog onClose={() => setHelpOpen(false)} />
+        </Suspense>
+      )}
+
+      {pluginsOpen && (
+        <Suspense fallback={null}>
+          <PluginsDialog manager={runtime.plugins} onClose={() => setPluginsOpen(false)} />
         </Suspense>
       )}
 

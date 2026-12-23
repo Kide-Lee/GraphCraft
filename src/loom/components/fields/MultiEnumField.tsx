@@ -1,13 +1,12 @@
 /**
  * 选择字段的多选控件（检查器 / 数组元素 / 字典值共用）。
  *
- * - 已选项以标签（chip）展示，标签上可直接移除或（引用资源时）查看卡片；
- * - 输入框用于过滤选项 / 输入新资源名；聚焦或点箭头展开 listbox；
- * - 点击选项 = 切换选中（添加 / 去掉），列表保持打开，可连续操作；
- * - 「引用资源」来源且允许自动扩展时，Enter 可把输入的新名称追加为选中项，
+ * - 已选项直接以标签（chip）展示，标签上可移除或（引用资源时）查看卡片；
+ * - 不再有常驻输入框 / 外框：选中项后紧跟一个「+」按钮，选中项多时自动换行；
+ * - 点击「+」展开候选弹层，弹层内有筛选 / 新建输入与候选列表，可连续切换选中项；
+ * - 「引用资源」来源且允许自动扩展时，弹层输入框 Enter 可把新名称追加为选中项，
  *   由 core 创建目标元素；「自定义选项」只能从选项里选，不会创建资源；
- * - 追加时去重（已选或连续添加同名项都不会产生重复值）；
- * - disabled 时不能输入、展开、切换或移除；多语言由上层按语言传值，这里只提交当前值。
+ * - 追加时去重；disabled 时不能展开、切换或移除；多语言由上层按语言传值。
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -78,13 +77,18 @@ export function EnumMultiCombo({
 
   useEffect(() => {
     if (!autoFocus || disabled) return;
-    inputRef.current?.focus();
     setOpen(true);
     setActiveIndex(-1);
   }, [autoFocus, disabled]);
 
+  // 弹层打开后把焦点放到弹层内的筛选输入框，键盘输入 / 方向键立即可用。
+  useEffect(() => {
+    if (!open || disabled) return;
+    inputRef.current?.focus();
+  }, [open, disabled]);
+
   // 动态禁用时立即收起列表并清掉草稿，避免 aria-expanded 还停在 true / 残留旧过滤文本；
-  // 重新启用后从干净状态开始（autoFocus 的新键草稿行会重新聚焦打开）。
+  // 重新启用后从干净状态开始。
   useEffect(() => {
     if (!disabled) return;
     setOpen(false);
@@ -102,7 +106,7 @@ export function EnumMultiCombo({
     node?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex, open]);
 
-  // 点击控件外部时收起列表并丢弃过滤草稿。
+  // 点击控件外部时收起弹层并丢弃过滤草稿。
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: PointerEvent): void => {
@@ -116,7 +120,7 @@ export function EnumMultiCombo({
     return () => document.removeEventListener('pointerdown', handlePointerDown, true);
   }, [open]);
 
-  // 列表打开时按 Esc 收起（焦点在输入框时空格以外的控件上也有效）。
+  // 弹层打开时按 Esc 收起。
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -132,6 +136,7 @@ export function EnumMultiCombo({
   const closeList = () => {
     setOpen(false);
     setActiveIndex(-1);
+    setDraft('');
   };
 
   const openList = () => {
@@ -161,7 +166,7 @@ export function EnumMultiCombo({
     }
   };
 
-  /** 把输入框文本作为「新值」提交：已有选项切换；引用资源可自动扩展；自定义选项只能选列表项。 */
+  /** 把弹层输入文本作为「新值」提交：已有选项切换；引用资源可自动扩展；自定义选项只能选列表项。 */
   const submitDraft = (): boolean => {
     if (disabled) return false;
     const raw = draft.trim();
@@ -209,208 +214,182 @@ export function EnumMultiCombo({
       data-source={source}
       data-multiple="true"
     >
-      <div className="loom-enum-row">
-        <div className="loom-combo-box loom-multi-box">
-          <div className="loom-multi-chips">
-            {selected.map((item) => (
-              <span
-                key={item}
-                className="loom-multi-chip"
-                data-testid={`${anchorId}-chip`}
-                data-value={item}
-              >
-                <span className="loom-multi-chip-text" title={item}>
-                  {item}
-                </span>
-                {!inline && onRevealElement && (
-                  <button
-                    type="button"
-                    className="loom-multi-chip-btn"
-                    data-testid={`${anchorId}-chip-reveal`}
-                    data-value={item}
-                    disabled={disabled}
-                    title={t('查看「{value}」的卡片', { value: item })}
-                    aria-label={t('查看「{value}」的卡片', { value: item })}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onRevealElement({ type: enumType, name: item });
-                    }}
-                  >
-                    <Icon name="arrowRight" size={10} />
-                  </button>
-                )}
+      <div className="loom-enum-row loom-multi-row">
+        <div className="loom-multi-chips" role="group" aria-label={ariaLabel}>
+          {selected.map((item) => (
+            <span
+              key={item}
+              className="loom-multi-chip"
+              data-testid={`${anchorId}-chip`}
+              data-value={item}
+            >
+              <span className="loom-multi-chip-text" title={item}>
+                {item}
+              </span>
+              {!inline && onRevealElement && (
                 <button
                   type="button"
-                  className="loom-multi-chip-btn is-remove"
-                  data-testid={`${anchorId}-chip-remove`}
+                  className="loom-multi-chip-btn"
+                  data-testid={`${anchorId}-chip-reveal`}
                   data-value={item}
                   disabled={disabled}
-                  title={t('移除「{value}」', { value: item })}
-                  aria-label={t('移除「{value}」', { value: item })}
+                  title={t('查看「{value}」的卡片', { value: item })}
+                  aria-label={t('查看「{value}」的卡片', { value: item })}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     event.stopPropagation();
-                    commit(selected.filter((valueItem) => valueItem !== item));
+                    onRevealElement({ type: enumType, name: item });
                   }}
                 >
-                  <Icon name="close" size={10} />
+                  <Icon name="arrowRight" size={10} />
                 </button>
-              </span>
-            ))}
-            <input
-              ref={inputRef}
-              className="loom-multi-input"
-              type="text"
-              value={draft}
-              disabled={disabled}
-              spellCheck={false}
-              autoComplete="off"
-              role="combobox"
-              aria-expanded={expanded}
-              aria-haspopup="listbox"
-              aria-autocomplete="list"
-              aria-controls={expanded ? listboxId : undefined}
-              aria-activedescendant={
-                expanded && highlightedIndex >= 0 ? optionId(highlightedIndex) : undefined
-              }
-              aria-label={ariaLabel}
-              aria-invalid={feedback.error ? true : undefined}
-              placeholder={selected.length === 0 ? placeholderText : undefined}
-              data-testid={`${anchorId}-input`}
-              onChange={(event) => {
-                setDraft(event.target.value);
-                setOpen(true);
-                setActiveIndex(-1);
-                if (feedback.error) feedback.clearError();
-              }}
-              onFocus={openList}
-              onClick={() => openList()}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  if (!open || disabled) {
-                    openList();
-                    return;
-                  }
-                  if (highlightedIndex >= 0) {
-                    const option = filtered[highlightedIndex];
-                    toggleOption(option);
-                    // 过滤后清除输入时，高亮保持在同一选项上，便于继续键盘操作。
-                    setActiveIndex(options.indexOf(option));
-                    if (draft !== '') setDraft('');
-                    return;
-                  }
-                  submitDraft();
-                } else if (event.key === 'Escape') {
-                  event.preventDefault();
+              )}
+              <button
+                type="button"
+                className="loom-multi-chip-btn is-remove"
+                data-testid={`${anchorId}-chip-remove`}
+                data-value={item}
+                disabled={disabled}
+                title={t('移除「{value}」', { value: item })}
+                aria-label={t('移除「{value}」', { value: item })}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
                   event.stopPropagation();
-                  setDraft('');
-                  feedback.clearError();
-                  closeList();
-                } else if (event.key === 'ArrowDown') {
-                  event.preventDefault();
-                  if (disabled) return;
-                  if (!open) {
-                    openList();
-                    if (filtered.length > 0) setActiveIndex(0);
-                    return;
-                  }
-                  if (filtered.length === 0) return;
-                  setActiveIndex((previous) =>
-                    previous < 0 ? 0 : Math.min(previous + 1, filtered.length - 1),
-                  );
-                } else if (event.key === 'ArrowUp') {
-                  event.preventDefault();
-                  if (disabled) return;
-                  if (!open) {
-                    openList();
-                    if (filtered.length > 0) setActiveIndex(filtered.length - 1);
-                    return;
-                  }
-                  if (filtered.length === 0) return;
-                  setActiveIndex((previous) =>
-                    previous < 0 ? filtered.length - 1 : Math.max(previous - 1, 0),
-                  );
-                } else if (event.key === 'Home' && open && filtered.length > 0) {
-                  event.preventDefault();
-                  setActiveIndex(0);
-                } else if (event.key === 'End' && open && filtered.length > 0) {
-                  event.preventDefault();
-                  setActiveIndex(filtered.length - 1);
-                } else if (event.key === 'Tab') {
-                  closeList();
-                  setDraft('');
-                } else if (event.key === 'Backspace' && draft === '' && selected.length > 0) {
-                  if (!disabled) commit(selected.slice(0, -1));
-                }
-              }}
-            />
-          </div>
+                  commit(selected.filter((valueItem) => valueItem !== item));
+                }}
+              >
+                <Icon name="close" size={10} />
+              </button>
+            </span>
+          ))}
           <button
             type="button"
-            className="loom-combo-toggle"
+            className="loom-multi-add"
             data-testid={`${anchorId}-toggle`}
-            aria-label={t('展开或收起「{label}」候选', { label: ariaLabel })}
+            aria-label={t('添加选项')}
+            title={t('添加选项')}
+            aria-haspopup="listbox"
             aria-expanded={expanded}
             aria-controls={expanded ? listboxId : undefined}
-            tabIndex={-1}
             disabled={disabled}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              if (disabled) return;
-              if (open) closeList();
+              if (expanded) closeList();
               else openList();
             }}
           >
-            <Icon name="chevronDown" size={13} />
+            <Icon name="plus" size={14} />
           </button>
         </div>
       </div>
       {expanded && (
-        <div
-          ref={listboxRef}
-          id={listboxId}
-          className="loom-combo-list loom-multi-list"
-          role="listbox"
-          aria-multiselectable="true"
-          aria-label={t('{label} 候选', { label: ariaLabel })}
-        >
-          {filtered.length > 0 ? (
-            filtered.map((option, index) => {
-              const active = selected.includes(option);
-              const highlighted = index === highlightedIndex;
-              return (
-                <button
-                  type="button"
-                  key={option}
-                  id={optionId(index)}
-                  role="option"
-                  aria-selected={active}
-                  tabIndex={-1}
-                  data-loom-enum-index={index}
-                  data-value={option}
-                  className={`loom-combo-option loom-multi-option ${
-                    active ? 'is-active' : ''
-                  } ${highlighted ? 'is-highlighted' : ''}`}
-                  data-testid={`${anchorId}-option`}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    toggleOption(option);
-                    setDraft('');
-                    setActiveIndex(-1);
-                  }}
-                  onMouseEnter={() => setActiveIndex(index)}
-                >
-                  <span className="loom-combo-option-text">{option}</span>
-                  {active && <Icon name="check" size={12} />}
-                </button>
-              );
-            })
-          ) : (
-            <div className="loom-combo-empty">{emptyText}</div>
-          )}
+        <div ref={listboxRef} className="loom-combo-list loom-multi-list">
+          <input
+            ref={inputRef}
+            className="loom-multi-input"
+            type="text"
+            value={draft}
+            disabled={disabled}
+            spellCheck={false}
+            autoComplete="off"
+            role="combobox"
+            aria-expanded={expanded}
+            aria-haspopup="listbox"
+            aria-autocomplete="list"
+            aria-controls={listboxId}
+            aria-activedescendant={highlightedIndex >= 0 ? optionId(highlightedIndex) : undefined}
+            aria-label={ariaLabel}
+            aria-invalid={feedback.error ? true : undefined}
+            placeholder={placeholderText === t('未选择') ? t('筛选选项…') : placeholderText}
+            data-testid={`${anchorId}-input`}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setActiveIndex(-1);
+              if (feedback.error) feedback.clearError();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                if (highlightedIndex >= 0) {
+                  const option = filtered[highlightedIndex];
+                  toggleOption(option);
+                  // 过滤后清除输入时，高亮保持在同一选项上，便于继续键盘操作。
+                  setActiveIndex(options.indexOf(option));
+                  if (draft !== '') setDraft('');
+                  return;
+                }
+                submitDraft();
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeList();
+                feedback.clearError();
+              } else if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                if (disabled || filtered.length === 0) return;
+                setActiveIndex((previous) =>
+                  previous < 0 ? 0 : Math.min(previous + 1, filtered.length - 1),
+                );
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (disabled || filtered.length === 0) return;
+                setActiveIndex((previous) =>
+                  previous < 0 ? filtered.length - 1 : Math.max(previous - 1, 0),
+                );
+              } else if (event.key === 'Home' && filtered.length > 0) {
+                event.preventDefault();
+                setActiveIndex(0);
+              } else if (event.key === 'End' && filtered.length > 0) {
+                event.preventDefault();
+                setActiveIndex(filtered.length - 1);
+              } else if (event.key === 'Tab') {
+                closeList();
+              }
+            }}
+          />
+          <div
+            id={listboxId}
+            className="loom-multi-options"
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label={t('{label} 候选', { label: ariaLabel })}
+          >
+            {filtered.length > 0 ? (
+              filtered.map((option, index) => {
+                const active = selected.includes(option);
+                const highlighted = index === highlightedIndex;
+                return (
+                  <button
+                    type="button"
+                    key={option}
+                    id={optionId(index)}
+                    role="option"
+                    aria-selected={active}
+                    tabIndex={-1}
+                    data-loom-enum-index={index}
+                    data-value={option}
+                    className={`loom-combo-option loom-multi-option ${
+                      active ? 'is-active' : ''
+                    } ${highlighted ? 'is-highlighted' : ''}`}
+                    data-testid={`${anchorId}-option`}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      toggleOption(option);
+                      setDraft('');
+                      setActiveIndex(-1);
+                    }}
+                    onMouseEnter={() => setActiveIndex(index)}
+                  >
+                    <span className="loom-combo-option-text">{option}</span>
+                    {active && <Icon name="check" size={12} />}
+                  </button>
+                );
+              })
+            ) : (
+              <div className="loom-combo-empty">{emptyText}</div>
+            )}
+          </div>
           {canExtend && query !== '' && filtered.length > 0 && !options.includes(draft.trim()) && (
             <div className="loom-combo-hint">
               {t('按 Enter 新建「{value}」', { value: draft.trim() })}

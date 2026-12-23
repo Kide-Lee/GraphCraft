@@ -1,7 +1,7 @@
 /**
  * 当前工作表 PNG 导出：2× 离屏 Canvas 绘制可见卡片、引用箭头与表格。
  *
- * 只依赖 types.ts、geometry.ts 和浏览器 Canvas API，不引入图片或第三方库。
+ * 复用 schema.ts 的类型颜色、标量格式化与多语言解析；绘制使用浏览器 Canvas API。
  * 注意：这是浏览器环境函数（Electron 渲染进程）；Node 环境没有 DOM，无法直接运行。
  */
 
@@ -17,7 +17,13 @@ import type {
   SheetMeta,
   TableState,
 } from './types';
-import { elementRefKey } from './types';
+import { elementRefKey, isTypeVisibleOnSheet } from './types';
+import {
+  formatScalarValue,
+  localizedValueFor,
+  typeColor,
+  type FormatValueOptions,
+} from './schema';
 import { FONT_SIZES, type FontRole } from './typography';
 import {
   CARD_HEAD_H,
@@ -45,31 +51,6 @@ const FONT_STACK =
 const CANVAS_MAX_EDGE = 8192;
 const EXPORT_PADDING = 56;
 const BIDIRECTIONAL_OFFSET = 14;
-
-/**
- * 与 schema.typeColor 相同的色板与哈希规则（本地复制，避免 png 依赖尚未完成的 schema.ts）。
- * 内置类型用固定色；自定义类型按名称哈希落到调色板，保证导出图与画布卡片一致。
- */
-const TYPE_ACCENTS = [
-  '#7dd3fc',
-  '#ffb454',
-  '#c8f36b',
-  '#b49bff',
-  '#ff8a7a',
-  '#6fe3c1',
-  '#ffc66d',
-  '#f5a3c7',
-  '#8fb2ff',
-  '#75d6d0',
-];
-const BUILTIN_TYPE_ACCENTS: Record<string, string> = {
-  物品: '#7dd3fc',
-  配方: '#ffb454',
-  建筑: '#c8f36b',
-  物品类型: '#b49bff',
-  配方类型: '#ff8a7a',
-  建筑类型: '#6fe3c1',
-};
 
 interface PngPalette {
   bg: string;
@@ -166,21 +147,6 @@ const LIGHT_PALETTE: PngPalette = {
 
 /* ── 颜色 / 文本小工具 ────────────────────────────────────── */
 
-function hashString(text: string): number {
-  let hash = 2166136261;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return Math.abs(hash);
-}
-
-function typeAccent(typeName: string): string {
-  const builtin = BUILTIN_TYPE_ACCENTS[typeName];
-  if (builtin) return builtin;
-  return TYPE_ACCENTS[hashString(typeName) % TYPE_ACCENTS.length];
-}
-
 function parseHexColor(value: string): { r: number; g: number; b: number } | null {
   const match = /^#?([0-9a-f]{6})$/i.exec(value.trim());
   if (!match) return null;
@@ -266,111 +232,46 @@ function drawText(
   if (finalText) ctx.fillText(finalText, x, y);
 }
 
-/* ── 字段值摘要（本地安全格式化，不依赖 schema.ts） ─────────── */
+/* ── PNG 摘要策略：共享数据语义，仅保留紧凑展示差异 ─────────── */
 
 function hasOwn(target: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(target, key);
 }
 
-function formatNumber(value: number): string {
-  if (!Number.isFinite(value)) return '—';
-  const rounded = Math.round(value * 100) / 100;
-  return String(rounded);
+export interface PngSummaryOptions extends FormatValueOptions {
+  /** 集合摘要最多展示多少项；默认 3，Infinity 表示完整展示。 */
+  maxItems?: number;
 }
 
-function formatScalar(spec: ScalarSpec, raw: unknown): string {
-  switch (spec.type) {
-    case 'integer':
-      return typeof raw === 'number' && Number.isFinite(raw) ? String(Math.round(raw)) : '—';
-    case 'decimal':
-      return typeof raw === 'number' && Number.isFinite(raw) ? formatNumber(raw) : '—';
-    case 'string':
-      return typeof raw === 'string' && raw.length > 0 ? raw : '—';
-    case 'boolean':
-      return typeof raw === 'boolean' ? (raw ? '是' : '否') : '—';
-    case 'enum': {
-      // 单选是元素名 / 选项名，多选是名称数组（可能出现在数组元素、字典值里）。
-      // PNG 只负责摘要展示，不解析引用目标或校验 inline 选项，按选择顺序用顿号连接。
-      const names = (Array.isArray(raw) ? raw : [raw]).filter(
-        (item): item is string => typeof item === 'string' && item.length > 0,
-      );
-      return names.length > 0 ? names.join('、') : '未选择';
-    }
-    case 'file': {
-      if (typeof raw !== 'string' || !raw) return '—';
-      const normalized = raw.replace(/\\/g, '/');
-      const parts = normalized.split('/');
-      return parts[parts.length - 1] || normalized;
-    }
-    case 'color':
-      return typeof raw === 'string' && raw.length > 0 ? raw : '—';
-    case 'vector3': {
-      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return '—';
-      const vector = raw as Record<string, unknown>;
-      const axis = (value: unknown): string => (typeof value === 'number' ? formatNumber(value) : '—');
-      return `(${axis(vector.x)}, ${axis(vector.y)}, ${axis(vector.z)})`;
-    }
-    default:
-      return '—';
-  }
-}
-
-/**
- * 本地解析多语言值（不依赖 schema.ts）：显示语言 → 项目第一个语言 → 任意已有语言。
- * 非多语言字段原样返回；对坏数据保持防御。
- */
-function displayValue(
+export function formatPngFieldValue(
   field: FieldDef,
   value: FieldValue | undefined,
-  language: string | undefined,
-  fallbackLanguages: string[] | undefined,
-): FieldValue | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const localized = field.type === 'string' || field.localized === true;
-  if (!localized) return value;
-  const record = value as Record<string, unknown>;
-  // 未经 reconcileDoc 规范化的旧纯向量 { x, y, z } 本身是字段值，不是「语言代码 → 值」映射。
-  if (field.type === 'vector3' && (hasOwn(record, 'x') || hasOwn(record, 'y') || hasOwn(record, 'z'))) {
-    return value;
-  }
-  const candidates = [
-    language,
-    ...(Array.isArray(fallbackLanguages) ? fallbackLanguages : []),
-    ...Object.keys(record),
-  ];
-  for (const candidate of candidates) {
-    if (typeof candidate !== 'string' || !candidate) continue;
-    if (!hasOwn(record, candidate)) continue;
-    return record[candidate] as FieldValue;
-  }
-  return undefined;
-}
-
-function formatFieldValue(
-  field: FieldDef,
-  value: FieldValue | undefined,
+  doc: LoomDoc,
   language?: string,
-  fallbackLanguages?: string[],
+  summary: PngSummaryOptions = {},
 ): string {
-  value = displayValue(field, value, language, fallbackLanguages);
+  const options: FormatValueOptions = { enumEmptyLabel: '未选择', fileBasename: true, ...summary };
+  const requested = summary.maxItems ?? 3;
+  const limit = requested === Infinity ? Infinity : Number.isFinite(requested) ? Math.max(0, Math.floor(requested)) : 3;
+  value = localizedValueFor(field, value, doc, language);
   if (value === undefined || value === null) return '—';
   if (field.type === 'array') {
     if (!Array.isArray(value) || value.length === 0) return '—';
-    const shown = value.slice(0, 3).map((item) => formatScalar(field.element, item));
-    return `${shown.join('、')}${value.length > 3 ? '…' : ''}`;
+    const shown = value.slice(0, limit).map((item) => formatScalarValue(field.element, item as ScalarValue, doc, options) || '—');
+    return `${shown.join('、')}${value.length > limit ? '…' : ''}`;
   }
   if (field.type === 'dict') {
     if (typeof value !== 'object' || Array.isArray(value) || value === null) return '—';
     const entries = Object.entries(value as Record<string, ScalarValue>);
     if (entries.length === 0) return '—';
-    const shown = entries.slice(0, 3).map(([key, entryValue]) => {
+    const shown = entries.slice(0, limit).map(([key, entryValue]) => {
       const spec = hasOwn(field.valueByKey, key) ? field.valueByKey[key] : field.value;
-      const formatted = formatScalar(spec, entryValue);
+      const formatted = formatScalarValue(spec, entryValue, doc, options) || '—';
       return field.key.kind === 'enum' ? `${key}×${formatted}` : `${key}: ${formatted}`;
     });
-    return `${shown.join('、')}${entries.length > 3 ? '…' : ''}`;
+    return `${shown.join('、')}${entries.length > limit ? '…' : ''}`;
   }
-  return formatScalar(field as ScalarSpec, value);
+  return formatScalarValue(field as ScalarSpec, value as ScalarValue, doc, options) || '—';
 }
 
 /* ── 卡片 ─────────────────────────────────────────────────── */
@@ -384,8 +285,8 @@ function drawCard(
   values: Record<string, FieldValue>,
   palette: PngPalette,
   theme: 'light' | 'dark',
+  doc: LoomDoc,
   language: string | undefined,
-  languages: string[] | undefined,
 ): void {
   const size = cardSize(type);
   const fields = effectiveCardFields(type);
@@ -393,7 +294,7 @@ function drawCard(
   const accent =
     style && typeof style.color === 'string' && /^#?[0-9a-f]{6,8}$/i.test(style.color.trim())
       ? (style.color.trim().startsWith('#') ? style.color.trim() : `#${style.color.trim()}`)
-      : typeAccent(type.name);
+      : typeColor(type.name);
   const barColor = accentBar(accent, theme);
   const rawRadius = style ? Number(style.radius) : NaN;
   const radius = Number.isFinite(rawRadius) ? Math.max(0, Math.min(64, rawRadius)) : 12;
@@ -442,7 +343,7 @@ function drawCard(
     }
     const baseline = rowTop + 15;
     drawText(ctx, field.name, x + 14, baseline, font(500, 'hint'), palette.fieldLabel, 'left', 82);
-    const valueText = formatFieldValue(field, values[field.name], language, languages);
+    const valueText = formatPngFieldValue(field, values[field.name], doc, language);
     drawText(
       ctx,
       valueText,
@@ -470,8 +371,8 @@ function drawTable(
   type: EnumType | undefined,
   palette: PngPalette,
   theme: 'light' | 'dark',
+  doc: LoomDoc,
   language: string | undefined,
-  languages: string[] | undefined,
 ): void {
   const rect = tableRect(table, type);
   if (rect.w <= 0 || rect.h <= 0) return;
@@ -488,7 +389,7 @@ function drawTable(
     contentHeight += rowHeights[row] ?? 0;
   }
   const drawnRows = rows.length;
-  const accent = accentBar(typeAccent(table.enumType), theme);
+  const accent = accentBar(typeColor(table.enumType), theme);
   const radius = 10;
 
   ctx.save();
@@ -592,7 +493,7 @@ function drawTable(
     columns.forEach((columnName, index) => {
       const field = type?.fields.find((candidate) => candidate.name === columnName);
       const raw = element ? element.values[columnName] : undefined;
-      const text = field ? formatFieldValue(field, raw, language, languages) : '—';
+      const text = field ? formatPngFieldValue(field, raw, doc, language) : '—';
       const numeric = field?.type === 'integer' || field?.type === 'decimal';
       const cellX = rect.x + columnLefts[index];
       const cellWidth = columnWidths[index];
@@ -800,7 +701,7 @@ function renderSheetCanvas(doc: LoomDoc, sheet: SheetMeta, theme: 'light' | 'dar
 
   // 卡片按 doc.types 顺序、visible 顺序绘制。
   for (const type of doc.types) {
-    if (!type.card) continue;
+    if (!isTypeVisibleOnSheet(sheet, type.name)) continue;
     const visibleNames = sheet.visible[type.name];
     if (!Array.isArray(visibleNames)) continue;
     const seen = new Set<string>();
@@ -810,13 +711,13 @@ function renderSheetCanvas(doc: LoomDoc, sheet: SheetMeta, theme: 'light' | 'dar
       const rect = elementRect(sheet, type, name);
       if (!rect) continue;
       const element = type.elements[name];
-      drawCard(ctx, rect.x, rect.y, type, name, element.values, palette, theme, language, languages);
+      drawCard(ctx, rect.x, rect.y, type, name, element.values, palette, theme, doc, language);
     }
   }
 
   // 表格是视图，画在卡片之上。
   for (const table of sheet.tables) {
-    drawTable(ctx, table, typeByName.get(table.enumType), palette, theme, language, languages);
+    drawTable(ctx, table, typeByName.get(table.enumType), palette, theme, doc, language);
   }
 
   return canvas;

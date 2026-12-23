@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { LoomDoc, Point } from '../types';
+import { isTypeVisibleOnSheet, type LoomDoc, type Point, type SheetMeta } from '../types';
 import { typeColor } from '../schema';
 import { useT } from '../i18n';
 
 export interface CreateMenuProps {
   doc: LoomDoc;
+  /** 当前标签页：卡片创建选项只列出本页显示的类型；表格仍可新建全部类型。 */
+  sheet: SheetMeta;
   /** 右键时的屏幕（client）坐标；菜单 position: fixed 定位在这里，自动夹在窗口内。 */
   screen: Point;
   onPickCard(typeName: string): void;
@@ -17,10 +19,10 @@ const EDGE_MARGIN = 8;
 
 /**
  * 右键画布空白处弹出的创建菜单：
- * - 上半部分只列出 card=true 的类型（新建卡片）；
- * - 下半部分列出全部枚举类型（新建表格，含不可作为卡片的类型）。
+ * - 上半部分只列出当前页显示的类型（新建卡片）；
+ * - 下半部分列出全部枚举类型（新建表格，含当前页隐藏的类型）。
  */
-export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: CreateMenuProps) {
+export function CreateMenu({ doc, sheet, screen, onPickCard, onPickTable, onClose }: CreateMenuProps) {
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -69,7 +71,7 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
     };
   }, []);
 
-  const cardTypes = doc.types.filter((type) => type.card);
+  const cardTypes = doc.types.filter((type) => isTypeVisibleOnSheet(sheet, type.name));
 
   return createPortal(
     <div
@@ -90,7 +92,7 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
       <div className="loom-menu-section">
         <div className="loom-menu-caption">{t('新建卡片')}</div>
         {cardTypes.length === 0 ? (
-          <div className="loom-menu-empty">{t('还没有允许作为卡片的选择类型')}</div>
+          <div className="loom-menu-empty">{t('当前页没有显示的选择类型')}</div>
         ) : (
           cardTypes.map((type) => (
             <button
@@ -118,26 +120,29 @@ export function CreateMenu({ doc, screen, onPickCard, onPickTable, onClose }: Cr
 
       <div className="loom-menu-section">
         <div className="loom-menu-caption">{t('新建表格')}</div>
-        {doc.types.map((type) => (
-          <button
-            key={type.name}
-            type="button"
-            className="loom-menu-item"
-            data-testid="create-table-option"
-            data-create-type={type.name}
-            role="menuitem"
-            title={t('新建「{type}」表格', { type: type.name })}
-            onClick={() => onPickTable(type.name)}
-          >
-            <span
-              className="loom-menu-dot"
-              style={{ background: typeColor(type.name, type.builtin) }}
-              aria-hidden="true"
-            />
-            <span className="loom-menu-label">{type.name}</span>
-            {!type.card && <span className="loom-menu-hint">{t('不可作卡片')}</span>}
-          </button>
-        ))}
+        {doc.types.map((type) => {
+          const visibleOnSheet = isTypeVisibleOnSheet(sheet, type.name);
+          return (
+            <button
+              key={type.name}
+              type="button"
+              className="loom-menu-item"
+              data-testid="create-table-option"
+              data-create-type={type.name}
+              role="menuitem"
+              title={t('新建「{type}」表格', { type: type.name })}
+              onClick={() => onPickTable(type.name)}
+            >
+              <span
+                className="loom-menu-dot"
+                style={{ background: typeColor(type.name, type.builtin) }}
+                aria-hidden="true"
+              />
+              <span className="loom-menu-label">{type.name}</span>
+              {!visibleOnSheet && <span className="loom-menu-hint">{t('当前页隐藏')}</span>}
+            </button>
+          );
+        })}
       </div>
     </div>,
     document.body,

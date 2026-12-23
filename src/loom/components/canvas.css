@@ -70,7 +70,10 @@
   height: 0;
   transform-origin: 0 0;
   z-index: 2;
-  will-change: transform;
+  /* 不要在这里常驻 will-change: transform。
+     Chromium 会把整张世界层提升为单独合成层并按当时缩放栅格化；缩放后不会自动
+     以新比例重栅格化，文字与卡片会一直使用旧的低分辨率纹理（悬停重绘时暂时变清、
+     移开又变糊）。去掉后由浏览器在缩放结束后按当前缩放重新栅格化。 */
 }
 
 .loom-canvas-root .marquee-box {
@@ -120,10 +123,9 @@
 .loom-el-card.is-selected {
   z-index: 4;
   box-shadow:
-    inset 0 0 0 1.5px color-mix(in srgb, var(--type-color, var(--gc-status-info)) 62%, var(--accent, #c8f36b)),
-    0 0 0 1px color-mix(in srgb, var(--accent, #c8f36b) 40%, transparent),
-    0 22px 48px -12px rgba(0, 0, 0, 0.65),
-    0 0 40px -12px color-mix(in srgb, var(--accent, #c8f36b) 55%, transparent);
+    inset 0 0 0 1.5px var(--gc-fill-22),
+    0 0 0 1px var(--gc-border-strong),
+    0 22px 48px -12px rgba(0, 0, 0, 0.65);
 }
 
 .loom-el-card.is-dragging {
@@ -137,10 +139,9 @@
 
 .loom-el-card.is-selected.is-multi {
   box-shadow:
-    inset 0 0 0 1.5px color-mix(in srgb, var(--type-color, var(--gc-status-info)) 58%, var(--accent, #c8f36b)),
-    0 0 0 2px color-mix(in srgb, var(--accent, #c8f36b) 42%, transparent),
-    0 22px 48px -12px rgba(0, 0, 0, 0.65),
-    0 0 38px -12px color-mix(in srgb, var(--accent, #c8f36b) 48%, transparent);
+    inset 0 0 0 1.5px var(--gc-fill-22),
+    0 0 0 2px var(--gc-fill-12),
+    0 22px 48px -12px rgba(0, 0, 0, 0.65);
 }
 
 .loom-el-card.is-connect-source {
@@ -288,6 +289,89 @@
 
 .loom-arrow-head {
   opacity: 0.82;
+}
+
+.loom-arrow-group.is-selected .loom-arrow-line,
+.loom-arrow-group.is-selected .loom-arrow-head {
+  opacity: 1;
+}
+
+/* 连线命中带：透明粗描边只负责鼠标命中，视觉仍由 .loom-arrow-line 呈现。 */
+.loom-arrow-hit {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+/* ── 隐藏卡片折叠提示：带圈数字 + 方向箭头 ───────────────────
+   从历史样式恢复：被隐藏的被引用卡片在引用卡片外侧以短箭头指示方向，
+   箭头末端是带圈数字（该方向折叠隐藏的卡片数量）；点击数字恢复这一组卡片。 */
+.collapsed-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 7;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.collapsed-badge {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--gc-accent) 55%, transparent);
+  border-radius: 999px;
+  background: var(--gc-surface-2);
+  box-shadow: var(--gc-shadow-2);
+  color: var(--gc-text-1);
+  font-size: var(--gc-font-hint);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.collapsed-badge:hover,
+.collapsed-badge:focus-visible {
+  border-color: var(--gc-accent);
+  background: color-mix(in srgb, var(--gc-accent) 16%, var(--gc-surface-2));
+  transform: translate(-50%, -50%) scale(1.08);
+  outline: none;
+}
+
+.collapsed-badge:focus-visible {
+  box-shadow: 0 0 0 2px var(--gc-focus-outline), var(--gc-shadow-2);
+}
+
+.collapsed-arrow {
+  position: absolute;
+  display: block;
+  width: 18px;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--gc-accent) 70%, transparent);
+  transform-origin: 50% 50%;
+  pointer-events: none;
+}
+
+.collapsed-arrow::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -5px;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 6px solid color-mix(in srgb, var(--gc-accent) 80%, transparent);
+  transform: translateY(-50%);
 }
 
 .loom-arrow-labels {
@@ -581,10 +665,9 @@ html[data-theme='light'] .loom-el-card:hover {
 
 html[data-theme='light'] .loom-el-card.is-selected {
   box-shadow:
-    inset 0 0 0 1.5px color-mix(in srgb, var(--type-color, #3e9ccc) 58%, #34481f),
-    0 0 0 1px color-mix(in srgb, var(--accent, #8fbd3c) 46%, #465b31),
-    0 22px 48px -14px rgba(40, 48, 64, 0.3),
-    0 0 36px -14px color-mix(in srgb, var(--accent, #8fbd3c) 62%, transparent);
+    inset 0 0 0 1.5px var(--gc-border-strong),
+    0 0 0 1px var(--gc-border-strong),
+    0 22px 48px -14px rgba(40, 48, 64, 0.3);
 }
 
 html[data-theme='light'] .loom-el-card.is-dragging {

@@ -357,6 +357,13 @@
   text-overflow: ellipsis;
 }
 
+/* 不允许自动扩展（自定义选项 / 引用但关闭扩展）时只读：只展示当前值，
+   点击或键盘展开候选选择；隐藏文本光标，避免让用户误以为可以输入新值。 */
+.loom-enum.is-readonly .loom-combo-input {
+  cursor: pointer;
+  caret-color: transparent;
+}
+
 .loom-combo-toggle {
   position: absolute;
   right: 3px;

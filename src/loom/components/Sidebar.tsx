@@ -29,6 +29,8 @@ export interface SidebarProps {
   typeName: string;
   /** 当前页可见的元素名称集合。 */
   visible: Set<string>;
+  /** 当前类型在当前页是否显示为卡片（每页独立，由头部眼睛按钮切换）。 */
+  typeVisible: boolean;
   selected: ElementRef | null;
   onSelect(ref: ElementRef): void;
   onAdd(): void;
@@ -36,6 +38,8 @@ export interface SidebarProps {
   onDelete(ref: ElementRef): void;
   /** 打开当前类型的字段 / 卡片设置。 */
   onOpenSettings(): void;
+  /** 切换当前类型在当前页的卡片显隐（不影响其它标签页与元素级显隐）。 */
+  onToggleTypeVisible(): void;
   /** 资源库大类模式下的当前小类；enum 模式或未启用资源库层级时为空。 */
   subcategory?: SidebarSubcategory | null;
   /** 重命名真实小类；返回 CommitResult 以显示行内错误。 */
@@ -74,16 +78,16 @@ function addButtonLabel(
   return label.length > 8 ? t('添加元素') : t('添加{type}', { type: typeName });
 }
 
-function typeIcon(typeName: string, card: boolean): IconName {
+function typeIcon(typeName: string): IconName {
   if (typeName === ITEM_TYPE) return 'box';
   if (typeName === RECIPE_TYPE) return 'book';
   if (typeName === BUILDING_TYPE) return 'factory';
-  return card ? 'box' : 'layers';
+  return 'box';
 }
 
 /**
  * 元素列表：
- * - 头部：类型色点 + 类型名 + 元素数量 + 靠右的齿轮设置按钮；
+ * - 头部：类型色点 + 类型名 + 元素数量 + 靠右的当前页显隐眼睛与齿轮设置按钮；
  * - 搜索：按元素名与卡片字段摘要过滤；
  * - 列表：点主体选中，眼睛切换本页显隐，垃圾桶删除；
  * - 底部：添加元素。
@@ -92,12 +96,14 @@ export function Sidebar({
   doc,
   typeName,
   visible,
+  typeVisible,
   selected,
   onSelect,
   onAdd,
   onToggleVisible,
   onDelete,
   onOpenSettings,
+  onToggleTypeVisible,
   subcategory = null,
   onRenameSubcategory,
   onDeleteSubcategory,
@@ -124,7 +130,7 @@ export function Sidebar({
 
   const type = getType(doc, typeName);
   const color = type ? typeColor(type.name, type.builtin) : 'var(--accent)';
-  const icon = typeIcon(typeName, type?.card ?? false);
+  const icon = typeIcon(typeName);
   const headerIcon: IconRef =
     type?.icon ?? { source: 'library', value: defaultLibraryIconForType(typeName) };
   const addLabel = addButtonLabel(typeName, t);
@@ -214,14 +220,8 @@ export function Sidebar({
             >
               <IconDisplay icon={headerIcon} size={16} projectDir={projectDir} />
             </span>
-            <span className="sidebar-head-name" title={typeName}>
-              {typeName}
-            </span>
-            {subcategory && (
+            {subcategory ? (
               <>
-                <span className="sidebar-head-sep" aria-hidden="true">
-                  /
-                </span>
                 {editingSub ? (
                   <input
                     className="input sidebar-subcategory-input"
@@ -251,7 +251,7 @@ export function Sidebar({
                   />
                 ) : (
                   <span
-                    className="sidebar-subcategory"
+                    className="sidebar-head-name"
                     data-testid="sidebar-subcategory"
                     title={subcategory.label}
                   >
@@ -283,9 +283,28 @@ export function Sidebar({
                   </>
                 )}
               </>
+            ) : (
+              <span className="sidebar-head-name" title={typeName}>
+                {typeName}
+              </span>
             )}
             <span className="sidebar-list-count">{t('{count} 个', { count: total })}</span>
           </span>
+          <button
+            type="button"
+            className={`sidebar-action sidebar-type-visibility${typeVisible ? '' : ' is-hidden-on'}`}
+            data-testid="sidebar-toggle-type-visible"
+            aria-label={
+              typeVisible
+                ? t('在当前页隐藏「{type}」', { type: typeName })
+                : t('在当前页显示「{type}」', { type: typeName })
+            }
+            aria-pressed={typeVisible}
+            title={typeVisible ? t('在当前页隐藏该选择类型') : t('在当前页显示该选择类型')}
+            onClick={onToggleTypeVisible}
+          >
+            <Icon name={typeVisible ? 'eye' : 'eyeOff'} size={16} />
+          </button>
           <button
             type="button"
             className="sidebar-action sidebar-settings"
@@ -329,8 +348,9 @@ export function Sidebar({
           </div>
         </div>
 
-        <div className="sidebar-list">
+        <div className="sidebar-list" data-type-visible={typeVisible ? 'true' : 'false'}>
           {filteredRows.map((row) => {
+            // 行眼睛只反映元素自身是否出现在本页；类型隐藏由头部眼睛单独表达。
             const hidden = !visible.has(row.name);
             const ref: ElementRef = { type: typeName, name: row.name };
             const isSelected =
@@ -381,12 +401,22 @@ export function Sidebar({
                     className={`sidebar-action${hidden ? ' is-hidden-on' : ''}`}
                     data-testid="sidebar-toggle-visible"
                     aria-label={
-                      hidden
-                        ? t('显示「{name}」', { name: row.name })
-                        : t('隐藏「{name}」', { name: row.name })
+                      !typeVisible
+                        ? hidden
+                          ? t('类型已隐藏，标记为显示「{name}」', { name: row.name })
+                          : t('类型已隐藏，标记为隐藏「{name}」', { name: row.name })
+                        : hidden
+                          ? t('显示「{name}」', { name: row.name })
+                          : t('隐藏「{name}」', { name: row.name })
                     }
                     aria-pressed={!hidden}
-                    title={hidden ? t('在本页显示该元素') : t('在本页隐藏该元素')}
+                    title={
+                      !typeVisible
+                        ? t('类型已隐藏：点击仅切换元素标记，显示类型后生效')
+                        : hidden
+                          ? t('在本页显示该元素')
+                          : t('在本页隐藏该元素')
+                    }
                     onClick={(event) => {
                       event.stopPropagation();
                       onToggleVisible(ref);

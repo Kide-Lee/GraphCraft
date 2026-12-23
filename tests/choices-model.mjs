@@ -286,14 +286,15 @@ check('1a 空白工程：仅 物品/配方/建筑 三个内置类型，无独立
   assert.deepEqual(schema.BUILTIN_BUILDING_TYPE, ['建筑']);
   for (const name of ['物品', '配方', '建筑']) {
     const type = schema.getType(doc, name);
-    assert.ok(type && type.builtin && type.card && type.primary, `${name} 应为内置 primary 卡片类型`);
+    assert.ok(type && type.builtin && type.primary, `${name} 应为内置 primary 类型`);
+    assert.equal(Object.prototype.hasOwnProperty.call(type, 'card'), false, `${name} 不应再有内禀 card 属性`);
     assert.equal(Object.prototype.hasOwnProperty.call(type.elements, '类型'), false, `${name} 不应有旧分类元素`);
   }
   // 旧的独立分类枚举类型不再存在（物品类型等只是字段名常量）。
-  assert.equal(schema.ITEM_KIND_TYPE, '物品类型');
-  assert.equal(schema.RECIPE_KIND_TYPE, '配方类型');
-  assert.equal(schema.BUILDING_KIND_TYPE, '建筑类型');
-  for (const name of ['物品类型', '配方类型', '建筑类型']) {
+  assert.equal(schema.ITEM_KIND_TYPE, '类型');
+  assert.equal(schema.RECIPE_KIND_TYPE, '类型');
+  assert.equal(schema.BUILDING_KIND_TYPE, '类型');
+  for (const name of ['物品类型', '配方类型', '建筑类型', '类型']) {
     assert.equal(schema.getType(doc, name), undefined, `不应存在独立类型「${name}」`);
   }
   // 内部 enum 标识保留：UI 称「选择」，但字段与类型清单仍用 enum。
@@ -302,17 +303,17 @@ check('1a 空白工程：仅 物品/配方/建筑 三个内置类型，无独立
   assert.equal(schema.isScalarField({ name: '选择', type: 'enum', ...refSingle('物品') }), true);
 });
 
-check('1b 内置分类字段为 required inline 单选选择：物品类型/配方类型/建筑类型，初始选项与默认值为空', () => {
+check('1b 预置大类分类字段与自建类型一致（无 required 锁定）：inline 单选选择，初始选项与默认值为空', () => {
   const doc = schema.createBlankDoc();
   const expectations = [
-    ['物品', '物品类型'],
-    ['配方', '配方类型'],
-    ['建筑', '建筑类型'],
+    ['物品', '类型'],
+    ['配方', '类型'],
+    ['建筑', '类型'],
   ];
   for (const [typeName, fieldName] of expectations) {
     const field = schema.getField(schema.getType(doc, typeName), fieldName);
     assert.ok(field, `${typeName}.${fieldName} 应存在`);
-    assert.equal(field.required, true, `${fieldName} 应保留 required`);
+    assert.equal(field.required, undefined, `${fieldName} 不应再有内置 required 锁定`);
     assert.equal(field.type, 'enum', `${fieldName} 内部类型仍是 enum`);
     assert.equal(field.source, 'inline');
     assert.equal(field.multiple, false);
@@ -329,16 +330,16 @@ check('1b 内置分类字段为 required inline 单选选择：物品类型/配�
   assert.equal(schema.categoryFieldNameFor('资源', true), '类型');
   assert.equal(schema.categoryFieldNameFor('资源', false), null);
   assert.equal(schema.isCategoryField('资源', '类型', true), true);
-  assert.equal(schema.isCategoryField('物品', '物品类型', false), true);
+  assert.equal(schema.isCategoryField('物品', '类型', false), true);
 });
 
 check('1c 配方内置字段：生产建筑为引用单选；原料/产物为引用枚举键字典（键恒单选、含 source/options）', () => {
   const doc = schema.createBlankDoc();
   const recipe = schema.getType(doc, '配方');
-  assert.deepEqual(recipe.fields.map((field) => field.name), ['配方类型', '生产建筑', '每批耗时', '原料', '产物']);
+  assert.deepEqual(recipe.fields.map((field) => field.name), ['类型', '生产建筑', '每批耗时', '原料', '产物']);
   const building = schema.getField(recipe, '生产建筑');
   assert.equal(building.type, 'enum');
-  assert.equal(building.required, true);
+  assert.equal(building.required, undefined);
   assert.equal(building.source, 'reference');
   assert.equal(building.multiple, false);
   assert.equal(building.enumType, '建筑');
@@ -350,7 +351,7 @@ check('1c 配方内置字段：生产建筑为引用单选；原料/产物为引
   for (const [fieldName, direction] of [['原料', 'in'], ['产物', 'out']]) {
     const field = schema.getField(recipe, fieldName);
     assert.equal(field.type, 'dict');
-    assert.equal(field.required, true);
+    assert.equal(field.required, undefined);
     assert.deepEqual(field.key, {
       kind: 'enum',
       source: 'reference',
@@ -663,21 +664,19 @@ check('4d 字典键 enum：单选（无 multiple），支持 reference/inline；
   // 字典键即使携带 multiple 也不被当作多选；保存后应无该字段（见 updateEnumType 测试）。
 });
 
-check('4e 资源分类字段锁定为内联单选：内置 物品类型 不能改为引用/多选；合法的选项与默认值可保存', () => {
+check('4e 预置类型的字段与自建类型遵循同一规则：可改引用来源 / 多选，不再按内置身份锁定', () => {
   const state = blankState();
   const baseMeta = metaFromState(state, '物品');
-  const itemKind = fieldOf(state, '物品', '物品类型');
-  expectThrows(
-    () => schema.validateEnumTypeMeta(state.doc, { ...baseMeta, fields: [{ ...itemKind, source: 'reference', enumType: '建筑', options: [] }] }, '物品'),
-    /内置分类字段「物品类型」必须保持内联单选/,
+  const itemKind = fieldOf(state, '物品', '类型');
+  schema.validateEnumTypeMeta(
+    state.doc,
+    { ...baseMeta, fields: [{ ...itemKind, source: 'reference', enumType: '建筑', options: [], default: '' }] },
+    '物品',
   );
-  expectThrows(
-    () => schema.validateEnumTypeMeta(state.doc, { ...baseMeta, fields: [{ ...itemKind, multiple: true, default: [] }] }, '物品'),
-    /内置分类字段「物品类型」必须保持内联单选/,
-  );
-  expectThrows(
-    () => schema.validateEnumTypeMeta(state.doc, { ...baseMeta, fields: [{ ...itemKind, enumType: '物品' }] }, '物品'),
-    /内联选项模式不需要指定目标选择类型|内置分类字段「物品类型」必须保持内联单选/,
+  schema.validateEnumTypeMeta(
+    state.doc,
+    { ...baseMeta, fields: [{ ...itemKind, multiple: true, default: [] }] },
+    '物品',
   );
   // 合法的内联选项编辑应通过校验。
   const valid = { ...itemKind, options: ['矿物', '其他'], default: '矿物' };
@@ -1332,6 +1331,9 @@ check('7d duplicateElements：复制时引用单选/多选、数组、字典键�
   let state = populateBase(makeBaseState());
   // 让标签 甲/乙 也放到同一页并同时被复制，从而 copyMap 能映射到副本名。
   const sheetId = state.layout.sheets[0].id;
+  // 标签类型在本页隐藏：复制只带被选中的甲乙，不把未选中的桥接元素丙也卷进来；
+  // 副本加入 visible 但仍受 hiddenTypes 隐藏，重新显示该类型后才出现在画布。
+  state = documentMod.setTypeVisible(state, sheetId, '标签', false).state;
   state = documentMod.setElementVisible(state, sheetId, { type: '载体', name: '样本' }, true, { x: 0, y: 0 }).state;
   for (const name of ['甲', '乙', '丙']) {
     state = documentMod.setElementVisible(state, sheetId, { type: '标签', name }, true, { x: 300, y: 0 }).state;
@@ -1647,8 +1649,8 @@ check('9a 自定义 primary 自动补「类型」内联单选选择字段；不�
   assert.deepEqual(resourceMod.resourceClassifierFor(state.doc, '资源'), { fieldName: '类型', options: [] });
   assert.equal(resourceMod.resourceCategoryField(typeOf(state, '资源')), field);
   assert.equal(resourceMod.isResourceCategoryField(typeOf(state, '资源'), '类型'), true);
-  assert.equal(resourceMod.isResourceCategoryField(typeOf(state, '物品'), '物品类型'), true);
-  assert.equal(resourceMod.isResourceCategoryField(typeOf(state, '物品'), '类型'), false);
+  assert.equal(resourceMod.isResourceCategoryField(typeOf(state, '物品'), '类型'), true);
+  assert.equal(resourceMod.isResourceCategoryField(typeOf(state, '物品'), '物品类型'), false);
 });
 
 check('9b 分类新增：addResourceCategory 写入分类字段 options 末尾（不新增类型/不碰内置类型），自动命名并选中；重复/非法名拒绝', () => {
@@ -1687,7 +1689,7 @@ check('9b 分类新增：addResourceCategory 写入分类字段 options 末尾�
   builtin = addEl(builtin, '物品', '铁矿石');
   const added = resourceMod.addResourceCategory(builtin, '物品', '矿物');
   assert.equal(added.category, '矿物');
-  assert.deepEqual(fieldOf(added.state, '物品', '物品类型').options, ['矿物']);
+  assert.deepEqual(fieldOf(added.state, '物品', '类型').options, ['矿物']);
   assert.deepEqual(added.state.doc.types.map((type) => type.name), ['物品', '配方', '建筑']);
 });
 
@@ -1817,7 +1819,7 @@ check('9e 分类删除保护：仍被元素或默认值使用时拒绝并保留�
   let items = blankState();
   items = resourceMod.addResourceCategory(items, '物品', '矿物').state;
   items = addEl(items, '物品', '铁矿石');
-  items = setVal(items, '物品', '铁矿石', '物品类型', '矿物');
+  items = setVal(items, '物品', '铁矿石', '类型', '矿物');
   expectThrows(
     () => resourceMod.deleteResourceCategory(items, '物品', '矿物'),
     /小类「矿物」仍被 1 处引用，先移除引用再删除/,
@@ -2336,7 +2338,7 @@ check('11c 脏工程修复（reconcile/parse）：缺失或非法 source/multipl
   dict.key.options = [' 甲 ', '甲', '', '丙\u0007', '乙'];
   dict.key.enumType = '标签';
   // 内置分类字段被篡改为引用多选 -> 修复时强制回内联单选。
-  const itemKind = payload.editor.schema['物品'].fields.find((entry) => entry.name === '物品类型');
+  const itemKind = payload.editor.schema['物品'].fields.find((entry) => entry.name === '类型');
   itemKind.source = 'reference';
   itemKind.enumType = '物品';
   itemKind.multiple = true;
@@ -2369,18 +2371,15 @@ check('11c 脏工程修复（reconcile/parse）：缺失或非法 source/multipl
   assert.deepEqual(pd.key.options, ['甲', '乙']);
   // 原值里键 '甲'/'乙' 保留；默认字典值按清洗后选项规范化。
   assert.deepEqual(Object.keys(valOf(parsed.snapshot, '载体', '样本', '内联字典')).sort(), ['乙', '甲'].sort());
-  // 内置分类字段被强制回内联单选。
+  // 预置类型不再有「内置字段」特权：脏字段按通用规则保留 / 修复，不强制改回内联单选。
   const repairedItem = schema.getType(parsed.snapshot.doc, '物品');
-  assert.deepEqual(repairedItem.fields.map((entry) => entry.name), ['物品类型']);
+  assert.deepEqual(repairedItem.fields.map((entry) => entry.name), ['类型']);
   const repairedKind = repairedItem.fields[0];
-  assert.equal(repairedKind.source, 'inline');
-  assert.equal(repairedKind.multiple, false);
-  assert.equal(repairedKind.enumType, '');
-  assert.deepEqual(repairedKind.options, []);
-  assert.equal(repairedKind.default, '');
-  assert.equal(repairedKind.autoExtend, false);
-  assert.equal(repairedKind.allowCycle, true);
-  assert.equal(repairedKind.direction, 'out');
+  assert.equal(repairedKind.source, 'reference');
+  assert.equal(repairedKind.multiple, true);
+  assert.equal(repairedKind.enumType, '物品');
+  assert.equal(schema.hasPrimaryCategoryField(repairedItem), false, '「类型」不再是非空单选自定义选项字段时自动退出资源库大类');
+  assert.equal(repairedItem.primary, false);
   assert.deepEqual(parsed.snapshot.doc.types.map((type) => type.name), ['物品', '配方', '建筑', '标签', '载体']);
 });
 
@@ -2453,7 +2452,8 @@ check('11e 本地存档：key 为 recipe-loom:project:v3；只读写 v3、不读
 
     const state = populateBase(makeBaseState());
     const view = serializeMod.buildInitialView(state.layout);
-    storageMod.saveStoredProject(state, view, 'C:\\Users\\demo\\工程\\测试.json');
+    const saveResult = storageMod.saveStoredProject(state, view, 'C:\\Users\\demo\\工程\\测试.json');
+    assert.deepEqual(saveResult.ok, true);
     const afterSave = memory.dump();
     assert.equal(afterSave['recipe-loom:project:v1'], oldV1Record, '保存不得改动 v1 旧存档');
     assert.equal(afterSave['recipe-loom:project:v2'], oldV2Record, '保存不得覆盖或删除 v2 旧存档');
@@ -2509,6 +2509,64 @@ check('11e 本地存档：key 为 recipe-loom:project:v3；只读写 v3、不读
   }
 });
 
+check('11f 本地存档：存储不可用或写入失败时明确返回失败结果', () => {
+  const state = populateBase(makeBaseState());
+  const view = serializeMod.buildInitialView(state.layout);
+  const previousStorage = globalThis.localStorage;
+  try {
+    delete globalThis.localStorage;
+    assert.deepEqual(storageMod.saveStoredProject(state, view, null), { ok: false, reason: 'unavailable' });
+
+    const failingStorage = {
+      getItem() { return null; },
+      setItem() { throw new Error('quota exceeded'); },
+      removeItem() {},
+    };
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: failingStorage,
+      configurable: true,
+      writable: true,
+    });
+    const result = storageMod.saveStoredProject(state, view, null);
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'write-failed');
+  } finally {
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else Object.defineProperty(globalThis, 'localStorage', { value: previousStorage, configurable: true, writable: true });
+  }
+});
+
+check('11g 注入的 ProjectStore 与全局 localStorage 独立，支持内存读写及清除', () => {
+  const state = populateBase(makeBaseState());
+  const view = serializeMod.buildInitialView(state.layout);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const memory = makeMemoryStorage({ unrelated: 'keep' });
+  const store = storageMod.createProjectStore(memory);
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() { throw new Error('Injected store must not access global localStorage'); },
+    });
+    assert.equal(store.load(), null);
+    const result = store.save(state, view, 'C:/injected.json');
+    assert.equal(result.ok, true);
+    const loaded = store.load();
+    assert.equal(loaded.savedAt, result.savedAt);
+    assert.equal(loaded.projectPath, 'C:/injected.json');
+    assert.deepEqual(loaded.snapshot, state);
+    assert.equal(storageMod.createProjectStore(makeMemoryStorage()).load(), null);
+    assert.deepEqual(storageMod.createProjectStore(null).save(state, view, null), {
+      ok: false, reason: 'unavailable',
+    });
+    store.clear();
+    assert.equal(store.load(), null);
+    assert.equal(memory.getItem('unrelated'), 'keep');
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else delete globalThis.localStorage;
+  }
+});
+
 /* ═══════════════════════════════════════════════════════════════
  * 12. 示例工程（sample.ts）
  * ═══════════════════════════════════════════════════════════════ */
@@ -2517,15 +2575,15 @@ check('12a 示例工程：无独立分类枚举；三个内置大类分类字段
   const project = sampleMod.createSampleProject();
   const doc = project.snapshot.doc;
   assert.deepEqual(doc.types.map((type) => type.name), ['物品', '配方', '建筑', '科技']);
-  for (const name of ['物品类型', '配方类型', '建筑类型']) {
+  for (const name of ['物品类型', '配方类型', '建筑类型', '类型']) {
     assert.equal(schema.getType(doc, name), undefined, `示例不应再有独立类型「${name}」`);
   }
   const field = (typeName, fieldName) => schema.getField(schema.getType(doc, typeName), fieldName);
 
   for (const [typeName, fieldName, options] of [
-    ['物品', '物品类型', ['矿物', '金属', '零件', '产品']],
-    ['配方', '配方类型', ['采集', '冶炼', '加工', '装配']],
-    ['建筑', '建筑类型', ['采集设施', '生产设施']],
+    ['物品', '类型', ['矿物', '金属', '零件', '产品']],
+    ['配方', '类型', ['采集', '冶炼', '加工', '装配']],
+    ['建筑', '类型', ['采集设施', '生产设施']],
   ]) {
     const spec = field(typeName, fieldName);
     assert.equal(spec.type, 'enum');
@@ -2534,10 +2592,10 @@ check('12a 示例工程：无独立分类枚举；三个内置大类分类字段
     assert.equal(spec.enumType, '');
     assert.deepEqual(spec.options, options);
     assert.equal(spec.default, '');
-    assert.equal(spec.required, true);
+    assert.equal(spec.required, undefined);
   }
 
-  assert.deepEqual(schema.getType(doc, '物品').fields.map((item) => item.name), ['物品类型', '特性']);
+  assert.deepEqual(schema.getType(doc, '物品').fields.map((item) => item.name), ['类型', '特性']);
   const trait = field('物品', '特性');
   assert.equal(trait.type, 'enum');
   assert.equal(trait.source, 'inline');
@@ -2546,7 +2604,7 @@ check('12a 示例工程：无独立分类枚举；三个内置大类分类字段
   assert.deepEqual(trait.default, []);
 
   assert.deepEqual(schema.getType(doc, '配方').fields.map((item) => item.name), [
-    '配方类型',
+    '类型',
     '生产建筑',
     '每批耗时',
     '原料',
@@ -2602,15 +2660,15 @@ check('12b 示例工程数据：27 个元素与分类/特性/多选引用值正�
   assert.equal(schema.formatFieldValue(fieldOf(state, '物品', '特性'), valOf(state, '物品', '铁矿石', '特性'), doc), '基础材料、可堆叠、可熔炼');
   assert.equal(schema.formatFieldValue(fieldOf(state, '物品', '特性'), valOf(state, '物品', '铜线', '特性'), doc), '可堆叠、可导电');
   assert.deepEqual(valOf(state, '物品', '机械组件', '特性'), ['可堆叠']);
-  assert.equal(valOf(state, '物品', '铁矿石', '物品类型'), '矿物');
-  assert.equal(valOf(state, '物品', '铜线', '物品类型'), '金属');
-  assert.equal(valOf(state, '物品', '齿轮', '物品类型'), '零件');
-  assert.equal(valOf(state, '物品', '机械组件', '物品类型'), '产品');
+  assert.equal(valOf(state, '物品', '铁矿石', '类型'), '矿物');
+  assert.equal(valOf(state, '物品', '铜线', '类型'), '金属');
+  assert.equal(valOf(state, '物品', '齿轮', '类型'), '零件');
+  assert.equal(valOf(state, '物品', '机械组件', '类型'), '产品');
   // 配方。
-  assert.equal(valOf(state, '配方', '铁矿开采', '配方类型'), '采集');
-  assert.equal(valOf(state, '配方', '铁板熔炼', '配方类型'), '冶炼');
-  assert.equal(valOf(state, '配方', '铜线拉制', '配方类型'), '加工');
-  assert.equal(valOf(state, '配方', '机械组件装配', '配方类型'), '装配');
+  assert.equal(valOf(state, '配方', '铁矿开采', '类型'), '采集');
+  assert.equal(valOf(state, '配方', '铁板熔炼', '类型'), '冶炼');
+  assert.equal(valOf(state, '配方', '铜线拉制', '类型'), '加工');
+  assert.equal(valOf(state, '配方', '机械组件装配', '类型'), '装配');
   assert.equal(valOf(state, '配方', '铁矿开采', '生产建筑'), '采矿机');
   assert.equal(valOf(state, '配方', '铁板熔炼', '生产建筑'), '熔炼炉');
   assert.equal(valOf(state, '配方', '机械组件装配', '生产建筑'), '装配中心');
@@ -2629,9 +2687,9 @@ check('12b 示例工程数据：27 个元素与分类/特性/多选引用值正�
   assert.equal(needed('机械组件装配'), '精密装配');
   assert.equal(needed('铜线拉制'), '');
   // 建筑。
-  for (const name of ['采矿机']) assert.equal(valOf(state, '建筑', name, '建筑类型'), '采集设施');
+  for (const name of ['采矿机']) assert.equal(valOf(state, '建筑', name, '类型'), '采集设施');
   for (const name of ['熔炼炉', '拉丝机', '高炉', '组装机', '蚀刻机', '装配中心']) {
-    assert.equal(valOf(state, '建筑', name, '建筑类型'), '生产设施');
+    assert.equal(valOf(state, '建筑', name, '类型'), '生产设施');
   }
   // 科技多选引用。
   assert.deepEqual(valOf(state, '科技', '基础冶炼', '解锁建筑'), ['采矿机', '熔炼炉', '拉丝机', '高炉']);
@@ -2665,7 +2723,7 @@ check('12c 示例工程引用图：只有 reference 字段产生箭头（含多�
   const { snapshot } = sampleMod.createSampleProject();
   const doc = snapshot.doc;
   const graph = documentMod.referenceGraph(doc);
-  const inlineFields = new Set(['物品类型', '特性', '配方类型', '建筑类型', '优先级']);
+  const inlineFields = new Set(['类型', '特性', '优先级']);
   assert.equal(graph.arrows.some((arrow) => inlineFields.has(arrow.field)), false, '内联单选/多选字段不得产生引用箭头');
   const byField = new Map();
   for (const arrow of graph.arrows) {

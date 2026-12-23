@@ -15,6 +15,7 @@ import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
 import { useCommitFeedback } from './shared';
 import { Button } from '../../ui';
+import { optionalDesktopGateway } from '../../../application/ports/desktopGateway';
 
 type FileStatus =
   | { kind: 'idle' }
@@ -69,7 +70,7 @@ export function FilePathField({
       setStatus({ kind: 'idle' });
       return;
     }
-    const files = typeof window !== 'undefined' ? window.graphCraft?.files : undefined;
+    const files = optionalDesktopGateway()?.files;
     if (!files) {
       setStatus({ kind: 'error', message: t('当前环境不支持文件检查') });
       return;
@@ -128,7 +129,7 @@ export function FilePathField({
 
   const pickFile = async () => {
     if (disabled || busy) return;
-    const files = typeof window !== 'undefined' ? window.graphCraft?.files : undefined;
+    const files = optionalDesktopGateway()?.files;
     if (!files) {
       feedback.fail(t('当前环境不支持文件选择'));
       return;
@@ -166,7 +167,7 @@ export function FilePathField({
 
   const reveal = async () => {
     if (disabled) return;
-    const files = typeof window !== 'undefined' ? window.graphCraft?.files : undefined;
+    const files = optionalDesktopGateway()?.files;
     if (!files) {
       feedback.fail(t('当前环境不支持打开文件位置'));
       return;

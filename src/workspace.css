@@ -460,10 +460,9 @@ html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
   color: var(--text);
 }
 
-/* 导航选中态：填色 / 描边 / 文字全部从同一个主题强调色派生，不掺灰或墨色，
-   深色与浅色各自干净成立；底栏标签页的选中态沿用同一组取值。 */
+/* 导航选中态：只保留填色与文字着色，不再描外边框；两者都从同一个主题强调色
+   派生，不掺灰或墨色，深色与浅色各自干净成立；底栏标签页的选中态沿用同一组取值。 */
 .library-rail-btn.is-active {
-  border-color: color-mix(in srgb, var(--gc-accent) 52%, transparent);
   background: color-mix(in srgb, var(--gc-accent) 16%, transparent);
   color: var(--gc-accent);
 }
@@ -666,7 +665,6 @@ html[data-theme='light'] .library-rail-btn:hover {
 }
 
 html[data-theme='light'] .library-rail-btn.is-active {
-  border-color: color-mix(in srgb, var(--gc-accent) 46%, transparent);
   background: color-mix(in srgb, var(--gc-accent) 16%, transparent);
   color: var(--gc-accent);
 }
@@ -937,11 +935,17 @@ html[data-theme='light'] .canvas-hint {
   gap: 1px;
   flex: none;
   height: 26px;
-  border-bottom: 1px solid var(--border);
+  /* 底边框常驻占位但透明，悬停 / 键盘聚焦时才显色，避免出现 / 消失引起 1px 位移。 */
+  border-bottom: 1px solid transparent;
   border-radius: 7px;
   color: var(--text-3);
   font-size: var(--gc-font-hint);
-  transition: background 0.13s, color 0.13s;
+  transition: background 0.13s, color 0.13s, border-color 0.13s;
+}
+
+.library-rail-back:hover,
+.library-rail-back:focus-visible {
+  border-bottom-color: var(--border);
 }
 
 .library-rail-back:hover {

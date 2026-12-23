@@ -22,24 +22,6 @@
   white-space: nowrap;
 }
 
-.loom-settings-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  color: var(--text-3);
-  font-size: var(--gc-font-hint);
-  white-space: nowrap;
-}
-
-.loom-settings-pill.is-on {
-  border-color: rgba(200, 243, 107, 0.26);
-  background: rgba(200, 243, 107, 0.09);
-  color: var(--accent);
-}
-
 /* ── 错误条：常驻在头部与滚动区之间，始终可见 ─────────────── */
 
 .loom-settings-error {
@@ -71,26 +53,6 @@
 .loom-settings-section:last-child {
   border-bottom: none;
   padding-bottom: 4px;
-}
-
-.loom-settings-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.loom-settings-section-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--text);
-  font-size: var(--gc-font-body);
-  font-weight: 650;
-  letter-spacing: 0.02em;
 }
 
 .loom-settings-count {
@@ -357,17 +319,17 @@
 }
 
 .loom-settings-field-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  position: relative;
+  display: block;
   padding: 7px 8px 7px 10px;
 }
 
 .loom-settings-field-main {
   display: flex;
-  align-items: center;
-  flex: 1;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
   min-width: 0;
   padding: 2px 0;
   text-align: left;
@@ -378,9 +340,9 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  flex: none;
   gap: 6px;
-  max-width: 54%;
+  /* 第一行右侧留给操作按钮列（3 × 23px + 余量），标题过长时换行。 */
+  max-width: calc(100% - 74px);
 }
 
 .loom-settings-field-name {
@@ -410,7 +372,7 @@
 }
 
 .loom-settings-field-summary {
-  flex: 1;
+  flex: none;
   min-width: 0;
   overflow: hidden;
   color: var(--text-3);
@@ -433,10 +395,12 @@
 }
 
 .loom-settings-field-actions {
+  position: absolute;
+  top: 5px;
+  right: 4px;
   display: flex;
   align-items: center;
-  flex: none;
-  gap: 1px;
+  gap: 0;
 }
 
 .loom-settings-field-body {
@@ -723,12 +687,6 @@ html[data-theme='light'] .loom-settings-badge {
   color: #56731d;
 }
 
-html[data-theme='light'] .loom-settings-pill.is-on {
-  border-color: rgba(143, 189, 60, 0.4);
-  background: rgba(143, 189, 60, 0.12);
-  color: #56731d;
-}
-
 html[data-theme='light'] .loom-settings-count {
   background: rgba(24, 35, 52, 0.06);
 }
@@ -818,7 +776,7 @@ html[data-theme='light'] .loom-settings-add-field {
   }
 
   .loom-settings-field-title {
-    max-width: 100%;
+    max-width: calc(100% - 74px);
   }
 
   .loom-settings-field-summary {
@@ -1114,7 +1072,6 @@ html[data-theme='light'] .loom-settings-color-quick-btn {
   flex: none;
   gap: 4px;
   padding: 12px 12px 10px 8px;
-  border-bottom: 1px solid var(--border);
 }
 
 .settings-panel-back {
@@ -1180,20 +1137,6 @@ html[data-theme='light'] .settings-panel-back:hover {
 .input.settings-panel-name:disabled {
   opacity: 0.9;
   cursor: default;
-}
-
-.settings-panel-badges {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.settings-panel-badges .loom-settings-badge,
-.settings-panel-badges .loom-settings-pill {
-  height: 18px;
-  padding: 0 6px;
-  font-size: var(--gc-font-hint);
 }
 
 .settings-panel-tabs {
@@ -1262,27 +1205,6 @@ html[data-theme='light'] .settings-panel-tab.is-active {
   border-bottom: none;
 }
 
-.settings-panel .loom-settings-section-head {
-  align-items: flex-start;
-  gap: 4px 8px;
-  margin-bottom: 10px;
-}
-
-.settings-panel .loom-settings-section-title {
-  font-size: var(--gc-font-body);
-}
-
-.settings-panel .loom-settings-section-hint {
-  flex: 1 0 100%;
-  order: 3;
-  font-size: var(--gc-font-hint);
-}
-
-.settings-panel .loom-settings-section-head .loom-settings-mini-btn {
-  flex: none;
-  margin-left: auto;
-}
-
 .settings-panel .loom-settings-grid {
   grid-template-columns: minmax(0, 1fr);
   gap: 9px;
@@ -1302,18 +1224,16 @@ html[data-theme='light'] .settings-panel-tab.is-active {
 }
 
 .settings-panel .loom-settings-field-head {
-  gap: 2px;
   padding: 6px 4px 6px 8px;
 }
 
 .settings-panel .loom-settings-field-main {
   align-items: stretch;
-  flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .settings-panel .loom-settings-field-title {
-  max-width: 100%;
+  max-width: calc(100% - 74px);
   gap: 4px;
 }
 
@@ -1332,6 +1252,8 @@ html[data-theme='light'] .settings-panel-tab.is-active {
 }
 
 .settings-panel .loom-settings-field-actions {
+  top: 5px;
+  right: 4px;
   gap: 0;
 }
 
@@ -1430,6 +1352,7 @@ html[data-theme='light'] .settings-panel-tab.is-active {
   display: flex;
   align-items: center;
   flex: none;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
   padding: 9px 12px;
@@ -1454,11 +1377,15 @@ html[data-theme='light'] .settings-panel-foot {
   margin-left: auto;
 }
 
-.settings-panel-foot-actions [data-ui-button] {
+.settings-panel-foot [data-ui-button] {
   height: 31px;
   padding: 0 11px;
   border-radius: 8px;
   font-size: var(--gc-font-body);
+}
+
+.settings-panel-foot > .loom-settings-mini-btn {
+  flex: none;
 }
 
 @media (max-width: 920px) {

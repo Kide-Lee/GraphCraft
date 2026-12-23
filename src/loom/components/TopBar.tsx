@@ -24,6 +24,7 @@ interface TopBarProps {
   onOpenHelp: () => void;
   onOpenLanguageSettings: () => void;
   onToggleDevTools: () => void;
+  onOpenPlugins: () => void;
 }
 
 function formatTime(timestamp: number | null, locale: UiLocale): string {
@@ -60,6 +61,7 @@ export function TopBar({
   onOpenHelp,
   onOpenLanguageSettings,
   onToggleDevTools,
+  onOpenPlugins,
 }: TopBarProps) {
   const [menu, setMenu] = useState<'export' | 'more' | null>(null);
   const { t, locale } = useI18n();
@@ -162,6 +164,10 @@ export function TopBar({
                 <span className="menu-text">{t('语言设置')}</span>
               </button>
               <div className="menu-sep" />
+              <button type="button" role="menuitem" className="menu-item" data-testid="menu-plugins" onClick={() => runMenuAction(onOpenPlugins)}>
+                <span className="menu-icon"><Icon name="gear" size={17} /></span>
+                <span className="menu-text">{t('插件')}</span>
+              </button>
               <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onToggleDevTools)}>
                 <span className="menu-icon">
                   <Icon name="gear" size={17} />

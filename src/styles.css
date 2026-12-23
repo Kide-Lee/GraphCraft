@@ -371,6 +371,24 @@ kbd {
   background: rgba(255, 255, 255, 0.055);
 }
 
+/* 顶栏下拉菜单（左上角 ··· 与导出）：行高收紧，图标座同步缩小；
+   左栏「新增」菜单沿用原来的舒展尺寸。 */
+.topbar .menu-item {
+  gap: 8px;
+  padding: 6px 10px;
+  font-weight: 400;
+}
+
+.topbar .menu-item .menu-text {
+  font-weight: 400;
+}
+
+.topbar .menu-item .menu-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
 .menu-icon {
   display: flex;
   align-items: center;
@@ -1728,6 +1746,38 @@ html[data-theme='light'] .multi-action-bar {
 .help-dialog {
   width: min(680px, 100%);
 }
+
+.plugins-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: min(720px, calc(100vh - 32px));
+}
+
+.plugins-scroll {
+  display: grid;
+  gap: 10px;
+  overflow: auto;
+  padding: 0 20px 16px;
+}
+
+.plugin-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--gc-border-subtle);
+}
+
+.plugin-main { flex: 1; min-width: 0; }
+.plugin-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.plugin-title-line strong { color: var(--gc-text-1); }
+.plugin-main p { margin: 5px 0; color: var(--gc-text-2); font-size: var(--gc-font-hint); }
+.plugin-main small { display: block; color: var(--gc-text-3); font-size: var(--gc-font-hint); }
+.plugin-status, .plugin-lock { border-radius: 999px; padding: 2px 7px; font-size: var(--gc-font-hint); background: var(--gc-fill-08); color: var(--gc-text-2); }
+.plugin-status-active { color: var(--gc-status-ok); }
+.plugin-status-failed, .plugin-error, .plugin-main .plugin-error { color: var(--gc-status-danger); }
+.plugins-empty { padding: 28px; color: var(--gc-text-3); text-align: center; }
+.plugins-error { padding: 8px 0; }
+.plugins-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--gc-text-3); font-size: var(--gc-font-hint); }
 
 .help-scroll {
   overflow-y: auto;

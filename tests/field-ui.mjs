@@ -16,6 +16,12 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createJiti } from 'jiti';
+
+// 类型清单由注册表派生，读取实际导出而非约束实现必须为数组字面量。
+const jiti = createJiti(import.meta.url);
+const schemaModule = await jiti.import('../src/loom/schema.ts');
+const labelsModule = await jiti.import('../src/loom/components/field-settings/labels.tsx');
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
@@ -254,15 +260,13 @@ check('模型契约：vector3 标量类型、Vector3Value {x,y,z}、isVector3Val
 });
 
 check('类型标签与下拉顺序与模型 FIELD_TYPES / SCALAR_TYPES 一致', () => {
-  assert.match(LABELS, /FIELD_TYPE_LABELS[\s\S]*?vector3: '三维向量'/, 'FIELD_TYPE_LABELS 缺少 vector3');
-  assert.match(LABELS, /SCALAR_TYPE_LABELS[\s\S]*?vector3: '三维向量'/, 'SCALAR_TYPE_LABELS 缺少 vector3');
-  const schemaScalars = /SCALAR_TYPES:\s*ScalarType\[\]\s*=\s*\[([^\]]+)\]/.exec(SCHEMA)?.[1] ?? '';
-  const labelScalars = /SCALAR_TYPE_OPTIONS:\s*ScalarType\[\]\s*=\s*\[([^\]]+)\]/.exec(LABELS)?.[1] ?? '';
-  const normalize = (text) => [...text.matchAll(/'([a-z0-9]+)'/g)].map((match) => match[1]).join(',');
-  assert.equal(normalize(labelScalars), normalize(schemaScalars), 'SCALAR_TYPE_OPTIONS 与 schema.SCALAR_TYPES 顺序不一致');
-  const schemaFields = /FIELD_TYPES:\s*FieldType\[\]\s*=\s*\[([^\]]+)\]/.exec(SCHEMA)?.[1] ?? '';
-  const labelFields = /FIELD_TYPE_OPTIONS:\s*FieldType\[\]\s*=\s*\[([^\]]+)\]/.exec(LABELS)?.[1] ?? '';
-  assert.equal(normalize(labelFields), normalize(schemaFields), 'FIELD_TYPE_OPTIONS 与 schema.FIELD_TYPES 顺序不一致');
+  assert.equal(labelsModule.FIELD_TYPE_LABELS.vector3, '三维向量', 'FIELD_TYPE_LABELS 缺少 vector3');
+  assert.equal(labelsModule.SCALAR_TYPE_LABELS.vector3, '三维向量', 'SCALAR_TYPE_LABELS 缺少 vector3');
+  const schemaScalars = schemaModule.SCALAR_TYPES.join(',');
+  assert.equal(labelsModule.SCALAR_TYPE_OPTIONS.join(','), schemaScalars, 'SCALAR_TYPE_OPTIONS 与 schema.SCALAR_TYPES 顺序不一致');
+  assert.equal(labelsModule.SCALAR_TYPE_OPTIONS.map((type) => labelsModule.SCALAR_TYPE_LABELS[type]).join(','), '整数,小数,字符串,布尔,选择,文件地址,颜色,三维向量', '标量标签未由注册表提供');
+  const schemaFields = schemaModule.FIELD_TYPES.join(',');
+  assert.equal(labelsModule.FIELD_TYPE_OPTIONS.join(','), schemaFields, 'FIELD_TYPE_OPTIONS 与 schema.FIELD_TYPES 顺序不一致');
 });
 
 check('Inspector：vector3 标题 + X/Y/Z 三轴输入同行，带 anchor / 可访问名称', () => {
@@ -381,6 +385,20 @@ check('新增三维向量文案在 en / es / ja 中齐备', () => {
       assert(text.includes(`'${key}':`), `${lang} 缺少文案「${key}」`);
     }
   }
+});
+
+check('设置面板不再渲染 .loom-settings-section-title（分类设置 / 字段列表标题），添加字段按钮仍在 footer', () => {
+  const panel = read('src/loom/components/EnumSettingsPanel.tsx');
+  assert(!panel.includes('loom-settings-section-title'), '设置面板不应再渲染区块标题 .loom-settings-section-title');
+  assert(!panel.includes("t('分类设置')"), '类型页不应再渲染「分类设置」标题');
+  assert(!panel.includes("t('字段列表')"), '字段页不应再渲染「字段列表」标题');
+  const footerStart = panel.indexOf('<footer className="settings-panel-foot">');
+  const footerEnd = panel.indexOf('</footer>', footerStart);
+  assert(footerStart >= 0 && footerEnd > footerStart, 'settings-panel-foot footer 结构应保留');
+  const footer = panel.slice(footerStart, footerEnd);
+  assert(footer.includes('data-testid="settings-add-field"'), '添加字段按钮应保留在 footer 中');
+  assert(footer.includes("tab === 'fields'"), '添加字段按钮应仅在字段页签显示');
+  assert(footer.includes('settings-panel-foot-actions'), '取消 / 保存按钮组应保留在 footer 右侧');
 });
 
 /* ── 汇总 ─────────────────────────────────────────────────── */

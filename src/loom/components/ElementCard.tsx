@@ -22,6 +22,8 @@ export interface ElementCardProps {
   projectDir?: string;
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void;
+  /** 双击卡片：收起这张卡片（只隐藏当前页显示，不删除元素与字段值）。 */
+  onDoubleClick?: () => void;
 }
 
 /**
@@ -44,6 +46,7 @@ export function ElementCard({
   projectDir = '',
   onPointerDown,
   onContextMenu,
+  onDoubleClick,
 }: ElementCardProps) {
   const element = type.elements[name];
   if (!element) return null;
@@ -89,7 +92,10 @@ export function ElementCard({
       aria-label={`${type.name}：${name}`}
       onPointerDown={onPointerDown}
       onContextMenu={onContextMenu}
-      onDoubleClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        onDoubleClick?.();
+      }}
     >
       <span className="loom-el-accent" aria-hidden="true" />
       <div className="loom-el-head">

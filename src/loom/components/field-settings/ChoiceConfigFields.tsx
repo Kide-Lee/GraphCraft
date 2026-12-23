@@ -4,7 +4,7 @@
  * 负责：
  * - 来源切换：引用资源（目标类型元素） / 自定义选项（字段内 options）；
  * - 单选 / 多选（仅值字段；字典键恒单选）；
- * - 引用来源：目标选择类型、自动扩展、允许组成引用环、引用方向；
+ * - 引用来源：目标选择类型、自动扩展、允许组成引用环、箭头朝向；
  * - 自定义选项：有序列表，可添加 / 重命名 / 删除 / 上下移动；
  * - 默认值：单选下拉或多选复选组，随来源 / 选项 / 单选多选自动收拢；
  * - 资源分类字段（categoryLocked）：固定为自定义选项 + 单选，来源与选择方式禁用，
@@ -15,7 +15,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ChoiceSource, ReferenceDirection } from '../../types';
+import type { ChoiceSource } from '../../types';
 import { countElementsWithMultipleSelections, countOptionUsageInElements } from './choiceUsage';
 import { useT } from '../../i18n';
 import { Icon } from '../../Icon';
@@ -388,18 +388,25 @@ export function ChoiceConfigFields({
               label={t('允许组成引用环')}
             />
           </div>
-          <div className="loom-settings-inline-row" data-testid={`${prefix}direction-row`}>
-            <span className="loom-settings-label">{t('引用方向')}</span>
-            <Segmented<ReferenceDirection>
-              value={config.direction === 'in' ? 'in' : 'out'}
-              onChange={(direction) => emit({ direction })}
-              ariaLabel={t('引用方向')}
-              testId={`${prefix}direction`}
-              options={[
-                { value: 'out', label: t('持有者→目标'), testId: `${prefix}direction-out` },
-                { value: 'in', label: t('目标→持有者'), testId: `${prefix}direction-in` },
-              ]}
-            />
+          <div className="loom-settings-grid" data-testid={`${prefix}direction-row`}>
+            <SettingsField label={t('箭头朝向')}>
+              <select
+                className="input"
+                data-testid={`${prefix}direction`}
+                value={config.direction === 'in' ? 'in' : 'out'}
+                onChange={(event) =>
+                  emit({ direction: event.target.value === 'in' ? 'in' : 'out' })
+                }
+                aria-label={t('箭头朝向')}
+              >
+                <option value="in" data-testid={`${prefix}direction-in`}>
+                  {t('自身')}
+                </option>
+                <option value="out" data-testid={`${prefix}direction-out`}>
+                  {t('目标')}
+                </option>
+              </select>
+            </SettingsField>
           </div>
           {targetNames.length === 0 ? (
             <p className="loom-settings-help">
