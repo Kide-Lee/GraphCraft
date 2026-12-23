@@ -1,11 +1,12 @@
 /**
- * 选择字段控件：单选为可输入 combobox，多选由 `EnumMultiCombo` 负责。
+ * 选择字段控件：单选为下拉选择，多选由 `EnumMultiCombo` 负责。
  *
  * 选项来源：
- * - `reference`（引用资源）：目标类型的有序元素作为候选；可按输入过滤；允许自动扩展时
- *   Enter / 失焦可提交新名称，由 core 创建目标元素；值非空时显示「查看卡片」按钮；
- * - `inline`（自定义选项）：字段自带的 `options` 作为候选；只能从列表中选择，未知文本
- *   回退且不调用提交（不会创建资源）；不显示「查看卡片」。
+ * - `reference`（引用资源）：目标类型的有序元素作为候选；值非空时显示「查看卡片」按钮；
+ *   只有允许自动扩展时才渲染为可输入 combobox（可过滤、Enter / 失焦提交新名称由 core 创建元素）；
+ *   不允许自动扩展时只读，只能点击 / 键盘从候选中选择，避免让用户误以为可以输入新元素；
+ * - `inline`（自定义选项）：字段自带的 `options` 作为候选；同样只读、只能从列表中选择，
+ *   不显示「查看卡片」。
  *
  * 单选键盘：↑/↓ 在候选中移动高亮项（aria-activedescendant），Enter 采用高亮项或提交当前文本，
  * Esc 关闭并撤销草稿，Tab 提交当前文本；候选列表使用 listbox/option 语义。
@@ -166,7 +167,9 @@ export function EnumCombo({
 
   return (
     <div
-      className={`loom-enum ${compact ? 'is-compact' : ''} ${open ? 'is-open' : ''}`}
+      className={`loom-enum ${compact ? 'is-compact' : ''} ${open ? 'is-open' : ''}${
+        canExtend ? '' : ' is-readonly'
+      }`}
       data-source={source}
       data-multiple="false"
     >
@@ -180,6 +183,9 @@ export function EnumCombo({
             disabled={disabled}
             spellCheck={false}
             autoComplete="off"
+            readOnly={!canExtend}
+            aria-readonly={canExtend ? undefined : true}
+            inputMode={canExtend ? undefined : 'none'}
             role="combobox"
             aria-expanded={open}
             aria-haspopup="listbox"
@@ -191,6 +197,7 @@ export function EnumCombo({
             placeholder={placeholderText}
             data-testid={`${anchorId}-input`}
             onChange={(event) => {
+              if (!canExtend) return;
               setDraft(event.target.value);
               setOpen(true);
               setActiveIndex(-1);

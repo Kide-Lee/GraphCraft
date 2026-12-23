@@ -698,7 +698,7 @@ async function main() {
       await page.waitForTimeout(100);
     });
 
-    await check('内联单选：只从选项选择、无查看卡片；未知文本回退且不提交；选中项写回', async () => {
+    await check('内联单选：只读不可键入，只能从选项选择；无查看卡片；选中项写回且不扩展选项', async () => {
       await ensureSampleInspector();
       const field = inspectorField('内联单选');
       const root = field.locator('.loom-enum[data-multiple="false"]');
@@ -706,6 +706,8 @@ async function main() {
       assert.equal(await field.locator('[data-testid="field-reveal"]').count(), 0, '内联选择不显示查看卡片按钮');
       const input = field.locator('[data-testid="field-enum-input"]');
       assert.equal(await input.inputValue(), '红');
+      assert.equal(await input.isEditable(), false, '不允许自动扩展的选择控件应只读，不能输入内容');
+      assert.equal(await input.getAttribute('aria-readonly'), 'true');
       await field.locator('[data-testid="field-enum-toggle"]').click();
       const options = field.locator('[data-testid="field-enum-option"]');
       assert.deepEqual(await options.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-value'))), ['红', '绿', '蓝']);
@@ -713,11 +715,13 @@ async function main() {
       await field.locator('[data-testid="field-enum-option"][data-value="蓝"]').click();
       await waitForFile((file) => fieldValue(file, '选择验证', '样本甲', '内联单选') === '蓝', '内联单选写入蓝');
       assert.equal(await input.inputValue(), '蓝');
-      // 未知文本：inline 不应创建选项/目标，失焦或 Enter 回退当前值。
-      await input.fill('紫');
+      // 只读控件：键入不会改变显示值，也不会提交 / 创建新选项或目标。
+      await input.click();
+      await page.keyboard.type('紫');
+      assert.equal(await input.inputValue(), '蓝', '只读单选不接收键入文本');
       await input.press('Enter');
       await page.waitForTimeout(200);
-      assert.equal(await input.inputValue(), '蓝', '未知文本应回退为当前值');
+      assert.equal(await input.inputValue(), '蓝', 'Enter 不会把键入内容当作新值');
       await page.waitForTimeout(200);
       const file = await waitForFile((value) => fieldValue(value, '选择验证', '样本甲', '内联单选') === '蓝', '内联单选保持蓝');
       assert.deepEqual(schemaField(file, '选择验证', '内联单选').options, ['红', '绿', '蓝'], '未知文本不得扩展内联选项');

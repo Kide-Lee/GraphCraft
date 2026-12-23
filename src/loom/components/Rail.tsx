@@ -367,9 +367,6 @@ export function Rail({
                   <span className="menu-text">{type.name}</span>
                 </button>
               ))}
-                  {promotableTypes.length === 0 && (
-                    <div className="rail-menu-empty">{t('没有可加回的已有类型')}</div>
-                  )}
                 </div>,
                 document.body,
               )
@@ -518,11 +515,6 @@ export function Rail({
                 </button>
               );
             })}
-            {enumTypes.length === 0 && (
-              <div className="rail-empty-hint" data-testid="rail-enum-empty">
-                {t('还没有自定义选择类型')}
-              </div>
-            )}
           </div>
           <button
             type="button"

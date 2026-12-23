@@ -220,14 +220,8 @@ export function Sidebar({
             >
               <IconDisplay icon={headerIcon} size={16} projectDir={projectDir} />
             </span>
-            <span className="sidebar-head-name" title={typeName}>
-              {typeName}
-            </span>
-            {subcategory && (
+            {subcategory ? (
               <>
-                <span className="sidebar-head-sep" aria-hidden="true">
-                  /
-                </span>
                 {editingSub ? (
                   <input
                     className="input sidebar-subcategory-input"
@@ -257,7 +251,7 @@ export function Sidebar({
                   />
                 ) : (
                   <span
-                    className="sidebar-subcategory"
+                    className="sidebar-head-name"
                     data-testid="sidebar-subcategory"
                     title={subcategory.label}
                   >
@@ -289,6 +283,10 @@ export function Sidebar({
                   </>
                 )}
               </>
+            ) : (
+              <span className="sidebar-head-name" title={typeName}>
+                {typeName}
+              </span>
             )}
             <span className="sidebar-list-count">{t('{count} 个', { count: total })}</span>
           </span>

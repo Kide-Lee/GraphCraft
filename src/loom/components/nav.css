@@ -341,32 +341,6 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
 }
 
 /* ── 第三轮：资源库大类的小类导航 / 小类重命名与删除 ───────── */
-.rail-empty-hint {
-  padding: 10px 4px;
-  color: var(--text-3);
-  font-size: var(--gc-font-hint);
-  line-height: 1.45;
-  text-align: center;
-}
-
-.recipe-sidebar.nav-sidebar .sidebar-head-sep {
-  flex: none;
-  margin: 0 -3px;
-  color: var(--text-3);
-  font-size: var(--gc-font-hint);
-}
-
-.recipe-sidebar.nav-sidebar .sidebar-subcategory {
-  flex: 0 1 auto;
-  max-width: 82px;
-  overflow: hidden;
-  color: var(--accent);
-  font-size: var(--gc-font-body);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .recipe-sidebar.nav-sidebar .sidebar-subcategory-input {
   flex: 0 1 86px;
   width: 86px;
@@ -520,11 +494,4 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
 
 .rail-primary-menu .menu-icon .icon-display {
   color: currentColor;
-}
-
-.rail-menu-empty {
-  padding: 7px 10px 8px;
-  color: var(--text-3);
-  font-size: var(--gc-font-hint);
-  line-height: 1.4;
 }

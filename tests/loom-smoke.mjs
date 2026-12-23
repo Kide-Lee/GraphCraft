@@ -853,7 +853,7 @@ async function main() {
       );
       assert.deepEqual(buttons, ['物品', '配方', '建筑', '枚举']);
     });
-    await check('空白工程点「枚举」展开：不列三个内置类型且显示空提示', async () => {
+    await check('空白工程点「枚举」展开：不列三个内置类型，且不再显示多余的列表空提示', async () => {
       await openEnumRail();
       assert.equal(
         await page.locator('.library-rail-categories[data-rail-mode="enum"]').count(),
@@ -864,7 +864,8 @@ async function main() {
         .locator('[data-testid="rail-type"]')
         .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-enum-type')));
       assert.deepEqual(types, [], '空白工程枚举列表不应列出内置类型');
-      assert.equal(await page.locator('[data-testid="rail-enum-empty"]').count(), 1, '应显示还没有自定义枚举类型');
+      assert.equal(await page.locator('[data-testid="rail-enum-empty"]').count(), 0, '不应再渲染空列表提示');
+      assert.equal(await page.locator('.rail-empty-hint').count(), 0, '不应残留列表空提示元素');
       assert.equal(await page.locator('[data-testid="rail-new-type"]').count(), 1);
       assert.equal(await page.locator('[data-testid="rail-back"]').count(), 1);
       assert.equal(await page.locator('[data-testid="sidebar"]').count(), 0, '没有自定义类型时 Sidebar 不应出现');
@@ -881,7 +882,8 @@ async function main() {
       assert.equal(await page.locator('[data-testid="rail-new-subcategory"]').count(), 1);
       assert.equal(await page.locator('[data-testid="rail-type"]').count(), 0, '资源库模式不应显示枚举 rail-type');
       assert.equal(await page.locator('[data-testid="rail-kind"]').count(), 0, '展开态常驻按钮被分类列表替换');
-      assert.ok((await sidebarHeaderText()).includes('物品 / 全部'), `侧栏头部应为「物品 / 全部」，实际：${await sidebarHeaderText()}`);
+      assert.ok((await sidebarHeaderText()).includes('全部'), `侧栏头部应直接显示「全部」，实际：${await sidebarHeaderText()}`);
+      assert.ok(!(await sidebarHeaderText()).includes(' / '), '侧栏头部不再重复类型名 / 小类前缀');
       assert.equal(await page.locator('[data-testid="sidebar-subcategory-edit"]').count(), 0, '「全部」不可重命名');
       assert.equal(await page.locator('[data-testid="sidebar-subcategory-delete"]').count(), 0, '「全部」不可删除');
     });
@@ -2376,7 +2378,8 @@ async function main() {
         '全部元素已分类时不应出现未分类',
       );
       let header = await sidebarHeaderText();
-      assert.ok(header.includes('物品 / 全部'), `头部应包含「物品 / 全部」，实际：${header}`);
+      assert.ok(header.includes('全部'), `头部应直接包含「全部」，实际：${header}`);
+      assert.ok(!header.includes('物品 / 全部'), `头部不应再重复「物品 / 全部」，实际：${header}`);
       assert.ok(header.includes('9 个'), `头部数量应为 9 个，实际：${header}`);
       assert.equal(await page.locator('[data-testid="sidebar-subcategory-edit"]').count(), 0, '「全部」不可重命名');
       assert.equal(await page.locator('[data-testid="sidebar-subcategory-delete"]').count(), 0, '「全部」不可删除');
@@ -2385,7 +2388,7 @@ async function main() {
       ]);
 
       await selectSubcategory('矿物');
-      await waitFor(async () => (await sidebarHeaderText()).includes('物品 / 矿物'), '侧栏头部显示物品 / 矿物');
+      await waitFor(async () => (await sidebarHeaderText()).includes('矿物'), '侧栏头部直接显示矿物');
       assert.deepEqual(await sidebarNames(), ['铁矿石', '铜矿石', '煤炭'], '矿物小类只显示矿物物品');
       header = await sidebarHeaderText();
       assert.ok(header.includes('3 个'), `筛选后数量应为 3 个，实际：${header}`);
@@ -2426,7 +2429,7 @@ async function main() {
         '再次点击矿物重新展开 Sidebar',
         5000,
       );
-      await waitFor(async () => (await sidebarHeaderText()).includes('物品 / 矿物'), 'Sidebar 恢复显示物品 / 矿物');
+      await waitFor(async () => (await sidebarHeaderText()).includes('矿物'), 'Sidebar 恢复显示矿物');
       assert.deepEqual(await sidebarNames(), ['铁矿石', '铜矿石', '煤炭']);
     });
 
@@ -2437,7 +2440,8 @@ async function main() {
       assert.deepEqual(recipeSubs.map((entry) => entry.count), [9, 3, 2, 3, 1]);
       await selectSubcategory('冶炼');
       assert.deepEqual(await sidebarNames(), ['铁板熔炼', '钢锭冶炼']);
-      assert.ok((await sidebarHeaderText()).includes('配方 / 冶炼'));
+      assert.ok((await sidebarHeaderText()).includes('冶炼'));
+      assert.ok(!(await sidebarHeaderText()).includes('配方 / 冶炼'));
 
       await selectRailTypeByKind('建筑');
       const buildingSubs = await railSubcategories();
@@ -2445,7 +2449,8 @@ async function main() {
       assert.deepEqual(buildingSubs.map((entry) => entry.count), [7, 1, 6]);
       await selectSubcategory('采集设施');
       assert.deepEqual(await sidebarNames(), ['采矿机'], '采集设施下只有采矿机');
-      assert.ok((await sidebarHeaderText()).includes('建筑 / 采集设施'));
+      assert.ok((await sidebarHeaderText()).includes('采集设施'));
+      assert.ok(!(await sidebarHeaderText()).includes('建筑 / 采集设施'));
     });
 
     await check('枚举模式只列自定义类型「科技」，三个内置类型全部排除', async () => {
@@ -2484,7 +2489,7 @@ async function main() {
         async () => (await railSubcategories()).some((entry) => entry.key === '新小类'),
         'Rail 出现新建的「新小类」',
       );
-      await waitFor(async () => (await sidebarHeaderText()).includes('物品 / 新小类'), '新建后自动选中空小类');
+      await waitFor(async () => (await sidebarHeaderText()).includes('新小类'), '新建后自动选中空小类');
       assert.deepEqual(await sidebarNames(), [], '新小类下应没有元素');
       assert.ok((await page.locator('.sidebar-list-count').innerText()).includes('0 个'));
       assert.equal(await page.locator('[data-testid="sidebar-subcategory-edit"]').count(), 1);
@@ -2511,7 +2516,7 @@ async function main() {
       assert.equal(await input.inputValue(), '新小类');
       await input.fill('测试小类');
       await input.press('Enter');
-      await waitFor(async () => (await sidebarHeaderText()).includes('物品 / 测试小类'), '头部显示重命名后的小类');
+      await waitFor(async () => (await sidebarHeaderText()).includes('测试小类'), '头部显示重命名后的小类');
       await waitFor(
         async () => (await railSubcategories()).some((entry) => entry.key === '测试小类'),
         'Rail 小类名更新',
@@ -2554,7 +2559,7 @@ async function main() {
         (file) => !(file.editor.schema['物品']?.fields?.find((field) => field.name === '类型')?.options ?? []).includes('测试小类'),
         '空小类从分类字段 options 删除',
       );
-      await waitFor(async () => (await sidebarHeaderText()).includes('物品 / 全部'), '删除小类后回到全部');
+      await waitFor(async () => (await sidebarHeaderText()).includes('全部'), '删除小类后回到全部');
       assert.deepEqual(
         (await railSubcategories()).map((entry) => entry.key),
         ['__all__', '矿物', '金属', '零件', '产品'],
