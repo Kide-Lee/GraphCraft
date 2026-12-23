@@ -1,0 +1,18 @@
+# npm 包只分发自包含 CLI 产物与说明；不携带 Electron 工程 / 源码 / 测试 / 构建中间物。
+node_modules/
+.npm-cache/
+.cache/
+.tmp/
+build/
+dist/
+public/
+release/
+src/
+electron/
+scripts/
+tests/
+docs/
+skills/
+*.log
+*.local
+.DS_Store

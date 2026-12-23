@@ -1829,17 +1829,30 @@ async function main() {
       assert.equal(typeof matrixSheet.positions, 'object');
     });
 
-    await check('重新打开导出的 JSON 后可继续编辑', async () => {
+    await check('导出即绑定文件：导出后编辑自动写回导出文件，重新打开仍保留', async () => {
       await openTypeFromRail('配方');
       await addElementFromSidebar();
       await renameSelectedElement('临时编辑元素');
-      await waitForFile((file) => Boolean(file.types['配方']?.['临时编辑元素']), '打开前先制造一处未导出的编辑');
+      await waitForFile((file) => Boolean(file.types['配方']?.['临时编辑元素']), '导出后编辑写入本机存档');
+      // 新增行为：导出即绑定文件，后续编辑由自动保存原子写回该导出文件（无需再手动导出副本）。
+      const diskAfterEdit = await waitFor(
+        () => {
+          try {
+            const onDisk = JSON.parse(fs.readFileSync(exportJsonPath, 'utf8'));
+            return onDisk.types['配方']?.['临时编辑元素'] ? onDisk : null;
+          } catch {
+            return null;
+          }
+        },
+        '导出绑定后的编辑自动写回导出文件',
+      );
+      assert.ok(diskAfterEdit.types['配方']?.['临时编辑元素']);
       await setDialogPaths({ openProjectPath: exportJsonPath });
       await page.locator('[aria-label="打开"]').click();
       await waitToast('已打开「精密装配 · 示例」', '重新打开导出 JSON');
       const file = await waitForFile(
-        (snapshot) => Boolean(snapshot.types['配方']?.['铁板熔炼 副本']) && !snapshot.types['配方']?.['临时编辑元素'],
-        '打开后恢复导出时的文档',
+        (snapshot) => Boolean(snapshot.types['配方']?.['铁板熔炼 副本']) && Boolean(snapshot.types['配方']?.['临时编辑元素']),
+        '打开后恢复导出文件当前内容（含自动保存的编辑）',
       );
       assert.equal(file.name, '精密装配 · 示例');
       assert.equal(await page.title(), '精密装配 · 示例 · GraphCraft');

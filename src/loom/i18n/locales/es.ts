@@ -1059,4 +1059,7 @@ export const es: Record<string, string> = {
   '类型已隐藏，标记为显示「{name}」': 'Tipo oculto; marcar «{name}» como visible',
   '类型已隐藏，标记为隐藏「{name}」': 'Tipo oculto; marcar «{name}» como oculto',
   '类型已隐藏：点击仅切换元素标记，显示类型后生效': 'Tipo oculto: el clic solo cambia la marca del elemento; se aplica al mostrar el tipo',
+  '外部文件内容无效，已忽略': 'El contenido del archivo externo no es válido y se ignoró',
+  '已同步外部文件改动': 'Se sincronizaron los cambios del archivo externo',
+  '工程所在目录只读，无法保存': 'El directorio del proyecto es de solo lectura y no se puede guardar',
 };

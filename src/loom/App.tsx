@@ -75,7 +75,10 @@ import {
   visibleElementRefs,
 } from './geometry';
 import { dirnamePath, normalizePath } from './paths';
-import { desktopGateway } from '../application/ports/desktopGateway';
+import { desktopGateway, optionalDesktopGateway } from '../application/ports/desktopGateway';
+import { createCliHost } from '../application/cliHost';
+import { validateSnapshot } from '../application/commands';
+import { projectRev } from '../application/commands/rev';
 import {
   RESOURCE_NONE_KEY,
   RESOURCE_ALL_KEY,
@@ -270,7 +273,13 @@ function typeOfSelection(snapshot: EditorSnapshot, refs: ElementRef[]): ElementR
   return refs.filter((ref) => Boolean(getElement(snapshot.doc, ref)));
 }
 
-export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
+export default function App({
+  runtime,
+  initialNotice = null,
+}: {
+  runtime: GraphCraftRuntime;
+  initialNotice?: string | null;
+}) {
   const editor = runtime.ctx.graphcraftEditorSession;
   const autosave = runtime.ctx.graphcraftAutosave;
   const saved = useSyncExternalStore(autosave.subscribe, autosave.getState, autosave.getState);
@@ -323,6 +332,11 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
   const clipboardRef = useRef<ElementRef[]>([]);
   const toastSeqRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
+  const noticeShownRef = useRef(false);
+  const pendingExternalRef = useRef(false);
+  const pendingExternalConflictRef = useRef(false);
+  const externalReadBusyRef = useRef(false);
+  const externalHandlerRef = useRef<(change: unknown) => void>(() => undefined);
 
   /* ── 基础 UI 回调 ─────────────────────────────────────────── */
   function showToast(message: string, options: ToastOptions = {}): void {
@@ -433,7 +447,12 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
       if (result.ok) {
         if (show) showToast(t('已保存到本机'), { tone: 'success' });
       } else {
-        if (show) showToast(t('本地保存失败，请检查存储空间'), { tone: 'error' });
+        const reason = result.reason || '';
+        if (reason.includes('只读')) {
+          if (show) showToast(t('工程所在目录只读，无法保存'), { tone: 'error' });
+        } else if (show) {
+          showToast(t('本地保存失败，请检查存储空间'), { tone: 'error' });
+        }
       }
     } catch (error) {
       console.warn('[graphcraft] 本地保存失败', error);
@@ -549,8 +568,160 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
     }
   }
 
+  /* ── 外部文件变化同步（应用绑定文件被其他编辑器 / CLI 文件模式修改） ── */
+  function hasLocalEditsAtRisk(): boolean {
+    return (
+      autosave.hasUnsavedChanges() ||
+      autosave.hasPendingTimer() ||
+      autosave.getState().status === 'saving'
+    );
+  }
+
+  function acknowledgeExternal(hash: string | undefined): void {
+    if (typeof hash !== 'string' || !hash) return;
+    try {
+      const api = optionalDesktopGateway()?.project;
+      if (!api) return;
+      void api.acknowledgeChange(hash).catch(() => undefined);
+    } catch {
+      // 忽略
+    }
+  }
+
+  function applyExternalProjectText(
+    text: string | undefined,
+    options: { conflict?: boolean; hash?: string } = {},
+  ): boolean {
+    if (typeof text !== 'string') return false;
+    let imported: ImportedProject;
+    try {
+      imported = parseProjectText(text);
+      validateSnapshot(imported.snapshot, imported.view);
+    } catch {
+      // 明确忽略非法外部内容：确认该磁盘 hash，避免之后用户编辑时被 CAS 永久阻塞。
+      acknowledgeExternal(options.hash);
+      showToast(t('外部文件内容无效，已忽略'), { tone: 'error' });
+      autosave.resume();
+      return false;
+    }
+    const current = editor.getSnapshot();
+    const currentView = editor.getState().view;
+    if (projectRev(current, currentView) === projectRev(imported.snapshot, imported.view)) {
+      acknowledgeExternal(options.hash);
+      autosave.markClean({ persistLocal: true });
+      return true;
+    }
+    try {
+      // 走 runMutation：外部改动（或冲突时的外部版本）进入撤销历史，用户 Ctrl+Z 可恢复此前修改。
+      editor.runMutation(() => imported.snapshot);
+      editor.setView(imported.view);
+      // 渲染层已采纳外部内容：确认 hash 更新保存 CAS 基线，再标记干净避免回写文件。
+      acknowledgeExternal(options.hash);
+      autosave.markClean({ persistLocal: true });
+      if (options.conflict) {
+        showToast(t('外部文件已变化，已载入外部版本（Ctrl+Z 可恢复你的修改）'), { tone: 'error' });
+      } else {
+        showToast(t('已同步外部文件改动'), { tone: 'info' });
+      }
+      return true;
+    } catch (error) {
+      console.warn('[graphcraft] 应用外部文件改动失败', error);
+      acknowledgeExternal(options.hash);
+      showToast(t('外部文件内容无效，已忽略'), { tone: 'error' });
+      autosave.resume();
+      return false;
+    }
+  }
+
+  async function processPendingExternal(): Promise<void> {
+    if (!pendingExternalRef.current || editor.hasTransient || externalReadBusyRef.current) return;
+    pendingExternalRef.current = false;
+    const wasConflict = pendingExternalConflictRef.current || autosave.hasUnsavedChanges() || autosave.hasPendingTimer();
+    pendingExternalConflictRef.current = false;
+    externalReadBusyRef.current = true;
+    const startPath = editor.getState().projectPath;
+    const startEpoch = optionalDesktopGateway()?.project?.epoch?.() ?? 0;
+    try {
+      const api = optionalDesktopGateway()?.project;
+      if (!api) return;
+      const content = await api.read();
+      // 读取期间工程被切换 / 重绑：丢弃旧工程的外部内容，绝不应用到新工程。
+      const nowPath = editor.getState().projectPath;
+      const nowEpoch = optionalDesktopGateway()?.project?.epoch?.() ?? 0;
+      if (nowPath !== startPath || nowEpoch !== startEpoch) return;
+      if (!content) {
+        autosave.resume();
+        return;
+      }
+      if (typeof content.path === 'string' && startPath && normalizePath(content.path) !== normalizePath(startPath)) return;
+      if (typeof content.epoch === 'number' && content.epoch !== startEpoch) return;
+      if (content.error) {
+        showToast(t('外部文件内容无效，已忽略'), { tone: 'error' });
+        autosave.resume();
+        return;
+      }
+      if (editor.hasTransient) {
+        pendingExternalRef.current = true;
+        pendingExternalConflictRef.current = wasConflict;
+        return;
+      }
+      applyExternalProjectText(content.text, { conflict: wasConflict, hash: content.hash });
+    } catch (error) {
+      console.warn('[graphcraft] 读取外部工程文件失败', error);
+      autosave.resume();
+    } finally {
+      externalReadBusyRef.current = false;
+    }
+  }
+
+  function handleExternalChange(change: unknown): void {
+    if (!change || typeof change !== 'object') return;
+    const record = change as { path?: unknown; error?: unknown; text?: unknown; hash?: unknown };
+    const currentPath = editor.getState().projectPath;
+    if (!currentPath) return;
+    if (typeof record.path === 'string' && normalizePath(record.path) !== normalizePath(currentPath)) {
+      // 非当前绑定工程（例如切换窗口期间的旧文件）事件：忽略。
+      return;
+    }
+    if (typeof record.error === 'string' && record.error) {
+      showToast(t('外部文件内容无效，已忽略'), { tone: 'error' });
+      return;
+    }
+    if (editor.hasTransient || hasLocalEditsAtRisk()) {
+      // 拖拽 / 有待落盘或正在保存的用户改动：先暂停自动保存，避免覆盖外部新内容；
+      // 空闲后读取磁盘最新内容，载入外部版本并把用户此前的修改保留在撤销历史中。
+      autosave.pause();
+      pendingExternalRef.current = true;
+      pendingExternalConflictRef.current = pendingExternalConflictRef.current || hasLocalEditsAtRisk();
+      if (!editor.hasTransient) void processPendingExternal();
+      return;
+    }
+    applyExternalProjectText(typeof record.text === 'string' ? record.text : undefined, {
+      hash: typeof record.hash === 'string' ? record.hash : undefined,
+    });
+  }
+
+  externalHandlerRef.current = handleExternalChange;
+
+  async function flushBeforeSwitch(): Promise<boolean> {
+    try {
+      if (!autosave.hasUnsavedChanges() && !autosave.hasPendingTimer()) return true;
+      const result = await autosave.saveNow();
+      if (!result.ok) {
+        showToast(t('保存失败，请重试'), { tone: 'error' });
+        return false;
+      }
+      return true;
+    } catch {
+      showToast(t('保存失败，请重试'), { tone: 'error' });
+      return false;
+    }
+  }
+
   /* ── 新建 / 打开 / 示例 ──────────────────────────────────── */
   function resetToProject(project: ImportedProject, filePath: string | null, fit: boolean): void {
+    pendingExternalRef.current = false;
+    pendingExternalConflictRef.current = false;
     const nextSnap = project.snapshot;
     editor.reset(nextSnap);
     const activeId = nextSnap.layout.sheets.some((sheet) => sheet.id === project.view.activeSheetId)
@@ -576,9 +747,17 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
     setComparisonDismissed(false);
     setActiveSubcategory(RESOURCE_ALL_KEY);
     setRailMode('resource');
+    // 新载入的工程 / 导出结果已是磁盘或本机存档的真相：只写 localStorage 备份，不触发绑定文件重写。
+    autosave.markClean({ persistLocal: true });
   }
 
-  function handleNewBlank(): void {
+  async function handleNewBlank(): Promise<void> {
+    if (!(await flushBeforeSwitch())) return;
+    try {
+      await optionalDesktopGateway()?.project?.unbind();
+    } catch {
+      // 非桌面环境或已解绑时忽略
+    }
     resetToProject(createBlankProject(), null, true);
     showToast(t('已新建空白工程'), { tone: 'success' });
   }
@@ -595,6 +774,12 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
           ui: { ...project.snapshot.layout.ui, sidebarOpen: false, railOpen: false },
         },
       };
+      if (!(await flushBeforeSwitch())) return;
+      try {
+        await optionalDesktopGateway()?.project?.unbind();
+      } catch {
+        // 忽略
+      }
       resetToProject(project, null, true);
       showToast(t('已载入示例工程'), { tone: 'success' });
     } catch (error) {
@@ -616,13 +801,31 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
   }
 
   async function handleOpen(): Promise<void> {
+    let stageId: string | null = null;
     try {
       const opened = await desktopGateway().openProject();
       if (!opened) return;
-      const imported = parseProjectText(opened.text);
-      resetToProject(imported, opened.path, true);
+      // 先按对话框读到的内容做语法校验（旧格式等失败时保持当前绑定不受影响）。
+      parseProjectText(opened.text);
+      if (!(await flushBeforeSwitch())) return;
+      const api = desktopGateway().project;
+      // 两阶段绑定：先暂存读取并在解析合法后才提交；任何失败都不破坏旧绑定与当前状态。
+      const staged = await api.stageBind(opened.path, opened.bindToken ?? '');
+      if (!staged || staged.ok !== true || typeof staged.stageId !== 'string') {
+        throw new Error(staged?.error || '无法绑定工程文件');
+      }
+      stageId = staged.stageId;
+      if (typeof staged.text !== 'string') throw new Error('无法读取所选文件');
+      const imported = parseProjectText(staged.text);
+      const committed = await api.commitBind(staged.stageId);
+      if (!committed || committed.ok !== true) throw new Error(committed?.error || '无法绑定工程文件');
+      stageId = null;
+      resetToProject(imported, committed.path ?? staged.path ?? opened.path, true);
       showToast(t('已打开「{name}」', { name: imported.snapshot.doc.name }), { tone: 'success' });
     } catch (error) {
+      if (stageId) {
+        try { await desktopGateway().project.cancelBind(stageId); } catch { /* 忽略 */ }
+      }
       showToast(t('打开失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
     }
   }
@@ -657,6 +860,8 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
       const bytes = new TextEncoder().encode(text);
       const written = await desktopGateway().writeExport(prepared.token, bytes);
       if (!written.saved) return;
+      const bound = await desktopGateway().project.bind(prepared.filePath, written.bindToken ?? '');
+      if (!bound || bound.ok !== true) throw new Error(bound?.error || '无法绑定工程文件');
       const rootChanged = Boolean(
         oldBase && newBase && normalizePath(oldBase) !== normalizePath(newBase),
       );
@@ -669,6 +874,8 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
       }
       projectPathRef.current = prepared.filePath;
       editor.setProjectPath(prepared.filePath);
+      // 导出即绑定：JSON 文件已由导出写入；只更新本机存档，不再立即重写一遍文件。
+      autosave.markClean({ persistLocal: true });
       showToast(t('JSON 文件已导出'), { tone: 'success' });
     } catch (error) {
       console.warn('[graphcraft] 导出 JSON 失败', error);
@@ -1799,6 +2006,76 @@ export default function App({ runtime }: { runtime: GraphCraftRuntime }) {
     const listener = (event: KeyboardEvent) => keyHandlerRef.current(event);
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
+  }, []);
+
+  // 应用内 CLI 桥：把本地 socket 请求交给同一 EditorController 会话执行。
+  // 处理器通过 runtime 服务动态取最新会话，只注册一次（避免内部状态变化导致重注册，
+  // 从而使正在等待落盘的请求丢失响应）。
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.graphCraft?.cliBridge : undefined;
+    if (!bridge || typeof bridge.onRequest !== 'function') return;
+    const host = createCliHost({
+      getSnapshot: () => runtime.ctx.graphcraftEditorSession.getSnapshot(),
+      getView: () => runtime.ctx.graphcraftEditorSession.getState().view,
+      getProjectPath: () => runtime.ctx.graphcraftEditorSession.getState().projectPath,
+      getProjectEpoch: () => optionalDesktopGateway()?.project?.epoch?.() ?? 0,
+      hasTransient: () => runtime.ctx.graphcraftEditorSession.hasTransient,
+      applySnapshot: (next) => {
+        runtime.ctx.graphcraftEditorSession.runMutation(() => next);
+      },
+      undoLast: () => runtime.ctx.graphcraftEditorSession.undo(),
+      flush: async (options) => {
+        const autosave = runtime.ctx.graphcraftAutosave;
+        const session = runtime.ctx.graphcraftEditorSession;
+        const snapshot = session.getSnapshot();
+        const view = session.getState().view;
+        const projectPath = session.getState().projectPath;
+        if (!options?.force && !autosave.hasUnsavedChanges() && !autosave.hasPendingTimer()) {
+          return { ok: true, snapshot, view, projectPath, fileWritten: false };
+        }
+        const result = await autosave.saveNow();
+        return {
+          ok: result.ok,
+          reason: result.reason,
+          snapshot: result.snapshot,
+          view: result.view,
+          projectPath: result.projectPath,
+          fileWritten: result.fileWritten,
+        };
+      },
+      sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+      now: () => Date.now(),
+    });
+    return bridge.onRequest((request) =>
+      host.handle(request.action, request.payload, {
+        requestId: request.requestId,
+        deadline: request.deadline,
+        isCancelled:
+          typeof request.requestId === 'number' && typeof bridge.isCancelled === 'function'
+            ? () => bridge.isCancelled(request.requestId as number)
+            : undefined,
+      }),
+    );
+  }, [runtime]);
+
+  // 绑定工程文件的外部变化（其他编辑器或应用关闭期间的 CLI 文件模式修改）。
+  useEffect(() => {
+    const api = typeof window !== 'undefined' ? window.graphCraft?.project : undefined;
+    if (!api || typeof api.onExternalChange !== 'function') return;
+    return api.onExternalChange((change) => externalHandlerRef.current(change));
+  }, []);
+
+  // 手势结束后处理被推迟的外部改动（含与未落盘用户编辑的冲突：载入外部版本并保留撤销恢复路径）。
+  useEffect(() => {
+    if (pendingExternalRef.current && !editor.hasTransient) void processPendingExternal();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot, saved.status]);
+
+  useEffect(() => {
+    if (!initialNotice || noticeShownRef.current) return;
+    noticeShownRef.current = true;
+    showToast(initialNotice, { tone: 'error' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

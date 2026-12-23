@@ -21,6 +21,9 @@ const {
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
+const { createProjectFileManager } = require('./projectFile.cjs');
+const { createCliBridge } = require('./cliBridge.cjs');
+const CLI_COMMANDS = require('./cli-whitelist.cjs');
 
 const APP_ID = 'com.graphcraft.app';
 const APP_TITLE = 'GraphCraft';
@@ -45,6 +48,19 @@ const EXPORT_SPECS = {
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
+/** @type {ReturnType<typeof createProjectFileManager> | null} */
+let projectFiles = null;
+/** @type {ReturnType<typeof createCliBridge> | null} */
+let cliBridge = null;
+let rendererReady = false;
+let cliRequestSeq = 0;
+/** @type {Map<number, { resolve: (value: any) => void; timer: NodeJS.Timeout }>} */
+const pendingCliRequests = new Map();
+const RENDERER_CLI_TIMEOUT_MS = 25000;
+const CLOSE_FLUSH_TIMEOUT_MS = 12000;
+let allowWindowClose = false;
+let closeFlushInFlight = false;
+let restoreUsed = false;
 
 function isExternalWebUrl(raw) {
   try {
@@ -174,6 +190,10 @@ function registerIpc() {
       console.error('[graphcraft] 写入导出文件失败:', error);
       throw new Error('无法写入所选位置，请检查文件夹权限后重试');
     }
+    if (pending.kind === 'json') {
+      projectFiles?.authorizePath(pending.filePath);
+      return { saved: true, filePath: forwardSlashes(pending.filePath), bindToken: projectFiles?.issueBindToken(pending.filePath) ?? null };
+    }
     return { saved: true, filePath: forwardSlashes(pending.filePath) };
   });
 
@@ -191,21 +211,22 @@ function registerIpc() {
     });
     if (result.canceled || !result.filePaths || result.filePaths.length === 0) return null;
     const filePath = result.filePaths[0];
-    let stat;
+    if (!projectFiles) throw new Error('工程文件服务尚未就绪');
+    let read;
     try {
-      stat = await fs.promises.stat(filePath);
-    } catch {
+      read = await projectFiles.readPathLocked(filePath);
+    } catch (error) {
+      console.error('[graphcraft] 读取所选工程失败:', error);
       throw new Error('无法读取所选文件');
     }
-    if (!stat.isFile()) throw new Error('所选位置不是文件');
-    if (stat.size > MAX_IMPORT_BYTES) throw new Error('文件超过 8 MB，无法打开');
-    let text;
-    try {
-      text = await fs.promises.readFile(filePath, 'utf8');
-    } catch {
-      throw new Error('无法读取所选文件');
-    }
-    return { path: forwardSlashes(filePath), text };
+    if (!read || read.ok !== true) throw new Error(read?.error || '无法读取所选文件');
+    projectFiles.authorizePath(filePath);
+    return {
+      path: forwardSlashes(filePath),
+      text: read.text,
+      hash: read.hash,
+      bindToken: projectFiles.issueBindToken(filePath),
+    };
   });
 
   ipcMain.handle('graphcraft:save-export', async (event, rawOptions) => {
@@ -237,6 +258,10 @@ function registerIpc() {
       console.error('[graphcraft] 写入导出文件失败:', error);
       throw new Error('无法写入所选位置，请检查文件夹权限后重试');
     }
+    if (kind === 'json') {
+      projectFiles?.authorizePath(result.filePath);
+      return { saved: true, filePath: forwardSlashes(result.filePath), bindToken: projectFiles?.issueBindToken(result.filePath) ?? null };
+    }
     return { saved: true, filePath: forwardSlashes(result.filePath) };
   });
 
@@ -244,6 +269,116 @@ function registerIpc() {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return mainWindow;
   };
+
+  /** 工程文件绑定 / 自动保存 / 外部变更（只作用于当前绑定路径）。 */
+  ipcMain.handle('graphcraft:bind-project-file', async (event, rawPath, rawToken) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面绑定工程文件');
+    if (!projectFiles) throw new Error('工程文件服务尚未就绪');
+    return projectFiles.bind(rawPath, rawToken);
+  });
+  /** 打开工程的两阶段绑定：先暂存读取并解析，合法后再提交绑定；失败不破坏旧绑定。 */
+  ipcMain.handle('graphcraft:stage-project-bind', async (event, rawPath, rawToken) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面暂存绑定工程文件');
+    if (!projectFiles) throw new Error('工程文件服务尚未就绪');
+    return projectFiles.stageBind(rawPath, rawToken);
+  });
+  ipcMain.handle('graphcraft:commit-project-bind', async (event, stageId) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面提交绑定工程文件');
+    if (!projectFiles) throw new Error('工程文件服务尚未就绪');
+    return projectFiles.commitStagedBind(stageId);
+  });
+  ipcMain.handle('graphcraft:cancel-project-bind', async (event, stageId) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面取消绑定工程文件');
+    if (!projectFiles) return { ok: true };
+    return projectFiles.cancelStagedBind(stageId);
+  });
+  ipcMain.handle('graphcraft:ack-external-change', async (event, hash) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面确认外部变更');
+    if (!projectFiles) return { ok: false, error: 'NOT_BOUND' };
+    return projectFiles.acknowledgeChange(hash);
+  });
+  ipcMain.handle('graphcraft:restore-project-file', async (event, rawPath) => {
+    const win = windowFor(event);
+    if (!win) throw new Error('不允许从当前页面恢复工程文件');
+    if (!projectFiles) throw new Error('工程文件服务尚未就绪');
+    if (restoreUsed) {
+      return { ok: false, error: '恢复工程绑定仅允许在应用启动阶段调用一次；之后请使用「打开」重新选择文件', code: 'RESTORE_USED' };
+    }
+    restoreUsed = true;
+    if (typeof rawPath !== 'string' || !path.isAbsolute(rawPath)) {
+      return { ok: false, error: '工程路径无效', code: 'INVALID_PATH' };
+    }
+    const resolved = path.resolve(rawPath);
+    const lastBound = projectFiles.getLastBoundPath();
+    const sameLast = Boolean(lastBound) && path.resolve(lastBound) === resolved;
+    if (projectFiles.isAuthorized(resolved) && sameLast) {
+      return projectFiles.restore(resolved);
+    }
+    let isFile = false;
+    try {
+      const stat = await fs.promises.stat(resolved);
+      isFile = stat.isFile() && stat.size <= MAX_IMPORT_BYTES;
+    } catch {
+      isFile = false;
+    }
+    if (isFile) {
+      if (process.env.GRAPHCRAFT_HEADLESS === '1') {
+        // 无头自动化不弹原生模态框；给出明确提示，用户可通过「打开」重新选择并授权该文件。
+        return { ok: false, error: '工程文件尚未授权恢复，请通过「打开」重新选择该文件', code: 'NEEDS_AUTH' };
+      }
+      // 升级迁移 / 授权列表缺失：由用户明确确认后才重新授权该路径。
+      const choice = await dialog.showMessageBox(win, {
+        type: 'question',
+        title: '恢复上次绑定工程',
+        message: '是否重新授权并恢复上次绑定的工程文件？',
+        detail: resolved,
+        buttons: ['恢复并绑定', '取消'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (choice.response === 0) {
+        projectFiles.allowRestore(resolved);
+        return projectFiles.restore(resolved);
+      }
+      return { ok: false, error: '用户取消恢复该工程文件', code: 'CANCELLED' };
+    }
+    return projectFiles.restore(resolved);
+  });
+  ipcMain.handle('graphcraft:unbind-project-file', async (event) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面解除工程绑定');
+    if (!projectFiles) return { ok: false, error: '工程文件服务尚未就绪' };
+    return projectFiles.unbind();
+  });
+  ipcMain.handle('graphcraft:save-project-file', async (event, data, expectedProjectPath) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面写入工程文件');
+    if (!projectFiles) return { ok: false, error: 'NOT_BOUND' };
+    return projectFiles.save(data, expectedProjectPath);
+  });
+  ipcMain.handle('graphcraft:read-bound-project', async (event) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面读取工程文件');
+    if (!projectFiles) return null;
+    return projectFiles.read();
+  });
+
+  /** CLI 本地桥：渲染进程注册处理后回传响应；主进程只转发并校验归属。 */
+  ipcMain.on('graphcraft:cli-bridge-ready', (event) => {
+    if (mainWindow && event.sender === mainWindow.webContents) rendererReady = true;
+  });
+  ipcMain.on('graphcraft:cli-bridge-unready', (event) => {
+    if (mainWindow && event.sender === mainWindow.webContents) rendererReady = false;
+  });
+  ipcMain.on('graphcraft:cli-response', (event, message) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    if (!message || typeof message !== 'object' || typeof message.id !== 'number') return;
+    const entry = pendingCliRequests.get(message.id);
+    if (!entry) return;
+    pendingCliRequests.delete(message.id);
+    entry.resolve(message.response && typeof message.response === 'object' ? message.response : {
+      ok: false,
+      error: { code: 'INTERNAL', message: '应用返回了空响应' },
+    });
+  });
   ipcMain.on('graphcraft:window-minimize', (event) => {
     windowFor(event)?.minimize();
   });
@@ -363,6 +498,101 @@ function registerIpc() {
     if (!windowFor(event)) throw new Error('不允许从当前页面查询默认目录');
     return forwardSlashes(app.getPath('documents'));
   });
+}
+
+function forwardCliToRenderer(action, payload, timeoutMs = RENDERER_CLI_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed() || !rendererReady) {
+      resolve(null);
+      return;
+    }
+    let outgoingPayload = payload && typeof payload === 'object' ? { ...payload } : {};
+    let expectedPath = null;
+    let expectedEpoch = null;
+    if (action === 'exec' && projectFiles) {
+      const bound = projectFiles.getBoundPath();
+      expectedPath = bound ? forwardSlashes(bound) : '';
+      expectedEpoch = projectFiles.getEpoch();
+      outgoingPayload = { ...outgoingPayload, expectedProjectPath: expectedPath, expectedEpoch };
+    }
+    const settle = (response) => {
+      if (
+        action === 'exec' &&
+        projectFiles &&
+        (projectFiles.getEpoch() !== expectedEpoch ||
+          (projectFiles.getBoundPath() ? forwardSlashes(projectFiles.getBoundPath()) : '') !== expectedPath)
+      ) {
+        resolve({
+          ok: false,
+          error: { code: 'NOT_OWNER', message: '工程已在命令执行期间切换，未确认写入当前工程；请重新读取后再试' },
+        });
+        return;
+      }
+      resolve(response);
+    };
+    cliRequestSeq += 1;
+    const id = cliRequestSeq;
+    const timer = setTimeout(() => {
+      const pending = pendingCliRequests.get(id);
+      if (!pending) return;
+      pendingCliRequests.delete(id);
+      // 先通知渲染进程取消/放弃该请求（提交前检查），再返回独立 TIMEOUT（CLI 不自动重试）。
+      try {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+          win.webContents.send('graphcraft:cli-cancel', { id });
+        }
+      } catch {
+        // 忽略
+      }
+      resolve({ ok: false, error: { code: 'TIMEOUT', message: '应用响应超时，请重新读取后再决定是否重试' } });
+    }, timeoutMs);
+    pendingCliRequests.set(id, {
+      resolve: (response) => {
+        clearTimeout(timer);
+        settle(response);
+      },
+      timer,
+    });
+    try {
+      win.webContents.send('graphcraft:cli-request', {
+        id,
+        action,
+        payload: outgoingPayload,
+        deadline: Date.now() + timeoutMs,
+      });
+    } catch {
+      clearTimeout(timer);
+      pendingCliRequests.delete(id);
+      resolve(null);
+    }
+  });
+}
+
+async function startCliBridge() {
+  if (!cliBridge) return;
+  try {
+    await cliBridge.start();
+  } catch (error) {
+    console.error('[graphcraft] 无法启动本地 CLI 控制通道:', error);
+  }
+}
+
+function stopCliBridge() {
+  try {
+    cliBridge?.stop();
+  } catch (error) {
+    console.error('[graphcraft] 关闭本地 CLI 控制通道失败:', error);
+  }
+  rendererReady = false;
+  for (const [, entry] of pendingCliRequests) {
+    try {
+      entry.resolve(null);
+    } catch {
+      // 忽略
+    }
+  }
+  pendingCliRequests.clear();
 }
 
 function showAboutDialog() {
@@ -505,8 +735,19 @@ function createWindow() {
     },
   });
   mainWindow = win;
+  rendererReady = false;
+  allowWindowClose = false;
+  closeFlushInFlight = false;
+  restoreUsed = false;
 
   attachNavigationGuards(win.webContents);
+  win.webContents.on('did-start-loading', () => {
+    if (mainWindow === win) {
+      rendererReady = false;
+      // 页面重新加载时可再次进行启动恢复（仍只接受上次绑定路径 / 已授权路径）。
+      restoreUsed = false;
+    }
+  });
   const broadcastWindowState = () => {
     if (win.isDestroyed() || win.webContents.isDestroyed()) return;
     win.webContents.send('graphcraft:window-state', win.isMaximized());
@@ -521,8 +762,52 @@ function createWindow() {
     if (process.env.GRAPHCRAFT_HEADLESS === '1') return;
     win.show();
   });
+  // 关闭窗口前请求渲染进程保存（debounce 中的编辑也落盘）；保存失败则阻止关闭并提示。
+  win.on('close', (event) => {
+    if (allowWindowClose || !rendererReady) return;
+    event.preventDefault();
+    if (closeFlushInFlight) return;
+    closeFlushInFlight = true;
+    forwardCliToRenderer('flush', {}, CLOSE_FLUSH_TIMEOUT_MS)
+      .then((response) => {
+        closeFlushInFlight = false;
+        if (win.isDestroyed()) return;
+        if (response && response.ok === true) {
+          allowWindowClose = true;
+          win.close();
+          return;
+        }
+        const message =
+          response && response.error && response.error.message
+            ? response.error.message
+            : '应用未能在关闭前完成保存';
+        try {
+          dialog.showMessageBoxSync(win, {
+            type: 'error',
+            title: '保存失败，未关闭窗口',
+            message: '无法保存当前工程，窗口未关闭以避免丢失未保存的修改。',
+            detail: message,
+            buttons: ['好的'],
+            noLink: true,
+          });
+        } catch (error) {
+          console.error('[graphcraft] 显示关闭保存失败提示失败:', error);
+        }
+      })
+      .catch((error) => {
+        closeFlushInFlight = false;
+        console.error('[graphcraft] 关闭前保存失败:', error);
+      });
+  });
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      stopCliBridge();
+      // 窗口关闭只解除当前会话绑定；保留 lastBoundPath 供下次启动恢复（不触发用户确认）。
+      void projectFiles?.unbind(true).catch((error) => {
+        console.error('[graphcraft] 解除工程文件绑定失败:', error);
+      });
+    }
   });
   win.webContents.on('did-fail-load', (_event, code, description, validatedUrl, isMainFrame) => {
     if (isMainFrame) {
@@ -536,6 +821,7 @@ function createWindow() {
   win.loadFile(indexPath).catch((error) => {
     console.error('[graphcraft] 无法加载本地页面:', error);
   });
+  void startCliBridge();
   return win;
 }
 
@@ -554,6 +840,24 @@ if (!app.requestSingleInstanceLock()) {
     .then(() => {
       if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
       configureSession(session.defaultSession);
+      const userDataDir = app.getPath('userData');
+      projectFiles = createProjectFileManager({
+        userDataDir,
+        onExternalChange: (change) => {
+          const win = mainWindow;
+          if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+          win.webContents.send('graphcraft:external-change', change);
+        },
+      });
+      cliBridge = createCliBridge({
+        userDataDir,
+        appVersion: app.getVersion(),
+        getWindow: () => mainWindow,
+        isRendererReady: () => rendererReady,
+        getBoundProjectPath: () => projectFiles?.getBoundPath() ?? null,
+        forwardToRenderer: (action, payload) => forwardCliToRenderer(action, payload),
+        allowedCommands: CLI_COMMANDS,
+      });
       registerIpc();
       buildApplicationMenu();
       createWindow();
@@ -572,5 +876,14 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('will-quit', () => {
+    stopCliBridge();
+    try {
+      projectFiles?.dispose();
+    } catch (error) {
+      console.error('[graphcraft] 清理工程文件服务失败:', error);
+    }
   });
 }

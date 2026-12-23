@@ -51,3 +51,8 @@ linux:
   synopsis: GraphCraft — 无边画布上的生产网
   target:
     - AppImage
+
+# 随安装包附带自包含 CLI（不进入 asar）；需要全局命令时可由用户链接到 PATH 或独立分发。
+extraResources:
+  - from: dist-cli/graphcraft.mjs
+    to: cli/graphcraft.mjs

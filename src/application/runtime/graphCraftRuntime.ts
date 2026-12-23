@@ -170,6 +170,24 @@ export interface AutosaveState {
   readonly reason?: string;
 }
 
+export interface AutosaveResult {
+  readonly ok: boolean;
+  readonly savedAt?: number;
+  readonly reason?: string;
+  /** 本次保存实际落盘 / 写入 localStorage 的快照（CLI 稳定性校验用）。 */
+  readonly snapshot?: EditorSnapshot;
+  readonly view?: ViewState;
+  readonly projectPath?: string | null;
+  readonly fileWritten?: boolean;
+}
+
+/** 绑定工程文件后的落盘端口（由桌面渲染入口注入；无文件绑定时不调用）。 */
+export type ProjectFileWriter = (
+  snapshot: EditorSnapshot,
+  view: ViewState,
+  projectPath: string,
+) => Promise<{ ok: boolean; reason?: string }>;
+
 /**
  * 会话级自动保存服务。它只订阅 EditorSession 的提交通知，不修改快照，
  * 并通过 effect 统一清理订阅与 debounce 定时器。
@@ -185,6 +203,12 @@ export class AutosaveService extends Service {
   private lastSnapshot: EditorSnapshot;
   private lastView: ViewState;
   private lastProjectPath: string | null;
+  private observedSnapshot: EditorSnapshot;
+  private observedView: ViewState;
+  private observedProjectPath: string | null;
+  private fileWriter: ProjectFileWriter | null = null;
+  private saveChain: Promise<unknown> = Promise.resolve();
+  private paused = false;
 
   constructor(ctx: Context, config: { delay?: number } = {}) {
     super(ctx, 'graphcraftAutosave');
@@ -195,7 +219,31 @@ export class AutosaveService extends Service {
     this.lastSnapshot = initial.snapshot;
     this.lastView = initial.view;
     this.lastProjectPath = initial.projectPath;
-    const unsubscribe = this.session.subscribe(() => this.schedule());
+    this.observedSnapshot = initial.snapshot;
+    this.observedView = initial.view;
+    this.observedProjectPath = initial.projectPath;
+    const unsubscribe = this.session.subscribe(() => {
+      const next = this.session.getState();
+      const previous = {
+        snapshot: this.observedSnapshot,
+        view: this.observedView,
+        projectPath: this.observedProjectPath,
+      };
+      this.observedSnapshot = next.snapshot;
+      this.observedView = next.view;
+      this.observedProjectPath = next.projectPath;
+      // 工程切换时，若上一个工程还有未落盘的修改，先把它保存回原工程（不阻塞新状态通知）。
+      if (
+        previous.projectPath &&
+        previous.projectPath !== next.projectPath &&
+        (previous.snapshot !== this.lastSnapshot ||
+          previous.view !== this.lastView ||
+          previous.projectPath !== this.lastProjectPath)
+      ) {
+        this.persistPreviousProject(previous);
+      }
+      this.schedule();
+    });
     this.ctx.effect(() => () => {
       unsubscribe();
       if (this.timer) clearTimeout(this.timer);
@@ -205,15 +253,94 @@ export class AutosaveService extends Service {
   }
 
   getState = (): AutosaveState => this.state;
+
+  private persistPreviousProject(previous: {
+    snapshot: EditorSnapshot;
+    view: ViewState;
+    projectPath: string | null;
+  }): void {
+    const writer = this.fileWriter;
+    if (!writer || !previous.projectPath) return;
+    const targetPath = previous.projectPath;
+    const task = async (): Promise<void> => {
+      try {
+        await writer(previous.snapshot, previous.view, targetPath);
+      } catch (error) {
+        console.warn('[graphcraft] 切换工程前保存上一个工程失败', error);
+      }
+    };
+    const next = this.saveChain.then(task, task);
+    this.saveChain = next.catch(() => undefined);
+  }
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+  /** 注入绑定文件的原子写实现（应用入口）；传 null 可停用文件落盘。 */
+  setFileWriter(writer: ProjectFileWriter | null): void {
+    this.fileWriter = writer;
+  }
+  /** 是否还有等待 debounce 的未落盘修改。 */
+  hasPendingTimer(): boolean {
+    return this.timer !== null;
+  }
+  /** 当前快照 / 视图 / 绑定路径是否与最后一次成功保存（或 markClean）不同。 */
+  hasUnsavedChanges(): boolean {
+    const current = this.session.getState();
+    return (
+      current.snapshot !== this.lastSnapshot ||
+      current.view !== this.lastView ||
+      current.projectPath !== this.lastProjectPath
+    );
+  }
+  /**
+   * 暂停防抖自动保存（外部文件冲突等待处理期间用）；显式 saveNow 不受暂停影响。
+   */
+  pause(): void {
+    this.paused = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+  resume(options: { markClean?: boolean } = {}): void {
+    this.paused = false;
+    if (options.markClean) {
+      const current = this.session.getState();
+      this.lastSnapshot = current.snapshot;
+      this.lastView = current.view;
+      this.lastProjectPath = current.projectPath;
+      return;
+    }
+    this.schedule();
+  }
+  /**
+   * 载入 / 导出 / 外部同步后标记为已保存：清除防抖、更新基线、按需写 localStorage，
+   * 但不触发绑定文件写回（避免刚打开/导出就无意义改写文件）。
+   */
+  markClean(options: { persistLocal?: boolean } = {}): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.paused = false;
+    const current = this.session.getState();
+    let localOk = true;
+    if (options.persistLocal !== false) {
+      try {
+        localOk = this.store.save(current).ok;
+      } catch {
+        localOk = false;
+      }
+    }
+    this.lastSnapshot = current.snapshot;
+    this.lastView = current.view;
+    this.lastProjectPath = current.projectPath;
+    if (localOk) this.publish({ status: 'saved', at: this.state.at ?? Date.now() });
+    else this.publish({ status: 'error', at: Date.now(), reason: 'write-failed' });
+  }
   private publish(next: AutosaveState): void {
     this.state = Object.freeze(next);
     for (const listener of [...this.listeners]) listener();
   }
   private schedule(): void {
+    if (this.paused) return;
     const current = this.session.getState();
     if (
       current.snapshot === this.lastSnapshot &&
@@ -227,17 +354,69 @@ export class AutosaveService extends Service {
       this.saveNow();
     }, this.delay);
   }
-  saveNow(): SaveStoredProjectResult {
+  /**
+   * 立即保存当前状态：先写 localStorage（同步），再等待绑定文件原子写完成（若有）。
+   * 多次调用串行执行；保存期间若又有新提交，会在结束后重新防抖保存。
+   */
+  saveNow(): Promise<AutosaveResult> {
+    // 外部冲突等待处理期间暂停写盘：saveNow 不解除 pause，返回明确原因由调用方提示（不得用旧基线覆盖外部内容）。
+    if (this.paused) {
+      return Promise.resolve({ ok: false, reason: 'paused-external-conflict' });
+    }
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    const run = (): Promise<AutosaveResult> => this.performSave();
+    const next = this.saveChain.then(run, run);
+    this.saveChain = next.catch(() => undefined);
+    return next;
+  }
+
+  private async performSave(): Promise<AutosaveResult> {
     const current = this.session.getState();
-    const result = this.store.save(current);
+    let localResult: SaveStoredProjectResult;
+    try {
+      localResult = this.store.save(current);
+    } catch (error) {
+      localResult = { ok: false, reason: 'write-failed', error };
+    }
+    let fileOk = true;
+    let fileReason: string | undefined;
+    const needsFile = Boolean(current.projectPath && this.fileWriter);
+    if (needsFile && current.projectPath && this.fileWriter) {
+      try {
+        const saved = await this.fileWriter(current.snapshot, current.view, current.projectPath);
+        fileOk = saved.ok === true;
+        if (!fileOk) fileReason = saved.reason || 'file-write-failed';
+      } catch (error) {
+        fileOk = false;
+        fileReason = error instanceof Error ? error.message : String(error);
+      }
+    }
+    const latest = this.session.getState();
+    const meta = {
+      snapshot: current.snapshot,
+      view: current.view,
+      projectPath: current.projectPath,
+      fileWritten: needsFile && fileOk,
+    };
+    if (!localResult.ok || !fileOk) {
+      const reason = !localResult.ok ? localResult.reason : fileReason || 'file-write-failed';
+      this.publish({ status: 'error', at: Date.now(), reason });
+      return { ok: false, reason, ...meta };
+    }
+    const at = Date.now();
     this.lastSnapshot = current.snapshot;
     this.lastView = current.view;
     this.lastProjectPath = current.projectPath;
-    if (result.ok) this.publish({ status: 'saved', at: result.savedAt });
-    else this.publish({ status: 'error', at: Date.now(), reason: result.reason });
-    return result;
+    this.publish({ status: 'saved', at });
+    if (
+      latest.snapshot !== current.snapshot ||
+      latest.view !== current.view ||
+      latest.projectPath !== current.projectPath
+    ) {
+      this.schedule();
+    }
+    return { ok: true, savedAt: at, ...meta };
   }
 }
 

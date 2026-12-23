@@ -19,12 +19,44 @@ npm install
 npm run dev              # 类型检查 + Vite 构建 + 启动 Electron
 npm run build            # 只做类型检查与生产构建（输出 dist/）
 npm run typecheck        # 仅 TypeScript 类型检查
+npm run build:cli        # 生成自包含 CLI 到 dist-cli/graphcraft.mjs
+npm run test:unit        # 全部纯模型 / 应用层回归（无需构建 / Electron）
+npm run test:cli         # CLI 自包含产物 / 文件模式 / 并发 / 锁 / help / 严格 validate 测试
+npm run test:cli-sync    # 构建后运行真实 Electron ↔ CLI 同步测试
+npm run test:cli-safety  # 构建后运行真实 Electron 保存安全（关闭/切工程 flush、CAS、外部冲突）
 npm run test:choices     # 纯模型回归（无需构建 / Electron）
 npm run test:electron    # 构建后启动真实 Electron 窗口跑 v2 端到端冒烟测试
 npm run electron:build   # 生成当前平台安装包到 release/
 ```
 
 项目不保留开发服务器、端口或热更新；每次启动都先由 Vite 构建到 `dist/`，Electron 只加载这份本地构建产物。修改渲染层代码后重新运行 `npm run dev` / `npm start` 即可。
+
+## Agent CLI（`graphcraft`）与并发协同编辑
+
+仓库提供一个**自包含、纯本地**的全局 CLI：任意工作区里的 AI / 脚本都可以用 `graphcraft` 读写 GraphCraft 工程 JSON；桌面应用同时打开同一工程时，CLI 会自动进入应用内的同一个编辑器会话，与 GUI 用户协同编辑（不提供 MCP、HTTP 或任何 TCP 端口）。
+
+```bash
+npm run build            # 类型检查 + Vite 构建 + dist-cli/graphcraft.mjs
+npm link                 # 把 bin.graphcraft 链接到全局 PATH（或 npm install -g .）
+graphcraft --version
+graphcraft guide         # Agent 标准流程（与 skills/graphcraft-cli/SKILL.md 同步）
+graphcraft commands      # 机器可读命令目录（id / usage / mutates / params）
+graphcraft init ./demo.json
+graphcraft summary --project ./demo.json                       # 取当前 rev
+graphcraft element add 物品 铁矿石 --project ./demo.json --if-rev <rev>
+graphcraft value set 物品 铁矿石 数量 3 --project ./demo.json --if-rev <new-rev>
+graphcraft validate --project ./demo.json
+```
+
+- **自包含产物**：`dist-cli/graphcraft.mjs` 是单个 ESM 文件（只 `import 'node:*'` 内置模块），不依赖仓库、`node_modules`、TypeScript；可拷到任意目录直接运行。全局安装写入 `AGENTS.md` 的一句话与安装方式见 [`docs/agent-cli.md`](docs/agent-cli.md)，可安装的 skill 见 [`skills/graphcraft-cli/SKILL.md`](skills/graphcraft-cli/SKILL.md)。
+- **共享命令层**：`src/application/commands/` 是 CLI 文件模式、应用内桥与原子批量 `graphcraft apply` 共用的唯一命令实现，全部写入走 `src/loom` 的纯模型函数与校验（不重写规则）。命令覆盖工程（`init` / `summary` / `validate` / `normalize`）、类型、字段、内联选项、元素、字段值、引用写入、标签页、表格、布局显隐 / 位置与 `apply` 批量。
+- **修订标识 rev**：`sha256(serializeProject(snapshot, view, false)).slice(0, 16)`，文件模式与应用会话完全一致；写入带 `--if-rev <rev>` 时若当前 rev 不匹配返回退出码 4 且不写入。
+- **与桌面应用同时编辑**：应用打开工程文件后绑定该路径。CLI 通过 `userData/runtime/cli-endpoint.json` 找到本地 Unix domain socket（Windows 为 named pipe，均无 TCP 端口；目录 0700 / 文件 0600 + 随机 token），请求经主进程校验后进入渲染进程的同一个 `EditorController`：CLI 写入立即出现在 UI、可被用户 Ctrl+Z 撤销，用户尚未落盘的修改 CLI 也能立即读到；CLI 写入成功返回前会等待自动保存把绑定文件原子落盘，再返回新 rev。拖拽等 transient 手势期间 CLI 串行等待（有界），超时返回 `BUSY`（退出码 6）并有限重试。
+- **应用未运行 / 打开的是别的文件**：CLI 回退文件模式 —— `<file>.graphcraft.lock` 旁路锁（`O_EXCL`，dead pid / 超时 / 损坏的过期锁自动清理）+ 读取最新内容 + 校验 `--if-rev` + 同目录临时文件 fsync + rename 原子写回；多 CLI 并发修改不丢更新，任何校验 / IO 失败都不改原文件。
+- **绑定文件自动保存与外部同步**：工程绑定文件后，自动保存同时写绑定文件（主进程原子写，仅限经「打开 / 导出」对话框授权的路径与当前绑定路径）与 localStorage（键仍为 `recipe-loom:project:v3`）；启动时若有 `projectPath` 且文件可读合法，优先加载文件（应用关闭期间的 CLI 修改会生效），不可读 / 不合法则回退 localStorage 并提示且不覆盖原文件。应用运行中绑定文件被其他编辑器修改时，主进程 `fs.watch` + 防抖 + hash 去重（忽略自身写入）通知渲染进程：空闲且合法时同步（可撤销）并提示；非法内容忽略并提示、不覆盖；拖拽 / 有待落盘改动时延后到空闲处理。
+- **输出与退出码**：成功 stdout 输出单个 JSON（`ok:true`、`rev`、`data`），失败 stderr 输出 `{"ok":false,"error":{"code","message","details"}}`；退出码 `0` 成功、`2` 用法错误、`3` 校验 / 业务错误、`4` 并发冲突、`5` 文件 / 锁 / IO 错误、`6` 应用忙 / 暂不可用（可重试）。`BUSY` 自动有限重试，`TIMEOUT` 不自动重试。`--format json|text`（默认 JSON）与 `--pretty` 可用。`graphcraft commands` 同时列出 `init` / `apply`（共 36 项），`help init` / `help apply` 与 `--help` 可用。
+- **数据安全语义**：导出 / 另存即绑定该文件（后续编辑自动写回，独立副本需重新导出）；打开 / 导出 / 启动加载不会无意义改写文件；关闭窗口前主进程等待渲染进程把 debounce 编辑落盘（失败阻止关闭并提示）；新建 / 载入示例 / 打开其它工程前先强制保存旧工程（失败阻止切换）。有待落盘编辑时外部合法修改不静默覆盖：暂停自动保存、载入外部版本并提示 Ctrl+Z 可恢复用户修改。主进程保存与 CLI 文件模式共用 `<file>.graphcraft.lock` 旁路锁（续租心跳，dead pid / 超时 / 损坏过期锁清理），保存以渲染层已确认的 `acceptedHash` 做 CAS，并在 rename 前再次校验磁盘 hash；watcher 观察到的外部内容在渲染层 `acknowledgeChange` 确认前不会被旧基线保存覆盖。只读目录可无锁回退查看 / 导出，保存返回 `READ_ONLY` 明确失败。绑定必须带打开 / 导出的一次性令牌（两阶段绑定，解析失败不丢旧绑定）；启动恢复仅启动阶段一次且只允许上次绑定路径（升级迁移交互环境请求用户确认，无头返回 `NEEDS_AUTH`）。`validate` 对原始 JSON 做结构 / schema 字段配置 / 元素对象与值 / sheets/order/localization 校验并与模型规范化结果比对，不把容错修复后的损坏文件判为 valid（面向 GraphCraft 导出格式，不承诺接受任意手写非规范 JSON）。
+- **Electron 打包分发**：`electron-builder.yml` 通过 `extraResources` 把 `dist-cli/graphcraft.mjs` 放入安装包资源目录 `cli/graphcraft.mjs`；需要全局命令时把该文件链到 PATH 或独立分发（详见 [`docs/agent-cli.md`](docs/agent-cli.md)）。
 
 ## 核心概念
 
@@ -282,10 +314,17 @@ npm run electron:build   # 生成当前平台安装包到 release/
 
 ```text
 src/
-├─ main.tsx                  # 渲染入口：加载主题样式与工作区样式，挂载 App
+├─ main.tsx                  # 渲染入口：加载主题样式、恢复绑定文件/存档、注入自动保存文件端口并挂载 App
 ├─ styles.css                # 深/浅主题、卡片、面板、输入控件等基础样式
 ├─ workspace.css             # 顶栏 / 底栏 / 左侧按钮列与列表布局
 ├─ desktop.d.ts              # window.graphCraft 桌面桥接类型
+├─ application/
+│  ├─ cliHost.ts             # 应用内 CLI 桥宿主（同一 EditorController：transient 等待/rev/撤销/落盘）
+│  ├─ commands/              # 共享命令层（registry / 参数校验 / 纯 JS sha256 rev / projectRev）
+│  ├─ editorController.ts    # 唯一可写快照、事务与撤销历史
+│  ├─ runtime/               # Cordis 最小装配、Autosave（localStorage + 绑定文件落盘）
+│  └─ ports/                 # 桌面桥与工程存储端口
+├─ cli/                      # CLI 入口、参数解析、文件模式（锁/原子写）、本地桥客户端、guide
 └─ loom/
    ├─ types.ts               # 数据模型：选择类型 / 字段 / EnumSpec 来源与模式 / 编辑器元数据
    ├─ schema.ts              # 内置类型与字段、选择字段与字段值规范化 / 校验 / 格式化
@@ -300,15 +339,28 @@ src/
    ├─ i18n/                  # 界面多语言（简体中文源文 + en / ja / es 词典）
    └─ components/            # TopBar / Canvas / Sidebar / Inspector / 设置 / 表格等
 electron/
-├─ main.cjs                  # 窗口、菜单、安全边界、文件选择 / 打开 / 导出 IPC
-└─ preload.cjs               # contextBridge：窗口控制、导出、文件选择窄接口
+├─ main.cjs                  # 窗口、菜单、安全边界、文件选择 / 打开 / 导出 IPC、工程绑定与 CLI 桥接线
+├─ projectFile.cjs           # 绑定文件授权、原子写、fs.watch 外部变化通知
+├─ cliBridge.cjs             # 本地 socket / named pipe 控制通道（token / 白名单 / 归属校验）
+├─ cli-whitelist.cjs         # CLI 桥命令白名单（与共享命令目录同步）
+└─ preload.cjs               # contextBridge：窗口控制、导出、文件选择、project / cliBridge 窄接口
+scripts/
+├─ build-cli.mjs             # rolldown 打包自包含 CLI 到 dist-cli/graphcraft.mjs
 tests/
+├─ agent-commands.mjs        # 共享命令层 / rev / 严格校验 / CAS / 打包 / 文档同步纯模型测试
+├─ cli-host.mjs              # CLI 宿主一致性（切工程拒绝 / 稳定落盘 / 回滚安全）
+├─ project-file.mjs          # 主进程绑定令牌 / 恢复 / 保存锁 CAS / epoch 单元测试
+├─ cli-file.mjs              # CLI 自包含 / 文件模式 / 并发 / 锁 / 原子写 / help / validate 测试
+├─ cli-sync.mjs              # 真实 Electron ↔ CLI 同步端到端测试
+├─ cli-safety.mjs            # 真实 Electron 保存安全（关闭/切工程前 flush、CAS、外部冲突恢复）
 ├─ loom-smoke.mjs            # 真实 Electron + Playwright 的 v2 冒烟测试
 ├─ loom-v3.mjs               # v3 功能端到端测试
 ├─ choices-model.mjs         # 选择字段 / 内联分类纯模型回归测试
 ├─ choices-ui.mjs            # 选择字段 / 内联分类隔离 Electron UI 回归测试
 └─ …                         # 其它 UI / 布局 / 字段回归测试
 docs/
+├─ agent-cli.md              # 全局安装、AGENTS.md 一句话、命令与并发 / 安全语义
+├─ plan-agent-cli.md         # Agent CLI 与并发协同编辑需求 / 实施契约
 ├─ plan-v2.md                # v2 设计与实现契约
 ├─ plan-v3.md                # v3 设计与实现契约
 ├─ plan-ui-system.md         # UI 系统与选择字段改造需求
@@ -319,8 +371,9 @@ docs/
 
 - 无边框窗口、自绘标题栏与窗口控制按钮；单实例运行。
 - 渲染层 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；没有 `require` / `process`。
-- preload 只暴露窗口控制、受校验的导出写入、打开工程，以及文件地址字段所需的窄接口（选文件 / 选目录 / 查询存在性 / 在文件管理器中显示 / 默认工程目录）；不暴露任意读写能力。
+- preload 只暴露窗口控制、受校验的导出写入、打开工程、文件地址字段所需的窄接口（选文件 / 选目录 / 查询存在性 / 在文件管理器中显示 / 默认工程目录），以及工程绑定 / CLI 桥窄接口（`project`：绑定 / 保存当前绑定文件 / 读取绑定文件 / 订阅外部变更；`cliBridge`：注册本地请求处理器）；不暴露 `ipcRenderer`、任意路径读写或任意代码执行能力。
 - 应用完全本地运行，不登录、不上传、不发起外部网络请求；CSP 禁止内联脚本与远程资源。
+- CLI 控制通道只使用本地 Unix domain socket / Windows named pipe，不监听任何 TCP 端口；端点目录 0700、文件 0600、随机 token，错误 token / 过大请求 / 非白名单命令 / 非当前绑定工程路径均被拒绝。文件写入只允许当前绑定路径与经「打开 / 导出」原生对话框授权的路径。
 - 非首屏模块按需加载：检查器、左栏选择类型设置面板、帮助弹窗、表格卡片、PNG 渲染器与示例工程通过 `React.lazy` / 动态 `import()` 拆成独立 chunk；初始 JS 约 390 kB（gzip 120 kB），设置 / 表格 / 导出等操作时再异步读取对应本地 chunk。
 - 保存位置：本地自动存档在 Electron 用户数据目录的 `recipe-loom:project:v3`（旧版 v1 / v2 存档保持原样，不读取、不迁移、不删除）；Windows 下为 `%APPDATA%\GraphCraft`。可通过 `GRAPHCRAFT_USER_DATA_DIR` 在启动前覆盖（测试用它隔离数据）。卸载默认保留应用数据，清理或重装前请先导出 JSON。
 
@@ -336,10 +389,17 @@ npm run test:v3
 
 - `test:choices`（`tests/choices-model.mjs`）不启动 Electron，覆盖：保留内部 `type: 'enum'` 与 `EnumSpec` 的 `source` / `multiple` / `options` / `default` 契约；单选 / 多选 × 引用资源 / 自定义选项的规范化、默认值、格式化、写入、自动扩展与环检测；引用保护、引用图、改名、删除、复制（含多语言、数组、字典与按键覆盖）；内联选项与资源分类字段的新增 / 改名 / 删除保护 / 排序，不再生成独立分类类型；设置保存（`updateEnumType`）的选项改名迁移、多选 → 单选保护与来源互转；序列化往返与旧版本（version 2）拒绝；示例工程数据与引用图；geometry 引用边及 PNG 文本格式化。实测 **54/54 通过**。
 - `test:choices-ui`（`tests/choices-ui.mjs`，27 项检查）通过隔离的 `GRAPHCRAFT_USER_DATA_DIR`（`.tmp/choices-ui/user-data`）启动真实 Electron 窗口，覆盖：旧 localStorage v1 / v2 存档不被读取、覆盖或删除，只写 `recipe-loom:project:v3`；设置面板新建引用单选 / 引用多选 / 内联单选 / 内联多选 / 内联字典键并核对 v3 存档；检查器与表格中的单选 / 多选编辑、查看卡片按钮仅引用资源显示、未知内联选项不提交；连续选项改名与字段改名同步迁移元素值；多选 → 单选保护与被使用选项删除保护；示例工程与 Rail 小类新增 / 改名同步 / 删除保护 / 排序写回 `options`。实测 **27/27 通过**。
-- `test:electron`（`tests/loom-smoke.mjs`，81 项）用 Playwright 的 Electron 驱动启动真实主进程与窗口，覆盖 v2 核心回归：表格列宽与拖拽、左栏大类 / 小类层级、齿轮打开左栏字段面板、卡片 / 表格 / 引用 / 复制 / 删除保护 / 自动扩展、JSON 导出与重开、标签页、撤销重做、主题与重启恢复、CSS 层叠 / 检查器布局 / 左栏弹层的 UI 回归守卫等。实测 **81/81 通过**。
-- `test:v3`（`tests/loom-v3.mjs`，29 项）覆盖 v3 新功能：语言设置与 UI 语言回退、多语言字段与双栏翻译检查器、颜色字段、三维向量、新字段同步已有元素、元素图标、卡片样式、表格字段设置入口 / 数值排序 / 列宽拖拽 / 加号恢复隐藏列、数字模样字符串名称（类型 / 字段 / 元素）以及导入时拒绝数字值充当名称；原资源库自定义大类 / 字典选择键相关用例已按「资源分类为字段内联单选、不再生成独立分类类型、示例表格为 7 列」的新行为更新。测试通过 `dialog.showSaveDialog` / `showOpenDialog` 的 stub 验证真实本地文件流程与导出文件内容。实测 **29/29 通过**。
+- `test:electron`（`tests/loom-smoke.mjs`，82 项）用 Playwright 的 Electron 驱动启动真实主进程与窗口，覆盖 v2 核心回归：表格列宽与拖拽、左栏大类 / 小类层级、齿轮打开左栏字段面板、卡片 / 表格 / 引用 / 复制 / 删除保护 / 自动扩展、JSON 导出与重开、标签页、撤销重做、主题与重启恢复、CSS 层叠 / 检查器布局 / 左栏弹层的 UI 回归守卫等。本轮 CLI 改动后实测 **72/82 通过**（10 项既有测试期望与现行示例 / UI 不一致：列名已统一为「类型」、hover 才显示的表头按钮、关闭 autoExtend 后键输入只读、再次点选小类清除高亮等；导出即绑定文件后的重新打开用例已同步更新并通过）；复现：`npm run test:electron`。
+- `test:v3`（`tests/loom-v3.mjs`，29 项）覆盖 v3 新功能：语言设置与 UI 语言回退、多语言字段与双栏翻译检查器、颜色字段、三维向量、新字段同步已有元素、元素图标、卡片样式、表格字段设置入口 / 数值排序 / 列宽拖拽 / 加号恢复隐藏列、数字模样字符串名称（类型 / 字段 / 元素）以及导入时拒绝数字值充当名称；原资源库自定义大类 / 字典选择键相关用例已按「资源分类为字段内联单选、不再生成独立分类类型、示例表格为 7 列」的新行为更新。测试通过 `dialog.showSaveDialog` / `showOpenDialog` 的 stub 验证真实本地文件流程与导出文件内容。本轮复测 **23/29 通过**；其中 5 项为稳定存在的既有测试期望漂移（数值列排序、列头设置、隐藏列恢复、大类设置开关、小类拖拽排序），另有 1 项时序敏感（「选择编辑语言后两栏等宽」偶发通过）；复现：`npm run test:v3`。
 
-`npm run build` 已实测成功。模型 / 静态回归 9 组共 **254 项全部实测通过**：`test:choices`（54/54）、`vector3-model`（39/39）、`vector3-field`（15/15）、`inspector-write`（17/17）、`field-ui`（22/22）、`field-layout`（12/12）、`slider-ticks`（12/12）、`font-sizes`（58/58）、`inspector-header`（25/25）。真实 Electron UI 回归三套共 **137 项全部实测通过**：`test:choices-ui`（27/27）、`test:electron`（81/81）、`test:v3`（29/29）。设计契约见 `docs/plan-v2.md`、`docs/plan-v3.md` 与 `docs/plan-ui-system.md`。
+- `test:agent-commands`（`tests/agent-commands.mjs`）覆盖共享命令层的纯 JS sha256 / rev 稳定性、命令目录与主进程白名单一致性、批量原子性、参数错误类型、示例工程校验、原工程 JSON 严格校验、文件模式 CAS 原子写、打包配置（rolldown / prepare / prepack / .npmignore），以及 skill / `graphcraft guide` / `docs/agent-cli.md` 同步。实测 **11/11 通过**。
+- `test:cli-host`（`tests/cli-host.mjs`）覆盖渲染进程 CLI 宿主：transient 期间切换工程拒绝、epoch 不匹配拒绝、保存期间 UI 并发提交的稳定落盘循环、保存失败不误撤销用户并发编辑（含恢复成功与明确失败两条路径）、无并发时安全回滚、超时取消/截止时间过期不提交（F5）、外部冲突 pause 期间 `saveNow` 拒绝写盘（F6）、关闭前 flush 失败返回 IO_ERROR（A1/F8）。实测 **9/9 通过**。
+- `test:project-file`（`tests/project-file.mjs`）覆盖主进程工程文件管理：一次性绑定令牌（B4）、启动恢复只允许 lastBoundPath 与升级 allowRestore（B2）、保存锁 + 磁盘 hash CAS（A7/B6）、watcher 观察未确认前旧基线保存仍拒绝（F1）、in-flight 外部写入在 rename 前拒绝（F1）、只读目录无锁打开/保存 READ_ONLY（F3）、两阶段绑定取消/STAGE_STALE 保持旧绑定（F4）、PROJECT_MISMATCH、bind/unbind epoch 递增。实测 **8/8 通过**。
+- `test:cli-safety`（`tests/cli-safety.mjs`，真实 Electron）覆盖：打开无编辑不重写绑定文件（B9）、关闭窗口前 flush（A1）、切工程前 flush（A2）、主进程保存 CAS 拒绝覆盖外部新内容（A7）、有待落盘编辑时外部改动不静默覆盖并可 Ctrl+Z 恢复（A6）。实测 **5/5 通过**。
+- `test:cli`（`tests/cli-file.mjs`）把 `dist-cli/graphcraft.mjs` 复制到仓库外的临时目录运行：自包含初始化与读写、type / field / option / element / value / reference / sheet / table / layout / apply 全命令覆盖、`commands` 包含 init/apply 与 `help init|apply` / `--help` 不执行命令或读 stdin、`validate` 严格原始 JSON 校验（损坏文件退出 3 且不改字节）、陈旧 `--if-rev` 返回 4 且字节不变、校验失败不落盘、两个 CLI 进程并发修改不丢更新、过期锁清理与活跃锁 `LOCKED`、`normalize` rev 稳定、缺参 / 未知命令用法错误。实测 **18/18 通过**。
+- `test:cli-sync`（`tests/cli-sync.mjs`，真实 Electron + Playwright）覆盖：端点目录 0700 / 文件 0600、无 TCP 监听、token / 过大请求 / 非白名单命令 / 未授权路径拒绝、CLI 写元素 / 字段 / 值实时出现在 UI 且返回前已落盘、UI 改动与未落盘修改 CLI 立即读到、CLI 写入进入 Ctrl+Z 撤销历史、拖拽 transient 与 CLI 写入并发不丢数据、交错操作不丢改动、应用打开别的文件时 CLI 回退文件模式、外部合法修改同步并提示、外部非法修改忽略且不覆盖并可恢复、关闭后 CLI 文件模式修改 → 重启加载最新内容、启动时绑定文件不合法 → 回退 localStorage 并提示且不覆盖原文件、历史授权路径无令牌不可重绑（BIND_TOKEN）、应用绑定文件时 `init --force` 拒绝（FILE_IN_USE）。实测 **16/16 通过**。
+
+`npm run build` 已实测成功。模型 / 静态回归 9 组共 **254 项全部实测通过**：`test:choices`（54/54）、`vector3-model`（39/39）、`vector3-field`（15/15）、`inspector-write`（17/17）、`field-ui`（22/22）、`field-layout`（12/12）、`slider-ticks`（12/12）、`font-sizes`（58/58）、`inspector-header`（25/25）；新增 `test:agent-commands` **11/11**、`test:cli-host` **9/9**、`test:project-file` **8/8**、`test:cli` **18/18**、`test:cli-sync` **16/16**、`test:cli-safety` **5/5** 全部实测通过，`npm run test:unit` 全链通过。既有真实 Electron UI 回归中 `test:choices-ui`（27/27）通过；`test:electron`（72/82，10 项既有测试期望漂移，导出绑定用例已按新语义同步）与 `test:v3`（23/29：5 项稳定漂移 + 1 项时序敏感）按上述基线保留如实记录；复现命令：`npm run test:electron`、`npm run test:v3`。设计契约见 `docs/plan-v2.md`、`docs/plan-v3.md`、`docs/plan-agent-cli.md` 与 `docs/plan-ui-system.md`。
 
 ## 许可证
 

@@ -1065,4 +1065,7 @@ export const en: Record<string, string> = {
   '类型已隐藏，标记为显示「{name}」': 'Type hidden; mark “{name}” as shown',
   '类型已隐藏，标记为隐藏「{name}」': 'Type hidden; mark “{name}” as hidden',
   '类型已隐藏：点击仅切换元素标记，显示类型后生效': 'Type hidden: clicking only toggles the element flag; it takes effect once the type is shown',
+  '外部文件内容无效，已忽略': 'External file content is invalid and was ignored',
+  '已同步外部文件改动': 'Synced external file changes',
+  '工程所在目录只读，无法保存': 'The project directory is read-only and cannot be saved',
 };

@@ -27,19 +27,77 @@ interface GraphCraftFileApi {
   defaultProjectDir(): Promise<string>;
 }
 
+interface GraphCraftExternalChange {
+  path: string;
+  text?: string;
+  hash?: string;
+  mtimeMs?: number;
+  /** 主进程读取失败（例如文件过大）。 */
+  error?: string;
+  message?: string;
+}
+
+/** 绑定工程文件窄接口：只作用于主进程当前绑定的文件。 */
+interface GraphCraftProjectFileBindResult {
+  ok: boolean;
+  path?: string;
+  epoch?: number;
+  hash?: string | null;
+  text?: string | null;
+  mtimeMs?: number | null;
+  code?: string;
+  error?: string;
+}
+
+interface GraphCraftProjectFileApi {
+  /** 绑定路径必须携带打开 / 导出操作签发的一次性令牌（导出/已确认内容等场景直接提交）。 */
+  bind(filePath: string, bindToken: string): Promise<GraphCraftProjectFileBindResult>;
+  /** 两阶段绑定第一步：暂存读取候选内容，不改变当前绑定。 */
+  stageBind(filePath: string, bindToken: string): Promise<GraphCraftProjectFileBindResult & { stageId?: string; lockSkipped?: boolean }>;
+  /** 两阶段绑定第二步：内容未变才提交绑定（旧绑定保留到这一步）。 */
+  commitBind(stageId: string): Promise<GraphCraftProjectFileBindResult>;
+  cancelBind(stageId: string): Promise<{ ok: boolean }>;
+  /** 渲染层确认已处理某外部 hash（应用或明确忽略）；确认前旧基线保存会被 CAS 拒绝。 */
+  acknowledgeChange(hash: string): Promise<{ ok: boolean; hash?: string; error?: string; currentHash?: string }>;
+  /** 启动恢复上次绑定文件（仅启动阶段一次；升级迁移时主进程弹确认后重新授权）。 */
+  restore(filePath: string): Promise<GraphCraftProjectFileBindResult>;
+  unbind(): Promise<{ ok: boolean; epoch?: number; error?: string }>;
+  save(data: Uint8Array, expectedProjectPath?: string): Promise<{ ok: boolean; path?: string; hash?: string; error?: string; code?: string; message?: string; conflict?: boolean; diskHash?: string }>;
+  read(): Promise<{ path: string; text?: string; hash?: string; mtimeMs?: number; epoch?: number; error?: string } | null>;
+  /** 当前绑定 epoch（每次 bind/unbind 递增；CLI 执行期间切换工程会被拒绝）。 */
+  epoch(): number;
+  onExternalChange(listener: (change: GraphCraftExternalChange) => void): () => void;
+}
+
+/** 应用内本地 CLI 桥（Unix socket / Windows named pipe，无 TCP）。 */
+interface GraphCraftCliBridgeApi {
+  onRequest(
+    handler: (request: {
+      action: string;
+      payload: Record<string, unknown>;
+      requestId?: number;
+      deadline?: number;
+    }) => unknown,
+  ): () => void;
+  /** 主进程请求超时后发送取消；渲染层在提交前检查以避免超时后仍写入。 */
+  isCancelled(requestId: number): boolean;
+}
+
 interface GraphCraftDesktopApi {
   readonly isDesktop: true;
   windowControls: GraphCraftWindowControls;
   files: GraphCraftFileApi;
+  project: GraphCraftProjectFileApi;
+  cliBridge: GraphCraftCliBridgeApi;
   /** 通过系统选择器打开一个 .json 工程，返回正斜杠路径与 UTF-8 文本；取消返回 null。 */
-  openProject(): Promise<{ path: string; text: string } | null>;
+  openProject(): Promise<{ path: string; text: string; hash?: string; bindToken: string | null } | null>;
   /** 先选择导出位置，取得一次性 token；取消返回 null。 */
   prepareExport(options: {
     kind: 'json' | 'png';
     suggestedName: string;
   }): Promise<{ token: string; filePath: string } | null>;
   /** 用 prepareExport 的 token 写入导出字节。 */
-  writeExport(token: string, data: Uint8Array): Promise<{ saved: boolean; filePath?: string }>;
+  writeExport(token: string, data: Uint8Array): Promise<{ saved: boolean; filePath?: string; bindToken?: string | null }>;
   saveExport(options: {
     kind: 'json' | 'png';
     suggestedName: string;
