@@ -19,7 +19,6 @@ import type {
   Point,
   Rect,
   ReferenceArrow,
-  ReferenceDirection,
   ReferenceWrite,
   SheetMeta,
   TablePatch,
@@ -37,7 +36,7 @@ import {
   clampZoom,
   computeArrowGeometry,
   elementRect,
-  sheetHiddenReferenceGroups,
+  sheetHiddenReferenceLinks,
   sheetArrows,
   tableRect,
   visibleElementRefs,
@@ -491,55 +490,53 @@ export function Canvas({
       sin: number;
       cos: number;
       bucket: number;
-      direction: ReferenceDirection;
+      arrowOutward: boolean;
     }
     const groups = new Map<string, DirectionGroup>();
-    for (const group of sheetHiddenReferenceGroups(doc, sheet)) {
-      const holderKey = elementRefKey(group.holder);
-      const card = cardByKey.get(holderKey);
+    for (const link of sheetHiddenReferenceLinks(doc, sheet)) {
+      const visibleKey = elementRefKey(link.visible);
+      const card = cardByKey.get(visibleKey);
       if (!card) continue;
       const holderSize = cardSize(card.type);
       const hx = card.x + holderSize.w / 2;
       const hy = card.y + holderSize.h / 2;
-      for (const hiddenRef of group.targets) {
-        const target = hiddenRef.target;
-        const targetType = typeByName.get(target.type);
-        const targetPos = sheet.positions[target.type]?.[target.name];
-        let dx = 1;
-        let dy = 0;
-        if (targetType && targetPos && Number.isFinite(targetPos.x) && Number.isFinite(targetPos.y)) {
-          const ts = cardSize(targetType);
-          const ddx = targetPos.x + ts.w / 2 - hx;
-          const ddy = targetPos.y + ts.h / 2 - hy;
-          const len = Math.hypot(ddx, ddy);
-          if (len > 1e-6) {
-            dx = ddx / len;
-            dy = ddy / len;
-          }
+      const target = link.hidden;
+      const targetType = typeByName.get(target.type);
+      const targetPos = sheet.positions[target.type]?.[target.name];
+      let dx = 1;
+      let dy = 0;
+      if (targetType && targetPos && Number.isFinite(targetPos.x) && Number.isFinite(targetPos.y)) {
+        const ts = cardSize(targetType);
+        const ddx = targetPos.x + ts.w / 2 - hx;
+        const ddy = targetPos.y + ts.h / 2 - hy;
+        const len = Math.hypot(ddx, ddy);
+        if (len > 1e-6) {
+          dx = ddx / len;
+          dy = ddy / len;
         }
-        // 同一张卡片把指向同一方向扇区（8 个方向）的隐藏引用合并成一个带圈数字，
-        // 数字表示沿该方向折叠了多少张被引用卡片。
-        const bucket = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
-        // 同一张卡片、同一方向扇区、同一箭头朝向的隐藏引用合并成一个提示；
-        // 朝向不同的引用（例如原料 in 与产物 out）不会混在同一个箭头里。
-        const key = `${holderKey}|${bucket}|${hiddenRef.direction}`;
-        let entry = groups.get(key);
-        if (!entry) {
-          entry = {
-            holder: group.holder,
-            card,
-            targets: [],
-            sin: 0,
-            cos: 0,
-            bucket,
-            direction: hiddenRef.direction,
-          };
-          groups.set(key, entry);
-        }
-        entry.targets.push(target);
-        entry.sin += dy;
-        entry.cos += dx;
       }
+      // 同一张可见卡片把指向同一方向扇区（8 个方向）的隐藏卡合并成一个带圈数字，
+      // 数字表示沿该方向折叠了多少张卡片。
+      const bucket = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
+      // 同一张卡片、同一方向扇区、同一视觉朝向（箭头向外 / 指向本卡）的提示合并；
+      // 朝向相反的连线（例如原料 in 与产物 out）不会混在同一个箭头里。
+      const key = `${visibleKey}|${bucket}|${link.arrowOutward ? 'outward' : 'inward'}`;
+      let entry = groups.get(key);
+      if (!entry) {
+        entry = {
+          holder: link.visible,
+          card,
+          targets: [],
+          sin: 0,
+          cos: 0,
+          bucket,
+          arrowOutward: link.arrowOutward,
+        };
+        groups.set(key, entry);
+      }
+      entry.targets.push(target);
+      entry.sin += dy;
+      entry.cos += dx;
     }
     const indicators: CollapsedIndicatorView[] = [];
     for (const [key, entry] of groups.entries()) {
@@ -559,10 +556,9 @@ export function Canvas({
       const badgeRadius = 11;
       const arrowDistance = edge + gap + arrowLength / 2;
       const badgeDistance = edge + gap + arrowLength + badgeGap + badgeRadius;
-      // 提示箭头沿用该引用字段的箭头朝向：
-      // out（朝向目标）沿外侧方向指向隐藏卡片一侧；in（朝向自身）旋转 180° 指回引用卡片。
-      // 所在位置仍在隐藏卡片的方向（带圈数字贴在隐藏卡片一侧），只统一箭头朝向。
-      const arrowAngle = entry.direction === 'in' ? angle + Math.PI : angle;
+      // 提示箭头沿用正式连线的方向：可见卡片是正式箭头起点时指向隐藏卡片一侧，
+      // 是正式箭头终点时旋转 180° 指回可见卡片一侧；位置都保持在隐藏卡片方向。
+      const arrowAngle = entry.arrowOutward ? angle : angle + Math.PI;
       indicators.push({
         key,
         holder: entry.holder,

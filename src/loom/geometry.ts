@@ -860,33 +860,34 @@ export function sheetArrows(doc: LoomDoc, sheet: SheetMeta): ReferenceArrow[] {
   return arrows;
 }
 
-export interface HiddenReferenceGroup {
-  /** 当前页可见、且引用了隐藏卡片的卡片。 */
-  holder: ElementRef;
-  /** 该卡片直接引用、类型仍正常显示但元素自身被隐藏的目标卡片（去重，保持发现顺序）。 */
-  targets: HiddenReferenceTarget[];
-}
-
-export interface HiddenReferenceTarget {
-  target: ElementRef;
+export interface HiddenReferenceLink {
+  /** 可见的另一端卡片：带圈箭头挂在这张卡片外侧。 */
+  visible: ElementRef;
+  /** 引用关系中真正被隐藏（元素级隐藏）的另一端卡片。 */
+  hidden: ElementRef;
   /**
-   * 该引用在画布上正常连线的视觉朝向：
-   * - out：持有者 → 被隐藏目标（箭头指向目标一侧）；
-   * - in：被隐藏目标 → 持有者（箭头指回持有卡片一侧）。
+   * 正式连线的箭头是否从可见卡片指向隐藏卡片：
+   * - true：箭头朝外指向隐藏卡片一侧（可见卡是箭头的视觉起点）；
+   * - false：箭头指回可见卡片一侧（可见卡是箭头的视觉终点）。
    */
-  direction: ReferenceDirection;
+  arrowOutward: boolean;
 }
 
 /**
- * 收集当前页「可见卡片 → 当前页未显示的引用目标」分组，供卡片上的带圈数字入口使用。
+ * 收集当前页所有「引用关系只有一端可见、另一端元素被隐藏」的关系，供带圈箭头提示使用。
  *
- * - 只看逻辑引用方向（持有字段的卡片 → 被引用元素），与箭头朝向设置无关；
- * - 只统计「目标类型仍在本页显示、但元素自身被隐藏（眼睛 / 双击）」的元素；
- *   整类卡片通过类型级显隐隐藏时，不进入带圈数字，也不存在点击数字恢复该类型卡片的路径；
+ * 一条引用关系（持有字段的卡片 → 被引用元素）两边是对称的：
+ * - 可见卡片引用了被隐藏的卡片（例如物品被隐藏、配方仍可见）→ 提示挂在可见的引用者上；
+ * - 卡片自身被隐藏、但它引用的卡片仍可见（例如配方被隐藏、物品/建筑/科技仍可见）→
+ *   提示挂在可见的被引用者上，点击可恢复被隐藏的引用者。
+ * 这样所有带引用的卡片在元素级隐藏后，都保留可点击的带圈入口。
+ *
+ * - 整类卡片通过类型级显隐隐藏时，两侧都不产生入口，也不能通过数字恢复该类型；
+ * - 两端都可见（正常连线）或两端都被元素级隐藏时不产生入口；
  * - 目标不存在、自引用、内联选项与非选择字段不计入；
  * - 多语言字段沿用与可见箭头相同的去重规则（同一语言内的真实引用都算）。
  */
-export function sheetHiddenReferenceGroups(doc: LoomDoc, sheet: SheetMeta): HiddenReferenceGroup[] {
+export function sheetHiddenReferenceLinks(doc: LoomDoc, sheet: SheetMeta): HiddenReferenceLink[] {
   const typeByName = new Map<string, EnumType>();
   for (const type of doc.types) typeByName.set(type.name, type);
 
@@ -902,19 +903,17 @@ export function sheetHiddenReferenceGroups(doc: LoomDoc, sheet: SheetMeta): Hidd
     }
     visibleNames.set(type.name, set);
   }
-  const isVisible = (ref: ElementRef): boolean =>
-    isTypeVisibleOnSheet(sheet, ref.type) && Boolean(visibleNames.get(ref.type)?.has(ref.name));
-
-  const groups = new Map<string, { holder: ElementRef; targets: HiddenReferenceTarget[]; seen: Set<string> }>();
+  const links = new Map<string, HiddenReferenceLink>();
   for (const type of doc.types) {
     if (!isTypeVisibleOnSheet(sheet, type.name)) continue;
     const visible = visibleNames.get(type.name);
     if (!visible) continue;
-    for (const holderName of visible) {
+    // 同时遍历当前类型下可见与被元素级隐藏的元素：被隐藏的引用者也可能是关系的可见另一端。
+    for (const holderName of Object.keys(type.elements)) {
       const holder: ElementRef = { type: type.name, name: holderName };
       const element = type.elements[holderName];
       if (!element) continue;
-      const holderKey = elementRefKey(holder);
+      const holderVisible = visible.has(holderName);
       for (const field of type.fields) {
         if (!hasOwn(element.values, field.name)) continue;
         const raw = element.values[field.name];
@@ -929,31 +928,30 @@ export function sheetHiddenReferenceGroups(doc: LoomDoc, sheet: SheetMeta): Hidd
             const targetType = typeByName.get(ref.targetType);
             if (!targetType || !hasOwn(targetType.elements, ref.targetName)) continue;
             if (holder.type === ref.targetType && holder.name === ref.targetName) continue;
+            // 类型级隐藏不算「元素被隐藏」：整个枚举类型不参与带圈入口，也不允许借此恢复。
+            if (!isTypeVisibleOnSheet(sheet, ref.targetType)) continue;
+            const targetVisible = Boolean(visibleNames.get(ref.targetType)?.has(ref.targetName));
+            // 两端都可见是正常引用连线；两端都被元素级隐藏则没有可见端点可挂提示。
+            if (holderVisible === targetVisible) continue;
             const target: ElementRef = { type: ref.targetType, name: ref.targetName };
-            // 类型级隐藏是用户对整个枚举类型卡片的显隐选择：既不计入带圈数字，
-            // 也不能通过点击数字被恢复；只收集类型可见时的元素级隐藏。
-            if (!isTypeVisibleOnSheet(sheet, target.type)) continue;
-            if (isVisible(target)) continue;
-            const targetKey = elementRefKey(target);
-            let group = groups.get(holderKey);
-            if (!group) {
-              group = { holder, targets: [], seen: new Set<string>() };
-              groups.set(holderKey, group);
+            const visibleEnd = holderVisible ? holder : target;
+            const hiddenEnd = holderVisible ? target : holder;
+            // 可见端是正式箭头的起点时向外指（out）；可见端是隐藏的引用者时则按目标端
+            // 在正式箭头中的角色判断：in 表示 目标→持有者，可见的目标是起点，向外指。
+            const arrowOutward = holderVisible ? ref.direction === 'out' : ref.direction === 'in';
+            const key = `${elementRefKey(visibleEnd)}>${elementRefKey(hiddenEnd)}|${
+              arrowOutward ? 'outward' : 'inward'
+            }`;
+            if (!links.has(key)) {
+              links.set(key, { visible: visibleEnd, hidden: hiddenEnd, arrowOutward });
             }
-            if (group.seen.has(targetKey)) continue;
-            group.seen.add(targetKey);
-            group.targets.push({ target, direction: ref.direction });
           }
           for (const signature of signaturesThisContext) seenInEarlierContexts.add(signature);
         }
       }
     }
   }
-  const result: HiddenReferenceGroup[] = [];
-  for (const group of groups.values()) {
-    if (group.targets.length > 0) result.push({ holder: group.holder, targets: group.targets });
-  }
-  return result;
+  return [...links.values()];
 }
 
 /* ── 自动布局 ─────────────────────────────────────────────── */
