@@ -9,6 +9,14 @@
 import type { EditorSnapshot, ImportedProject, ViewState } from './types';
 import { exportProject, parseProject } from './serialize';
 import { normalizePath, toForwardSlashes } from './paths';
+import type {
+  LoadedStoredProject,
+  ProjectStorageArea,
+  ProjectStore,
+  SaveStoredProjectResult,
+} from '../application/ports/projectStore';
+
+export type { LoadedStoredProject, SaveStoredProjectResult } from '../application/ports/projectStore';
 
 export const STORAGE_KEY = 'recipe-loom:project:v3';
 
@@ -18,11 +26,6 @@ export interface StoredProjectRecord {
   /** `exportProject` 的结果。 */
   file: unknown;
 }
-
-export type LoadedStoredProject = ImportedProject & {
-  savedAt: number;
-  projectPath: string | null;
-};
 
 function storageArea(): Storage | null {
   try {
@@ -42,7 +45,10 @@ function normalizeStoredPath(value: unknown): string | null {
  * 读取自动保存工程；没有存档或存档损坏时返回 null（调用方回退到空白工程）。
  */
 export function loadStoredProject(): LoadedStoredProject | null {
-  const area = storageArea();
+  return createProjectStore(storageArea()).load();
+}
+
+function loadFrom(area: ProjectStorageArea | null): LoadedStoredProject | null {
   if (!area) return null;
   let raw: string | null;
   try {
@@ -80,33 +86,56 @@ export function loadStoredProject(): LoadedStoredProject | null {
   };
 }
 
-/** 写入自动保存；存储不可用或超出配额时只警告，不影响编辑。 */
+/** 写入自动保存；明确报告存储不可用、序列化或写入失败，不影响编辑。 */
 export function saveStoredProject(
   snapshot: EditorSnapshot,
   view: ViewState,
   projectPath: string | null,
-): void {
-  const area = storageArea();
-  if (!area) return;
-  const record: StoredProjectRecord = {
-    savedAt: Date.now(),
-    projectPath: normalizeStoredPath(projectPath),
-    file: exportProject(snapshot, view),
-  };
+): SaveStoredProjectResult {
+  return createProjectStore(storageArea()).save(snapshot, view, projectPath);
+}
+
+function saveTo(
+  area: ProjectStorageArea | null,
+  snapshot: EditorSnapshot,
+  view: ViewState,
+  projectPath: string | null,
+): SaveStoredProjectResult {
+  if (!area) return { ok: false, reason: 'unavailable' };
+  const savedAt = Date.now();
   try {
+    const record: StoredProjectRecord = {
+      savedAt,
+      projectPath: normalizeStoredPath(projectPath),
+      file: exportProject(snapshot, view),
+    };
     area.setItem(STORAGE_KEY, JSON.stringify(record));
+    return { ok: true, savedAt };
   } catch (error) {
     console.warn('[graphcraft] 写入本地存档失败', error);
+    return { ok: false, reason: 'write-failed', error };
   }
 }
 
 /** 清除当前版本（v3）的自动保存；旧版本存档不在此处清理。 */
 export function clearStoredProject(): void {
-  const area = storageArea();
+  createProjectStore(storageArea()).clear();
+}
+
+function clearFrom(area: ProjectStorageArea | null): void {
   if (!area) return;
   try {
     area.removeItem(STORAGE_KEY);
   } catch {
     // 忽略
   }
+}
+
+/** 参数注入的存档适配器；显式传入 null 表示存储不可用，不访问全局对象。 */
+export function createProjectStore(area: ProjectStorageArea | null): ProjectStore {
+  return {
+    load: () => loadFrom(area),
+    save: (snapshot, view, projectPath) => saveTo(area, snapshot, view, projectPath),
+    clear: () => clearFrom(area),
+  };
 }

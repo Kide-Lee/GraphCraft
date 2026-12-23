@@ -22,6 +22,7 @@ import { toForwardSlashes } from '../../paths';
 import { Icon } from '../../Icon';
 import { decimalTickDeadZone } from '../../schema';
 import { useT } from '../../i18n';
+import { optionalDesktopGateway } from '../../../application/ports/desktopGateway';
 import { Button, NumberField, Segmented, SettingsField, Switch } from '../../ui';
 import { normalizeExtension, parseExtensionTokens } from './labels';
 import { ChoiceConfigFields } from './ChoiceConfigFields';
@@ -468,7 +469,7 @@ function FileSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsProp
   };
 
   const pickDirectory = async () => {
-    const files = window.graphCraft?.files;
+    const files = optionalDesktopGateway()?.files;
     if (!files) return;
     try {
       const picked = await files.pickDirectory({ title: t('选择根目录') });

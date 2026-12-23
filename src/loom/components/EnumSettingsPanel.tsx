@@ -36,11 +36,11 @@ import type {
 } from '../types';
 import { LoomError } from '../types';
 import {
-  builtinFieldNames,
   CARD_STYLE_LIMITS,
+  CLASSIFIER_FIELD_NAME,
   copyFieldDef,
   getType,
-  isCategoryField,
+  makeInlineEnumSpec,
   orderedElementNames,
   typeColor,
   validateEnumTypeMeta,
@@ -86,9 +86,6 @@ import './enum-settings.css';
  */
 const SELF_TYPE_TOKEN = '\u0000self';
 
-/** 内置默认显示在资源库一级菜单的类型（旧数据缺省 primary 时的回退）。 */
-const BUILTIN_PRIMARY_FALLBACK = ['物品', '配方', '建筑'];
-
 export type SettingsPanelTab = 'fields' | 'type';
 
 export interface EnumSettingsPanelProps {
@@ -116,9 +113,6 @@ export interface EnumSettingsPanelProps {
 interface Draft {
   name: string;
   builtin: boolean;
-  card: boolean;
-  /** 是否显示在资源库一级菜单。 */
-  primary: boolean;
   /** 类型 / 一级菜单图标。 */
   icon?: IconRef;
   /** 卡片样式；仅 card 为 true 时在界面展示，但保存时始终写回已有值。 */
@@ -196,10 +190,6 @@ function buildInitialDraft(
         const fieldKey = keyByName.get(cardField.trim());
         if (fieldKey && !cardFieldKeys.includes(fieldKey)) cardFieldKeys.push(fieldKey);
       }
-      const primary =
-        typeof type.primary === 'boolean'
-          ? type.primary
-          : BUILTIN_PRIMARY_FALLBACK.includes(type.name);
       const icon =
         type.icon && typeof type.icon === 'object' && type.icon.value
           ? { source: type.icon.source, value: type.icon.value }
@@ -209,8 +199,6 @@ function buildInitialDraft(
       return {
         name: type.name,
         builtin: type.builtin,
-        card: type.card,
-        primary,
         ...(icon ? { icon } : {}),
         ...(cardStyle ? { cardStyle } : {}),
         cardFieldKeys,
@@ -218,13 +206,22 @@ function buildInitialDraft(
       };
     }
   }
+  const fields: DraftField[] = [];
+  if (defaultPrimary === true) {
+    // 「新建大类」入口预先放好约定字段「类型」（自定义选项 · 单选）；
+    // 它和普通字段完全一样，用户改名 / 改类型 / 删除后该类型即不再属于资源库大类。
+    fields.push(
+      makeDraftField({
+        ...makeInlineEnumSpec([], false),
+        name: CLASSIFIER_FIELD_NAME,
+      }),
+    );
+  }
   return {
     name: suggestTypeName(doc, t),
     builtin: false,
-    card: false,
-    primary: defaultPrimary === true,
     cardFieldKeys: [],
-    fields: [],
+    fields,
   };
 }
 
@@ -896,50 +893,6 @@ export function EnumSettingsPanel({
     });
   };
 
-  const setCard = (next: boolean) => {
-    updateDraft((prev) => {
-      if (!next) return { ...prev, card: false };
-      const valid = new Set(prev.fields.map((field) => field.key));
-      return {
-        ...prev,
-        card: true,
-        cardFieldKeys: prev.cardFieldKeys.filter((key, index, array) => valid.has(key) && array.indexOf(key) === index),
-      };
-    });
-  };
-
-  /**
-   * 切换资源库大类时，自定义 primary 的「类型」字段会被 core 规范化为内联单选。
-   * 草稿同步这一规则：草稿名为当前最终类型名；命中分类字段的 enum 字段立即转为
-   * 自定义选项 + 单选（原本已是内联单选则保留其 options），并收拢默认值。
-   */
-  const setPrimary = (next: boolean) => {
-    updateDraft((prev) => {
-      if (!next) return { ...prev, primary: false };
-      const finalTypeName = prev.name.trim() || editingTypeName || '';
-      const fields = prev.fields.map((field) => {
-        if (field.def.type !== 'enum') return field;
-        if (!isCategoryField(finalTypeName, field.def.name.trim(), true)) return field;
-        const current = field.def as EnumSpec;
-        const wasInline = current.source === 'inline';
-        const options = wasInline ? normalizeChoiceOptions(current.options) : [];
-        const nextSpec: EnumSpec = {
-          ...current,
-          source: 'inline',
-          enumType: '',
-          multiple: false,
-          options,
-          autoExtend: false,
-          allowCycle: true,
-          direction: 'out',
-          default: coerceChoiceDefault(wasInline ? current.default : '', options, false),
-        };
-        return { ...field, def: nextSpec as FieldDef };
-      });
-      return { ...prev, primary: true, fields };
-    });
-  };
-
   const openAddField = () => {
     setAddFieldOpen(true);
     setAddFieldName(suggestFieldName(draft.fields, t));
@@ -962,27 +915,9 @@ export function EnumSettingsPanel({
       return;
     }
     const ownerName = draftNameTrimmed || editingTypeName || '';
-    // 自定义 primary 的「类型」字段由 core 固定为内联单选；草稿添加时直接按该规则生成。
-    const categoryAdd = isCategoryField(ownerName, name, draft.primary);
-    const effectiveType: FieldType = categoryAdd ? 'enum' : addFieldType;
-    let def = withLocalizedDefault(makeDefaultFieldSafe(name, effectiveType, doc, ownerName));
-    if (categoryAdd && def.type === 'enum') {
-      const current = def as FieldDef & EnumSpec;
-      const options = current.source === 'inline' ? normalizeChoiceOptions(current.options) : [];
-      const spec: EnumSpec = {
-        ...current,
-        type: 'enum',
-        source: 'inline',
-        enumType: '',
-        multiple: false,
-        options,
-        autoExtend: false,
-        allowCycle: true,
-        direction: 'out',
-        default: '',
-      };
-      def = { ...def, ...spec };
-    }
+    // 所有类型完全一致：新增字段只用用户选择的名称与类型；
+    // 名为「类型」的内联单选选择字段会成为资源库大类分类字段（无需额外开关）。
+    const def = withLocalizedDefault(makeDefaultFieldSafe(name, addFieldType, doc, ownerName));
     const field = makeDraftField(def);
     updateDraft((prev) => ({ ...prev, fields: [...prev.fields, field] }));
     setExpanded((prev) => new Set(prev).add(field.key));
@@ -994,20 +929,11 @@ export function EnumSettingsPanel({
   const nameError = useMemo(() => {
     const name = draft.name.trim();
     if (!name) return t('选择类型名称不能为空');
-    if (draft.builtin && editingTypeName && name !== editingTypeName) return t('内置选择类型不能改名');
     if (doc.types.some((type) => type.name === name && type.name !== editingTypeName)) {
       return t('已有同名选择类型「{name}」', { name });
     }
     return null;
-  }, [draft.name, draft.builtin, doc.types, editingTypeName, t]);
-
-  const lockedFieldNames = useMemo(() => {
-    if (!draft.builtin || !editingTypeName) return new Set<string>();
-    return new Set(builtinFieldNames(editingTypeName));
-  }, [draft.builtin, editingTypeName]);
-
-  const isLockedField = (field: DraftField): boolean =>
-    field.def.required === true || lockedFieldNames.has(field.def.name.trim());
+  }, [draft.name, doc.types, editingTypeName, t]);
 
   const cardStyleIssues = useMemo(() => {
     const issues: { width?: string; height?: string; radius?: string; color?: string } = {};
@@ -1075,22 +1001,6 @@ export function EnumSettingsPanel({
         ...current,
         enumType: resolveEnumTarget(typeof current.enumType === 'string' ? current.enumType : ''),
       };
-      // 资源分类字段必须内联单选：即使草稿来源异常也强制规范化，选项保留草稿值。
-      if (isCategoryField(finalTypeName, def.name, draft.primary)) {
-        const wasInline = current.source === 'inline';
-        const options = wasInline ? normalizeChoiceOptions(current.options) : [];
-        raw = {
-          ...raw,
-          source: 'inline',
-          enumType: '',
-          multiple: false,
-          options,
-          autoExtend: false,
-          allowCycle: true,
-          direction: 'out',
-          default: coerceChoiceDefault(wasInline ? current.default : '', options, false),
-        };
-      }
       const canonical = canonicalEnumSpec(raw, (stored) => targetNamesFor(stored));
       return { ...def, ...canonical };
     };
@@ -1240,8 +1150,8 @@ export function EnumSettingsPanel({
     }
     return {
       name: draft.name.trim(),
-      card: draft.card,
-      primary: draft.primary,
+      // primary 标记只作兼容字段；资源库大类归属由字段列表里是否存在合法「类型」字段决定。
+      primary: false,
       cardFields,
       fields,
       ...(icon ? { icon } : {}),
@@ -1358,7 +1268,7 @@ export function EnumSettingsPanel({
 
   /* ── 渲染 ─────────────────────────────────────────────────── */
 
-  const canDelete = mode === 'edit' && Boolean(onDelete) && !draft.builtin;
+  const canDelete = mode === 'edit' && Boolean(onDelete);
   const fieldTypeOptions = FIELD_TYPE_OPTIONS;
   const checkedCardKeySet = new Set(draft.cardFieldKeys);
   const checkedCardFields = draft.cardFieldKeys
@@ -1408,21 +1318,9 @@ export function EnumSettingsPanel({
               maxLength={24}
               placeholder={t('例如：科技')}
               spellCheck={false}
-              disabled={draft.builtin}
               aria-invalid={Boolean(nameError) || undefined}
               aria-label={t('选择类型名称')}
             />
-            <div className="settings-panel-badges">
-              {draft.builtin ? (
-                <span className="loom-settings-badge">{t('内置')}</span>
-              ) : null}
-              <span className={`loom-settings-pill${draft.card ? ' is-on' : ''}`}>
-                {draft.card ? t('可作卡片') : t('仅数据分类')}
-              </span>
-              <span className={`loom-settings-pill${draft.primary ? ' is-on' : ''}`}>
-                {draft.primary ? t('一级菜单') : t('不在资源库')}
-              </span>
-            </div>
             {nameError ? (
               <span className="loom-settings-field-error" data-testid="settings-name-error">
                 {nameError}
@@ -1464,29 +1362,7 @@ export function EnumSettingsPanel({
         <div className="loom-settings-body settings-panel-body">
           {tab === 'type' ? (
             <section className="loom-settings-section settings-type-section">
-              <div className="loom-settings-section-head">
-                <h3 className="loom-settings-section-title">{t('分类设置')}</h3>
-              </div>
-
               <div className="loom-settings-grid">
-                <SettingsField label={t('卡片显示')}>
-                  <Switch
-                    checked={draft.card}
-                    onChange={setCard}
-                    testId="settings-card-toggle"
-                    label={t('允许作为卡片显示在画布上')}
-                  />
-                </SettingsField>
-
-                <SettingsField label={t('在一级菜单中显示（资源库大类）')}>
-                  <Switch
-                    checked={draft.primary}
-                    onChange={setPrimary}
-                    testId="config-primary"
-                    label={t('在一级菜单中显示（资源库大类）')}
-                  />
-                </SettingsField>
-
                 {/* 类型图标是「预览 + 两个按钮」的整行控件，保持纵向布局。 */}
                 <SettingsField label={t('类型图标')} inline={false}>
                   <div className="loom-settings-icon-row">
@@ -1524,9 +1400,7 @@ export function EnumSettingsPanel({
                 </SettingsField>
               </div>
 
-              {draft.card ? (
-                <>
-                <div className="loom-settings-card-fields">
+              <div className="loom-settings-card-fields">
                   <div className="loom-settings-subtitle">{t('卡片显示字段')}</div>
                   {draft.fields.length === 0 ? (
                     <div className="loom-settings-empty">{t('还没有字段。')}</div>
@@ -1665,9 +1539,7 @@ export function EnumSettingsPanel({
                       </span>
                     </SettingsField>
                   </div>
-                </div>
-                </>
-              ) : null}
+              </div>
 
               {canDelete ? (
                 <div className="settings-panel-danger">
@@ -1690,21 +1562,6 @@ export function EnumSettingsPanel({
             </section>
           ) : (
             <section className="loom-settings-section settings-fields-section">
-              <div className="loom-settings-section-head">
-                <h3 className="loom-settings-section-title">
-                  {t('字段列表')}
-                </h3>
-                <Button
-                  variant="subtle"
-                  className="loom-settings-mini-btn"
-                  data-testid="settings-add-field"
-                  onClick={openAddField}
-                >
-                  <Icon name="plus" size={14} />
-                  {t('添加字段')}
-                </Button>
-              </div>
-
               {addFieldOpen ? (
                 <div className="loom-settings-add-field">
                   <SettingsField label={t('字段名称')} className="loom-settings-add-name">
@@ -1774,14 +1631,6 @@ export function EnumSettingsPanel({
                 ) : null}
 
                 {draft.fields.map((field, index) => {
-                  const categoryField = isCategoryField(
-                    draftTypeName,
-                    field.def.name.trim(),
-                    draft.primary,
-                  );
-                  const locked = isLockedField(field) || categoryField;
-                  const categoryLocked = categoryField && field.def.type === 'enum';
-                  const customCategory = categoryField && !draft.builtin;
                   const isExpanded = expanded.has(field.key);
                   return (
                     <div
@@ -1794,8 +1643,6 @@ export function EnumSettingsPanel({
                       data-testid="settings-field-row"
                       data-field-name={field.def.name}
                       data-field-type={field.def.type}
-                      data-category-field={categoryField ? 'true' : undefined}
-                      data-category-locked={categoryLocked ? 'true' : undefined}
                     >
                       <div className="loom-settings-field-head">
                         <button
@@ -1814,11 +1661,6 @@ export function EnumSettingsPanel({
                               {field.def.name.trim() || t('（未命名字段）')}
                             </span>
                             <span className="loom-settings-type-badge">{t(FIELD_TYPE_LABELS[field.def.type])}</span>
-                            {locked ? (
-                              <span className="loom-settings-badge">
-                                {customCategory ? t('分类字段') : t('内置字段')}
-                              </span>
-                            ) : null}
                             {field.def.type !== 'string' && field.def.localized === true ? (
                               <span className="loom-settings-badge" data-testid="field-localized-badge">
                                 {t('多语言')}
@@ -1855,22 +1697,9 @@ export function EnumSettingsPanel({
                             type="button"
                             className="loom-settings-icon-btn loom-settings-danger-btn"
                             data-testid="field-delete"
-                            disabled={locked}
                             onClick={() => deleteField(field.key)}
-                            title={
-                              locked
-                                ? customCategory
-                                  ? t('资源分类字段不可删除')
-                                  : t('内置字段不可删除')
-                                : t('删除字段')
-                            }
-                            aria-label={
-                              locked
-                                ? customCategory
-                                  ? t('资源分类字段 {name} 不可删除', { name: field.def.name })
-                                  : t('内置字段 {name} 不可删除', { name: field.def.name })
-                                : t('删除字段 {name}', { name: field.def.name })
-                            }
+                            title={t('删除字段')}
+                            aria-label={t('删除字段 {name}', { name: field.def.name })}
                           >
                             <Icon name="trash" size={14} />
                           </button>
@@ -1889,7 +1718,6 @@ export function EnumSettingsPanel({
                                 onBlur={() => trimFieldName(field.key)}
                                 maxLength={60}
                                 spellCheck={false}
-                                disabled={locked}
                                 aria-label={t('字段 {index} 名称', { index: index + 1 })}
                               />
                             </SettingsField>
@@ -1899,15 +1727,8 @@ export function EnumSettingsPanel({
                                 data-testid="field-type-select"
                                 value={field.def.type}
                                 onChange={(event) => changeFieldType(field.key, event.target.value as FieldType)}
-                                disabled={locked}
                                 aria-label={t('字段 {index} 类型', { index: index + 1 })}
-                                title={
-                                  locked
-                                    ? customCategory
-                                      ? t('资源分类字段：名称与类型不可修改，选项与默认值仍可编辑')
-                                      : t('内置字段：名称与类型不可修改，类型配置仍可调整')
-                                    : t('改变类型会重置该字段配置。')
-                                }
+                                title={t('改变类型会重置该字段配置。')}
                               >
                                 {fieldTypeOptions.map((type) => (
                                   <option key={type} value={type}>
@@ -1933,8 +1754,8 @@ export function EnumSettingsPanel({
                           <div className="loom-settings-config">
                             <FieldConfigForm
                               field={field}
-                              locked={locked}
-                              categoryLocked={categoryLocked}
+                              locked={false}
+                              categoryLocked={false}
                               onChange={(next) => updateField(field.key, () => next)}
                               onOptionRename={(path, from, to) =>
                                 recordOptionRename(field.key, path, from, to)
@@ -1959,6 +1780,17 @@ export function EnumSettingsPanel({
         </div>
 
         <footer className="settings-panel-foot">
+          {tab === 'fields' ? (
+            <Button
+              variant="subtle"
+              className="loom-settings-mini-btn"
+              data-testid="settings-add-field"
+              onClick={openAddField}
+            >
+              <Icon name="plus" size={14} />
+              {t('添加字段')}
+            </Button>
+          ) : null}
           <div className="settings-panel-foot-actions">
             <Button variant="subtle" data-testid="settings-cancel" onClick={onClose}>
               {t('取消')}

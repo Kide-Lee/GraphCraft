@@ -30,12 +30,21 @@ import {
   type Viewport,
 } from './types';
 import {
+  isBuiltinTypeName,
   normalizeFieldValue,
   normalizeIconRef,
   normalizeLocalization,
   orderedElementNames,
 } from './schema';
-import { createBlankEditorSnapshot, reconcileDoc, reconcileEditor, uid } from './document';
+import {
+  createBlankEditorSnapshot,
+  fillLegacyBuiltinCategoryFields,
+  legacyCategoryFieldRenames,
+  migrateLegacyCategoryFields,
+  reconcileDoc,
+  reconcileEditor,
+  uid,
+} from './document';
 
 /** 工程文件标识与版本。 */
 export const PROJECT_FORMAT = 'recipe-loom';
@@ -260,6 +269,7 @@ function serializeSheet(sheet: SheetMeta, view: ViewState): Record<string, unkno
   return {
     id: sheet.id,
     name: sheet.name,
+    hiddenTypes: Array.isArray(sheet.hiddenTypes) ? sheet.hiddenTypes.slice() : [],
     viewport: serializeViewport(view.views?.[sheet.id]),
     visible,
     positions,
@@ -298,7 +308,6 @@ export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record
     const icon = normalizeIconRef(type.icon);
     const schemaType: Record<string, unknown> = {
       builtin: Boolean(type.builtin),
-      card: Boolean(type.card),
       primary: Boolean(type.primary),
       cardFields: Array.isArray(type.cardFields) ? type.cardFields.slice() : [],
       fields: type.fields.map((field) => serializeField(field)),
@@ -328,6 +337,11 @@ export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record
     typeof snapshot.layout.ui?.activeType === 'string' && doc.types.some((type) => type.name === snapshot.layout.ui.activeType)
       ? snapshot.layout.ui.activeType
       : null;
+  const sidebarOpen = typeof snapshot.layout.ui?.sidebarOpen === 'boolean' ? snapshot.layout.ui.sidebarOpen : true;
+  const railOpen =
+    typeof snapshot.layout.ui?.railOpen === 'boolean'
+      ? snapshot.layout.ui.railOpen || sidebarOpen
+      : sidebarOpen;
 
   const editorOut = {
     format: PROJECT_FORMAT,
@@ -339,7 +353,8 @@ export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record
     sheets: sheetsOut,
     activeSheetId,
     ui: {
-      sidebarOpen: typeof snapshot.layout.ui?.sidebarOpen === 'boolean' ? snapshot.layout.ui.sidebarOpen : true,
+      sidebarOpen,
+      railOpen,
       activeType,
     },
   };
@@ -524,7 +539,6 @@ export function parseProject(raw: unknown): ImportedProject {
     const rawType: Record<string, unknown> = {
       name: typeName,
       builtin: meta.builtin === true,
-      card: meta.card === true,
       cardFields: Array.isArray(meta.cardFields)
         ? meta.cardFields.filter((item): item is string => typeof item === 'string')
         : [],
@@ -543,11 +557,59 @@ export function parseProject(raw: unknown): ImportedProject {
     types: rawTypes,
     localization: normalizeLocalization(editorRaw.localization),
   } as LoomDoc;
-  const doc = reconcileDoc(rawDoc);
-
-  // 标签页：先给每页补一个稳定 id，便于把 viewport 与最终页面对应。
   const rawSheetsValue = editorRaw.sheets;
   const rawSheets = Array.isArray(rawSheetsValue) ? rawSheetsValue : [];
+  // 旧格式识别：旧版 export 总会写 schema.card；或整份文件所有页都没有 hiddenTypes。
+  // 字段/表格的旧名迁移只在读取旧格式时执行一次，之后新增同名普通字段不受影响。
+  const legacyCardFormat = Object.values(schemaRaw).some(
+    (meta) => isPlainObject(meta) && Object.prototype.hasOwnProperty.call(meta, 'card'),
+  );
+  const legacyFormat =
+    legacyCardFormat ||
+    (rawSheets.length > 0 &&
+      rawSheets.every(
+        (entry) => isPlainObject(entry) && !Object.prototype.hasOwnProperty.call(entry, 'hiddenTypes'),
+      ));
+  // 旧格式的字段改名映射必须在迁移 / reconcileDoc 之前从原始 schema 计算：
+  // 表格列仍保存旧字段名，需要在 reconcileEditor 前按同一映射迁移。
+  const legacyCategoryMaps = legacyFormat ? legacyCategoryFieldRenames(rawDoc) : new Map<string, Map<string, string>>();
+  const migratedRawDoc = legacyFormat
+    ? fillLegacyBuiltinCategoryFields(migrateLegacyCategoryFields(rawDoc))
+    : rawDoc;
+  const doc = reconcileDoc(migratedRawDoc);
+  // 旧文件没有每页 hiddenTypes：按旧 schema.card 回填（card=false 的类型在该页隐藏）。
+  const legacyHiddenTypes = legacyCardFormat
+    ? orderedTypeNames.filter((typeName) => {
+        const meta = schemaRaw[typeName];
+        const card =
+          isPlainObject(meta) && typeof meta.card === 'boolean'
+            ? meta.card
+            : isBuiltinTypeName(typeName);
+        return card !== true;
+      })
+    : [];
+  const migrateTableColumns = (rawTable: unknown): unknown => {
+    if (!isPlainObject(rawTable) || typeof rawTable.enumType !== 'string') return rawTable;
+    const map = legacyCategoryMaps.get(rawTable.enumType);
+    if (!map) return rawTable;
+    const mapName = (name: unknown): unknown =>
+      typeof name === 'string' ? map.get(name) ?? name : name;
+    const out: Record<string, unknown> = { ...rawTable };
+    if (Array.isArray(rawTable.columnOrder)) out.columnOrder = rawTable.columnOrder.map(mapName);
+    if (Array.isArray(rawTable.hiddenColumns)) {
+      out.hiddenColumns = rawTable.hiddenColumns.map(mapName);
+    }
+    if (isPlainObject(rawTable.columnWidths)) {
+      const widths: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(rawTable.columnWidths)) {
+        widths[map.get(key) ?? key] = value;
+      }
+      out.columnWidths = widths;
+    }
+    return out;
+  };
+
+  // 标签页：先给每页补一个稳定 id，便于把 viewport 与最终页面对应。
   rawSheets.forEach((entry, sheetIndex) => {
     if (!isPlainObject(entry)) badProject(`editor.sheets 第 ${sheetIndex + 1} 项必须是对象`);
     if (entry.visible !== undefined) {
@@ -559,6 +621,12 @@ export function parseProject(raw: unknown): ImportedProject {
     }
     if (entry.positions !== undefined && !isPlainObject(entry.positions)) {
       badProject(`第 ${sheetIndex + 1} 个标签页的 positions 必须是对象`);
+    }
+    if (entry.hiddenTypes !== undefined) {
+      if (!Array.isArray(entry.hiddenTypes)) {
+        badProject(`第 ${sheetIndex + 1} 个标签页的 hiddenTypes 必须是名称数组`);
+      }
+      assertNameStringArray(entry.hiddenTypes, `第 ${sheetIndex + 1} 个标签页 hiddenTypes`);
     }
     if (!Array.isArray(entry.tables)) return;
     entry.tables.forEach((table, tableIndex) => {
@@ -592,9 +660,16 @@ export function parseProject(raw: unknown): ImportedProject {
     return {
       id,
       name: typeof name === 'string' ? name : `画布页 ${index + 1}`,
+      hiddenTypes: Array.isArray(source.hiddenTypes)
+        ? (source.hiddenTypes as string[]).slice()
+        : legacyFormat
+          ? legacyHiddenTypes.slice()
+          : [],
       visible: source.visible as SheetMeta['visible'],
       positions: source.positions as SheetMeta['positions'],
-      tables: source.tables as TableState[],
+      tables: (Array.isArray(source.tables)
+        ? source.tables.map(migrateTableColumns)
+        : source.tables) as TableState[],
     } as SheetMeta;
   });
 

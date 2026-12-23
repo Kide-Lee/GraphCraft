@@ -5,56 +5,23 @@
  */
 
 import type { FieldType, ScalarType } from '../../types';
+import { SCALAR_TYPE_NAMES, getFieldTypeDescriptor } from '../../fieldTypes';
+
+export const SCALAR_TYPE_LABELS: Record<ScalarType, string> = Object.fromEntries(
+  SCALAR_TYPE_NAMES.map((type) => [type, getFieldTypeDescriptor(type).label]),
+) as Record<ScalarType, string>;
 
 export const FIELD_TYPE_LABELS: Record<FieldType, string> = {
-  integer: '整数',
-  decimal: '小数',
-  string: '字符串',
-  boolean: '布尔',
-  enum: '选择',
-  file: '文件地址',
-  color: '颜色',
-  vector3: '三维向量',
+  ...SCALAR_TYPE_LABELS,
   array: '数组',
   dict: '字典',
 };
 
-export const SCALAR_TYPE_LABELS: Record<ScalarType, string> = {
-  integer: '整数',
-  decimal: '小数',
-  string: '字符串',
-  boolean: '布尔',
-  enum: '选择',
-  file: '文件地址',
-  color: '颜色',
-  vector3: '三维向量',
-};
-
 /** 字段类型下拉顺序，和 schema.FIELD_TYPES 保持一致。 */
-export const FIELD_TYPE_OPTIONS: FieldType[] = [
-  'integer',
-  'decimal',
-  'string',
-  'boolean',
-  'enum',
-  'file',
-  'color',
-  'vector3',
-  'array',
-  'dict',
-];
+export const FIELD_TYPE_OPTIONS: FieldType[] = [...SCALAR_TYPE_NAMES, 'array', 'dict'];
 
 /** 标量类型下拉顺序，和 schema.SCALAR_TYPES 保持一致。 */
-export const SCALAR_TYPE_OPTIONS: ScalarType[] = [
-  'integer',
-  'decimal',
-  'string',
-  'boolean',
-  'enum',
-  'file',
-  'color',
-  'vector3',
-];
+export const SCALAR_TYPE_OPTIONS: ScalarType[] = [...SCALAR_TYPE_NAMES];
 
 /**
  * 把用户输入的扩展名规范成 `.ext` 小写形式。

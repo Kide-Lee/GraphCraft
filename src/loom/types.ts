@@ -3,7 +3,8 @@
  *
  * 核心思想：
  * - 整个文档由若干「枚举类型」组成，每个枚举类型有一组「字段定义」和一组成员（元素）。
- * - 元素属于枚举类型；只有 `card === true` 的枚举类型的元素才能作为卡片出现在画布上。
+ * - 元素属于枚举类型；某个类型在当前标签页是否显示为卡片由 `SheetMeta.hiddenTypes`
+ *   决定（属于每页独立的视图状态，不再是枚举类型的内禀属性）。
  * - 元素字段值里保存的是**被引用元素的名称**（同一枚举类型内名称唯一），因此导出的
  *   JSON 对游戏程序友好：`{ "原料": { "铁矿石": 2 } }` 而不是内部 id。
  * - 画布标签页、每张卡片的位置 / 显隐、表格视图等只属于编辑器元数据，导出时放在
@@ -70,10 +71,10 @@ export interface LocalizationConfig {
 }
 
 /**
- * 引用在画布上的箭头方向：
- * - `out`：持有字段的元素 → 被引用元素（例如配方「产物」→ 物品）；
- * - `in`：被引用元素 → 持有字段的元素（例如物品 → 配方「原料」）。
- * 它只影响箭头朝向；引用/环检测始终按「持有者 → 被引用者」的逻辑方向计算。
+ * 引用箭头的朝向（字段设置里称「箭头朝向」）：
+ * - `out`（目标）：持有字段的元素 → 被引用元素（例如配方「产物」→ 物品）；
+ * - `in`（自身）：被引用元素 → 持有字段的元素（例如物品 → 配方「原料」）。
+ * 它只影响画布上的视觉箭头；引用/环检测始终按「持有者 → 被引用者」的逻辑方向计算。
  */
 export type ReferenceDirection = 'out' | 'in';
 
@@ -130,7 +131,7 @@ export interface EnumSpec {
   autoExtend: boolean;
   /** 允许通过该字段形成引用环（仅 reference 生效）。 */
   allowCycle: boolean;
-  /** 引用方向（仅 reference 生效）。 */
+  /** 箭头朝向（仅 reference 生效）：out = 朝向目标，in = 朝向持有者自身。 */
   direction: ReferenceDirection;
   /**
    * 默认值：单选为目标元素名称 / 内联选项，空字符串表示未选择；
@@ -277,8 +278,6 @@ export interface EnumType {
   name: string;
   /** 内置类型不能删除；内置类型名也不能修改。 */
   builtin: boolean;
-  /** 是否允许该枚举类型的元素作为卡片显示在画布上。 */
-  card: boolean;
   /** 画布卡片上显示的字段名称（有序）；名称本身总是显示。 */
   cardFields: string[];
   /** 字段定义（有序，决定检查器与表格列顺序）。 */
@@ -312,7 +311,6 @@ export interface FieldRenameHint {
 
 export interface EnumTypeMeta {
   name: string;
-  card: boolean;
   /** 是否在资源库一级菜单中显示；勾选后自动启用「类型」枚举字段。 */
   primary: boolean;
   icon?: IconRef;
@@ -422,6 +420,11 @@ export type TablePatch = Partial<
 export interface SheetMeta {
   id: string;
   name: string;
+  /**
+   * 本页隐藏的枚举类型名（有序、去重）。不在列表中的类型在本页显示为卡片；
+   * 只隐藏卡片，不删除元素级 `visible` / `positions` / 表格，切换回显示即可恢复。
+   */
+  hiddenTypes: string[];
   /** 类型名 → 该页显示的元素名称列表（含式；不存在即隐藏）。 */
   visible: Record<string, string[]>;
   /** 类型名 → 元素名称 → 该页位置。隐藏元素也保留位置。 */
@@ -430,9 +433,33 @@ export interface SheetMeta {
   tables: TableState[];
 }
 
+/** 该枚举类型在当前标签页是否显示为卡片（每页独立，缺省显示）。 */
+export function isTypeVisibleOnSheet(sheet: SheetMeta, typeName: string): boolean {
+  const hidden = sheet.hiddenTypes;
+  return !Array.isArray(hidden) || !hidden.includes(typeName);
+}
+
+/** 元素自身在当前标签页的显隐（不含类型级显隐）。 */
+export function isElementVisibleOnSheet(sheet: SheetMeta, ref: ElementRef): boolean {
+  const names = sheet.visible[ref.type];
+  return Array.isArray(names) && names.includes(ref.name);
+}
+
+/** 元素当前是否实际显示在本页：类型在本页显示，且元素自身可见。 */
+export function isVisibleOnSheet(sheet: SheetMeta, ref: ElementRef): boolean {
+  return isTypeVisibleOnSheet(sheet, ref.type) && isElementVisibleOnSheet(sheet, ref);
+}
+
 export interface UIState {
+  /** 右侧元素列表（Sidebar）是否打开。 */
   sidebarOpen: boolean;
-  /** 左栏当前打开的枚举类型名称；null 表示左栏收起。 */
+  /**
+   * 左侧分类栏（Rail）是否展开为当前类型的分类列表。
+   * 可与 sidebarOpen 解耦：点已选中的小类收起 Sidebar 时 railOpen 保持 true，
+   * 只露出窄分类栏而不退回常驻大类按钮；打开 Sidebar 时两者均为 true。
+   */
+  railOpen: boolean;
+  /** 当前左栏关联的类型（资源库大类或选择类型）；null 表示尚未选中类型。 */
   activeType: string | null;
 }
 

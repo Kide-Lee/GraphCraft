@@ -8,6 +8,8 @@
 import {
   LoomError,
   elementRefKey,
+  isElementVisibleOnSheet,
+  isTypeVisibleOnSheet,
   sameElementRef,
   type AmbiguousPair,
   type ArraySpec,
@@ -58,6 +60,7 @@ import {
   DEFAULT_COLOR_SWATCHES,
   DEFAULT_LOCALIZATION,
   FIELD_TYPES,
+  LEGACY_BUILTIN_CATEGORY_FIELDS,
   SCALAR_TYPES,
   TABLE_SIZE_LIMITS,
   builtinCardFields,
@@ -76,6 +79,7 @@ import {
   getElement,
   getField,
   getType,
+  hasPrimaryCategoryField,
   inferCardFieldsAfterChange,
   isBuiltinTypeName,
   isValidColorString,
@@ -170,7 +174,7 @@ export const createId = uid;
 /* ── 初始状态 / 标签页 ────────────────────────────────────── */
 
 function makeSheet(name: string): SheetMeta {
-  return { id: uid('s'), name, visible: {}, positions: {}, tables: [] };
+  return { id: uid('s'), name, hiddenTypes: [], visible: {}, positions: {}, tables: [] };
 }
 
 export function createSheet(name = '画布页'): SheetMeta {
@@ -184,7 +188,7 @@ export function createBlankEditorSnapshot(): EditorSnapshot {
       sheets: [makeSheet('画布页 1')],
       // 空白工程默认收起左栏：Rail 收起时显示 物品 / 配方 / 建筑 / 枚举 四个入口，
       // 空状态按钮不会被侧栏遮罩挡住。
-      ui: { sidebarOpen: false, activeType: null },
+      ui: { sidebarOpen: false, railOpen: false, activeType: null },
     },
   };
 }
@@ -196,8 +200,7 @@ export function getActiveSheet(state: EditorSnapshot): SheetMeta {
 }
 
 export function isVisibleOnSheet(sheet: SheetMeta, ref: ElementRef): boolean {
-  const names = sheet.visible[ref.type];
-  return Array.isArray(names) && names.includes(ref.name);
+  return isTypeVisibleOnSheet(sheet, ref.type) && isElementVisibleOnSheet(sheet, ref);
 }
 
 function requireSheet(state: EditorSnapshot, sheetId: string): SheetMeta {
@@ -261,6 +264,32 @@ export function setElementVisible(
     if (nextList === currentList && nextPositions === sheet.positions) return sheet;
     const visibleMap = nextList === currentList ? sheet.visible : { ...sheet.visible, [ref.type]: nextList };
     return { ...sheet, visible: visibleMap, positions: nextPositions };
+  });
+  return { state: nextState };
+}
+
+/**
+ * 切换某个枚举类型在当前标签页的卡片显隐（每页独立状态）。
+ * 只改 `sheet.hiddenTypes`：元素级 `visible` / `positions` / 表格全部保留，
+ * 重新显示时恢复此前的卡片布局。
+ */
+export function setTypeVisible(
+  state: EditorSnapshot,
+  sheetId: string,
+  typeName: string,
+  visible: boolean,
+): MutationResult {
+  requireSheet(state, sheetId);
+  if (!getType(state.doc, typeName)) throw new LoomError(`选择类型「${typeName}」不存在`);
+  const nextState = updateSheet(state, sheetId, (sheet) => {
+    const current = Array.isArray(sheet.hiddenTypes) ? sheet.hiddenTypes : [];
+    const isHidden = current.includes(typeName);
+    if (visible && !isHidden) return sheet;
+    if (!visible && isHidden) return sheet;
+    const hiddenTypes = visible
+      ? current.filter((name) => name !== typeName)
+      : [...current.filter((name) => name !== typeName), typeName];
+    return { ...sheet, hiddenTypes };
   });
   return { state: nextState };
 }
@@ -1287,6 +1316,131 @@ export function setFieldValue(
   return { state: nextState, created: created.length > 0 ? created : undefined };
 }
 
+/** 从枚举字段的原始值里移除一个被引用元素名（多选去掉该项，单选置空）。 */
+function removeEnumTargetValue(spec: EnumSpec, raw: unknown, targetName: string): unknown {
+  if (spec.multiple) {
+    if (!Array.isArray(raw)) return raw;
+    let changed = false;
+    const next: unknown[] = [];
+    for (const item of raw) {
+      if (item === targetName) {
+        changed = true;
+        continue;
+      }
+      next.push(item);
+    }
+    return changed ? next : raw;
+  }
+  return raw === targetName ? '' : raw;
+}
+
+/**
+ * 删除画布上一条引用连线（箭头）对应的逻辑引用。
+ *
+ * 连线是按视觉方向描述的（from → to）；逻辑上的持有者恒为持有该字段的元素，
+ * 与实际 direction 设置无关。仅清除该字段指向 referenced 的引用值：
+ * - enum：多选移除该项、单选置空；
+ * - array-element：移除数组中的该项；
+ * - dict-key：删除对应字典键（连同其值）；
+ * - dict-value：把字典值选择字段里指向该项的值清掉 / 移除该项；
+ * 多语言字段逐语言处理；其余字段、元素与位置保持不变。
+ */
+export function removeReferenceArrow(state: EditorSnapshot, arrow: ReferenceArrow): MutationResult {
+  const holder = arrow.direction === 'out' ? arrow.from : arrow.to;
+  const referenced = arrow.direction === 'out' ? arrow.to : arrow.from;
+  const type = getType(state.doc, holder.type);
+  if (!type) throw new LoomError(`选择类型「${holder.type}」不存在`);
+  if (!hasOwnKey(type.elements, holder.name)) throw new LoomError(`元素「${holder.name}」不存在`);
+  const field = getField(type, arrow.field);
+  if (!field) throw new LoomError(`字段「${arrow.field}」不存在`);
+  const raw = type.elements[holder.name].values[arrow.field];
+  const targetType = referenced.type;
+  const targetName = referenced.name;
+
+  const removeInPlainContext = (value: unknown): unknown => {
+    switch (arrow.kind) {
+      case 'enum': {
+        if (field.type !== 'enum' || field.source !== 'reference' || field.enumType !== targetType) {
+          return value;
+        }
+        return removeEnumTargetValue(field, value, targetName);
+      }
+      case 'array-element': {
+        if (
+          field.type !== 'array' ||
+          field.element.type !== 'enum' ||
+          field.element.source !== 'reference' ||
+          field.element.enumType !== targetType ||
+          !Array.isArray(value)
+        ) {
+          return value;
+        }
+        let changed = false;
+        const next: unknown[] = [];
+        for (const item of value) {
+          const updated = removeEnumTargetValue(field.element, item, targetName);
+          if (updated === item) {
+            next.push(item);
+            continue;
+          }
+          changed = true;
+          if (updated === '' || (Array.isArray(updated) && updated.length === 0)) continue;
+          next.push(updated);
+        }
+        return changed ? next : value;
+      }
+      case 'dict-key': {
+        if (
+          field.type !== 'dict' ||
+          field.key.kind !== 'enum' ||
+          field.key.source !== 'reference' ||
+          field.key.enumType !== targetType ||
+          !isPlainObject(value) ||
+          !hasOwnKey(value, targetName)
+        ) {
+          return value;
+        }
+        const next: Record<string, unknown> = { ...value };
+        delete next[targetName];
+        return next;
+      }
+      case 'dict-value': {
+        if (field.type !== 'dict' || !isPlainObject(value)) return value;
+        let changed = false;
+        const next: Record<string, unknown> = { ...value };
+        for (const [key, item] of Object.entries(value)) {
+          const spec = dictValueSpec(field, key);
+          if (spec.type !== 'enum' || spec.source !== 'reference' || spec.enumType !== targetType) continue;
+          const updated = removeEnumTargetValue(spec, item, targetName);
+          if (updated === item) continue;
+          changed = true;
+          next[key] = updated;
+        }
+        return changed ? next : value;
+      }
+      default:
+        return value;
+    }
+  };
+
+  let nextValue: unknown;
+  if (isLocalizedField(field)) {
+    const rawMap = isLocalizedFieldValue(field, raw, state.doc) ? raw : null;
+    const map: Record<string, unknown> = {};
+    for (const language of fieldLanguageCodes(state.doc)) {
+      const contextValue =
+        rawMap && hasOwnKey(rawMap, language)
+          ? rawMap[language]
+          : localizedValueFor(field, raw, state.doc, language);
+      map[language] = removeInPlainContext(contextValue);
+    }
+    nextValue = map;
+  } else {
+    nextValue = removeInPlainContext(raw);
+  }
+  return setFieldValue(state, holder, arrow.field, nextValue);
+}
+
 /* ── 选择类型增删改 ───────────────────────────────────────── */
 
 export { CLASSIFIER_FIELD_NAME };
@@ -1344,7 +1498,6 @@ function sanitizeMeta(input: EnumTypeMeta): EnumTypeMeta {
   const cardStyle = normalizeCardStyle(input.cardStyle);
   return {
     name: typeof input.name === 'string' ? input.name.trim() : '',
-    card: Boolean(input.card),
     primary: input.primary === true,
     ...(icon ? { icon } : {}),
     ...(cardStyle ? { cardStyle } : {}),
@@ -1391,19 +1544,20 @@ export function createEnumType(state: EditorSnapshot, meta: EnumTypeMeta): Mutat
     types: state.doc.types,
   };
   validateEnumTypeMeta(validationDoc, virtualMeta, null);
+  const newFields = virtualMeta.fields.map((field) => {
+    const copy = copyFieldDef(field);
+    delete (copy as { required?: boolean }).required;
+    return ensureFieldLocalized(copy);
+  });
   const newType: EnumType = {
     name: virtualMeta.name,
     builtin: false,
-    card: virtualMeta.card,
-    primary: virtualMeta.primary,
+    // primary 字段仅是派生缓存：真正的判定是是否存在合法的分类字段「类型」。
+    primary: hasPrimaryCategoryField({ fields: newFields } as EnumType),
     ...(virtualMeta.icon ? { icon: clonePlain(virtualMeta.icon) } : {}),
     ...(virtualMeta.cardStyle ? { cardStyle: clonePlain(virtualMeta.cardStyle) } : {}),
     cardFields: virtualMeta.cardFields,
-    fields: virtualMeta.fields.map((field) => {
-      const copy = copyFieldDef(field);
-      delete (copy as { required?: boolean }).required;
-      return ensureFieldLocalized(copy);
-    }),
+    fields: newFields,
     elements: {},
     elementOrder: [],
   };
@@ -1939,42 +2093,16 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   const localization = normalizeLocalization(state.doc.localization);
 
   const nextName = sanitized.name;
-  const builtin = oldType.builtin || isBuiltinTypeName(typeName);
-  if (builtin && nextName !== typeName) throw new LoomError('内置选择类型不能改名');
 
-  // 0. 校验：自定义 primary 的「类型」字段先规范化为内联单选（不再创建分类选择类型）。
+  // 0. 校验：所有类型走同一套规则；是否属于资源库大类只由字段里有没有合法的「类型」决定。
   const validationTypes = state.doc.types;
-  const prep = preparePrimaryCategory(sanitized.fields, sanitized.primary, builtin);
-  const validationMeta: EnumTypeMeta = { ...sanitized, fields: prep.fields };
+  const validationMeta: EnumTypeMeta = sanitized;
   const validationDoc: LoomDoc = {
     ...state.doc,
     localization,
     types: validationTypes,
   };
   validateEnumTypeMeta(validationDoc, validationMeta, typeName);
-
-  const oldRequired = oldType.fields.filter((field) => field.required);
-  const canonicalType = builtin ? createBuiltinType(typeName) : null;
-  for (const requiredField of oldRequired) {
-    const nextField = validationMeta.fields.find((field) => field.name === requiredField.name);
-    if (!nextField) throw new LoomError(`内置字段「${requiredField.name}」不能删除或改名`);
-    if (nextField.type !== requiredField.type) throw new LoomError(`内置字段「${requiredField.name}」不能改变类型`);
-    const canonicalField = canonicalType?.fields.find((field) => field.name === requiredField.name);
-    if (canonicalField?.type === 'enum') {
-      if (canonicalField.source === 'inline') {
-        if (
-          nextField.type !== 'enum' ||
-          nextField.source !== 'inline' ||
-          nextField.multiple !== false ||
-          nextField.enumType !== ''
-        ) {
-          throw new LoomError(`内置分类字段「${canonicalField.name}」必须保持内联单选`);
-        }
-      } else if (nextField.type === 'enum' && nextField.enumType !== canonicalField.enumType) {
-        throw new LoomError(`内置字段「${requiredField.name}」不能改变目标选择类型`);
-      }
-    }
-  }
 
   const renames = inferFieldRenames(
     oldType.fields,
@@ -1997,10 +2125,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
     return { ...type, name: nextTypeName, fields };
   });
 
-  // 2. 新字段定义（保留内置必需标记、强制 string 字段 localized）。
-  const canonicalRequiredNames = new Set(
-    builtin ? (createBuiltinType(typeName)?.fields ?? []).filter((field) => field.required).map((field) => field.name) : [],
-  );
+  // 2. 新字段定义（所有类型一致：不再有内置必需字段 / 锁定字段；string 字段强制 localized）。
   // 设置面板里的自引用字段仍指向「旧类型名」。在重建元素值之前先把目标迁移到新名字，
   // 否则 newDocBase 中旧类型名已不存在，normalizeFieldValue 会把自引用值清空。
   const migratedFields: FieldDef[] = validationMeta.fields.map((field) => {
@@ -2010,9 +2135,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   });
   const nextFields: FieldDef[] = migratedFields.map((field) => {
     const copy = clonePlain(field);
-    const required = builtin && canonicalRequiredNames.has(copy.name);
-    copy.required = required ? true : undefined;
-    if (!required) delete (copy as { required?: boolean }).required;
+    delete (copy as { required?: boolean }).required;
     return ensureFieldLocalized(copy);
   });
 
@@ -2053,10 +2176,11 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
       };
     }
     // 字段变更不影响元素顺序；用原顺序显式保留（元素名不变）。
+    const derivedPrimary = hasPrimaryCategoryField({ ...type, fields: nextFields });
     return {
       ...type,
       fields: nextFields,
-      primary: validationMeta.primary,
+      primary: derivedPrimary,
       icon: validationMeta.icon ? clonePlain(validationMeta.icon) : undefined,
       cardStyle: validationMeta.cardStyle ? clonePlain(validationMeta.cardStyle) : undefined,
       elements,
@@ -2089,6 +2213,10 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   if (nextName !== typeName) renamedTypes.set(typeName, nextName);
   const mapTypeName = (name: string): string => renamedTypes.get(name) ?? name;
   const nextSheets = state.layout.sheets.map((sheet) => {
+    let hiddenTypes = sheet.hiddenTypes;
+    if (Array.isArray(sheet.hiddenTypes) && sheet.hiddenTypes.some((key) => renamedTypes.has(key))) {
+      hiddenTypes = sheet.hiddenTypes.map((key) => mapTypeName(key));
+    }
     let visible = sheet.visible;
     let positions = sheet.positions;
     if (Object.keys(sheet.visible).some((key) => renamedTypes.has(key))) {
@@ -2124,8 +2252,15 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
         ...(columnWidths ? { columnWidths } : {}),
       };
     });
-    if (visible === sheet.visible && positions === sheet.positions && tables === sheet.tables) return sheet;
-    return { ...sheet, visible, positions, tables };
+    if (
+      hiddenTypes === sheet.hiddenTypes &&
+      visible === sheet.visible &&
+      positions === sheet.positions &&
+      tables === sheet.tables
+    ) {
+      return sheet;
+    }
+    return { ...sheet, hiddenTypes, visible, positions, tables };
   });
 
   let nextUi = state.layout.ui;
@@ -2144,7 +2279,6 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
 export function deleteEnumType(state: EditorSnapshot, typeName: string): MutationResult {
   const type = getType(state.doc, typeName);
   if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
-  if (type.builtin || isBuiltinTypeName(typeName)) throw new LoomError(`内置选择类型「${typeName}」不能删除`);
 
   let refCount = 0;
   for (const other of state.doc.types) {
@@ -2166,6 +2300,11 @@ export function deleteEnumType(state: EditorSnapshot, typeName: string): Mutatio
   const nextTypes = state.doc.types.filter((item) => item.name !== typeName);
   const nextSheets = state.layout.sheets.map((sheet) => {
     let changed = false;
+    let hiddenTypes = sheet.hiddenTypes;
+    if (Array.isArray(sheet.hiddenTypes) && sheet.hiddenTypes.includes(typeName)) {
+      hiddenTypes = sheet.hiddenTypes.filter((name) => name !== typeName);
+      changed = true;
+    }
     let visible = sheet.visible;
     if (typeName in sheet.visible) {
       const rebuilt = { ...sheet.visible };
@@ -2182,7 +2321,7 @@ export function deleteEnumType(state: EditorSnapshot, typeName: string): Mutatio
     }
     const tables = sheet.tables.filter((table) => table.enumType !== typeName);
     if (tables.length !== sheet.tables.length) changed = true;
-    return changed ? { ...sheet, visible, positions, tables } : sheet;
+    return changed ? { ...sheet, hiddenTypes, visible, positions, tables } : sheet;
   });
   let activeType = state.layout.ui.activeType;
   if (activeType === typeName) {
@@ -2855,9 +2994,6 @@ export function referenceGraph(doc: LoomDoc): ReferenceGraph {
     const from = edge.direction === 'out' ? edge.holder : edge.target;
     const to = edge.direction === 'out' ? edge.target : edge.holder;
     if (sameElementRef(from, to)) continue;
-    const fromType = getType(doc, from.type);
-    const toType = getType(doc, to.type);
-    if (!fromType?.card || !toType?.card) continue;
     const key = `${elementRefKey(from)}\u0001${elementRefKey(to)}`;
     let group = groups.get(key);
     if (!group) {
@@ -3289,7 +3425,7 @@ export function duplicateElements(
   }
   if (selected.length === 0) return { state };
 
-  // 内部元素：被选中元素同时以 out / in 引用指向，且自身类型可作卡片。
+  // 内部元素：被选中元素同时以 out / in 引用指向，且自身类型在当前页显示为卡片。
   const edges = collectReferenceEdges(state.doc);
   const inOut = new Map<string, { out: boolean; in: boolean; ref: ElementRef }>();
   for (const edge of edges) {
@@ -3308,7 +3444,7 @@ export function duplicateElements(
   for (const [key, entry] of inOut.entries()) {
     if (!(entry.out && entry.in)) continue;
     const type = getType(state.doc, entry.ref.type);
-    if (!type?.card) continue;
+    if (!type || !isTypeVisibleOnSheet(sheet, type.name)) continue;
     internalKeys.add(key);
   }
   const internal: ElementRef[] = [];
@@ -3899,6 +4035,13 @@ function applyRepairedLocalized(field: FieldDef, raw: Record<string, unknown>): 
   } else {
     delete (field as { localized?: boolean }).localized;
   }
+  // 旧版工程里的 required 只是历史标记：读取时保留以兼容旧数据，所有编辑 / 校验 / 删除
+  // 都不再把它当作锁定或必需条件（新保存的字段定义也不写该标记）。
+  if (raw.required === true) {
+    (field as { required?: boolean }).required = true;
+  } else {
+    delete (field as { required?: boolean }).required;
+  }
   return field;
 }
 
@@ -3933,6 +4076,159 @@ function cleanScalarSpecDefault(spec: ScalarSpec, doc: LoomDoc): void {
   }
 }
 
+/**
+ * 旧格式内置分类字段（物品类型 / 配方类型 / 建筑类型）→「类型」的字段改名映射。
+ *
+ * 只在读取旧格式工程时调用一次（不进入通用 reconcileDoc，避免把用户后来新增的
+ * 普通同名字段当作旧分类再次迁移）。规则：
+ * - 旧名只有结构为「内联单选 enum」时才算旧分类字段；用户普通文本同名字段不动；
+ * - 旧分类存在且用户已有「类型」字段：把用户原字段顺延为第一个空闲「类型 N」，
+ *   旧分类迁移为「类型」；两条字段的数据、cardFields 与表格列按同一映射保留；
+ * - 旧分类缺失但内置类型已有非法的「类型」普通字段：同样把该用户字段顺延为
+ *   「类型 N」，让 reconcileDoc 能补出规范的分类字段「类型」；
+ * - 旧分类缺失且已有合法的内联单选「类型」：直接作为分类字段使用，不改名。
+ */
+function isLegacyCategoryCandidate(rawField: unknown): boolean {
+  if (!isPlainObject(rawField)) return false;
+  return (
+    rawField.type === 'enum' &&
+    rawField.source === 'inline' &&
+    rawField.multiple !== true &&
+    (rawField.enumType === undefined || rawField.enumType === '')
+  );
+}
+
+function collectLegacyCategoryRenames(rawDoc: unknown): Map<string, Map<string, string>> {
+  const result = new Map<string, Map<string, string>>();
+  if (!isPlainObject(rawDoc) || !Array.isArray(rawDoc.types)) return result;
+  for (const rawType of rawDoc.types) {
+    if (!isPlainObject(rawType) || typeof rawType.name !== 'string') continue;
+    const typeName = rawType.name.trim();
+    const legacy = LEGACY_BUILTIN_CATEGORY_FIELDS[typeName];
+    if (!legacy) continue;
+    const rawFields = Array.isArray(rawType.fields) ? rawType.fields : [];
+    const fieldEntries = rawFields.map((field) => ({
+      field,
+      name: isPlainObject(field) && typeof field.name === 'string' ? field.name.trim() : '',
+    }));
+    const names = new Set(fieldEntries.map((entry) => entry.name));
+    const legacyEntry = fieldEntries.find((entry) => entry.name === legacy);
+    const modernEntry = fieldEntries.find((entry) => entry.name === CLASSIFIER_FIELD_NAME);
+    const legacyValid = Boolean(legacyEntry && isLegacyCategoryCandidate(legacyEntry.field));
+    const modernValid = Boolean(modernEntry && isLegacyCategoryCandidate(modernEntry.field));
+    const map = new Map<string, string>();
+    const allocateCollisionName = (): string => {
+      let index = 2;
+      while (names.has(`${CLASSIFIER_FIELD_NAME} ${index}`)) index += 1;
+      const name = `${CLASSIFIER_FIELD_NAME} ${index}`;
+      names.add(name);
+      return name;
+    };
+    if (legacyValid) {
+      if (modernEntry) map.set(CLASSIFIER_FIELD_NAME, allocateCollisionName());
+      map.set(legacy, CLASSIFIER_FIELD_NAME);
+    } else if (modernEntry && !modernValid) {
+      map.set(CLASSIFIER_FIELD_NAME, allocateCollisionName());
+    }
+    if (map.size > 0) result.set(typeName, map);
+  }
+  return result;
+}
+
+/** 供 serialize 在迁移表格列名前获取旧内置分类字段映射（不修改入参）。 */
+export function legacyCategoryFieldRenames(doc: unknown): Map<string, Map<string, string>> {
+  return collectLegacyCategoryRenames(doc);
+}
+
+/** 旧格式读取专用：一次性把旧内置分类字段迁移为「类型」，并保留同名的用户字段。 */
+export function migrateLegacyCategoryFields(doc: LoomDoc): LoomDoc {
+  if (!isPlainObject(doc) || !Array.isArray((doc as { types?: unknown }).types)) return doc;
+  const maps = collectLegacyCategoryRenames(doc);
+  if (maps.size === 0) return doc;
+
+  const renameRecord = <T>(record: unknown, map: Map<string, string>): T => {
+    if (!isPlainObject(record)) return record as T;
+    let localChanged = false;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(record)) {
+      const nextKey = map.get(key) ?? key;
+      if (nextKey !== key) localChanged = true;
+      setOwnKey(out, nextKey, value);
+    }
+    return (localChanged ? out : record) as T;
+  };
+
+  const nextTypes = doc.types.map((type) => {
+    if (!isPlainObject(type)) return type;
+    const map = maps.get(type.name);
+    if (!map) return type;
+    const fields = Array.isArray(type.fields)
+      ? type.fields.map((field) => {
+          if (!isPlainObject(field) || typeof field.name !== 'string') return field;
+          const nextName = map.get(field.name.trim());
+          return nextName && nextName !== field.name ? { ...field, name: nextName } : field;
+        })
+      : type.fields;
+    const elements: Record<string, LoomElement> = {};
+    if (isPlainObject(type.elements)) {
+      for (const [elementName, element] of Object.entries(type.elements)) {
+        if (!isPlainObject(element)) {
+          setOwnKey(elements as unknown as Record<string, unknown>, elementName, element);
+          continue;
+        }
+        setOwnKey(elements as unknown as Record<string, unknown>, elementName, {
+          ...element,
+          values: renameRecord<Record<string, FieldValue>>(element.values, map),
+        });
+      }
+    } else {
+      return type;
+    }
+    const cardFields = Array.isArray(type.cardFields)
+      ? type.cardFields.map((name) => (typeof name === 'string' ? map.get(name) ?? name : name))
+      : type.cardFields;
+    return { ...type, fields, elements, cardFields };
+  });
+  return { ...doc, types: nextTypes };
+}
+
+/**
+ * 仅为旧版（v2 及更早）工程迁移使用：老格式的内置大类按契约应带「类型」分类字段；
+ * 改名迁移后若该字段缺失，补一个空的内联单选字段，保持旧文件读入后的数据完整。
+ * 当前版本工程不会走这里——用户删掉「类型」字段后不会被自动补回。
+ */
+export function fillLegacyBuiltinCategoryFields(doc: LoomDoc): LoomDoc {
+  let changed = false;
+  const nextTypes = doc.types.map((type) => {
+    if (!isBuiltinTypeName(type.name)) return type;
+    if (hasPrimaryCategoryField(type)) {
+      // 旧格式的内置分类字段在契约里是 required；读取旧文件时保留这一标记，
+      // 新版本编辑保存后所有 required 都会去掉，不再有内置 / 自建差异。
+      const hasRequired = type.fields.some(
+        (field) => field.name.trim() === CLASSIFIER_FIELD_NAME && field.required === true,
+      );
+      if (hasRequired) return type;
+      changed = true;
+      return {
+        ...type,
+        primary: true,
+        fields: type.fields.map((field) =>
+          field.name.trim() === CLASSIFIER_FIELD_NAME ? { ...field, required: true } : field,
+        ),
+      };
+    }
+    if (type.fields.some((field) => field.name.trim() === CLASSIFIER_FIELD_NAME)) return type;
+    changed = true;
+    const classifier: FieldDef = {
+      ...makeInlineEnumSpec([], false),
+      name: CLASSIFIER_FIELD_NAME,
+      required: true,
+    };
+    return { ...type, primary: true, fields: [...type.fields, classifier] };
+  });
+  return changed ? { ...doc, types: nextTypes } : doc;
+}
+
 export function reconcileDoc(doc: LoomDoc): LoomDoc {
   const input = (isPlainObject(doc) ? doc : {}) as Record<string, unknown>;
   const rawTypeList = Array.isArray(input.types) ? input.types : [];
@@ -3947,11 +4243,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
     seenTypeNames.add(name);
     entries.push({ name, raw: rawType });
   }
-  for (const builtinName of BUILTIN_TYPE_NAMES) {
-    if (seenTypeNames.has(builtinName)) continue;
-    seenTypeNames.add(builtinName);
-    entries.push({ name: builtinName, raw: null, missingBuiltin: true });
-  }
+  // 不再自动补回缺失的内置类型：预置类型与用户类型完全一样，可改名、可删除。
   const knownTypeNames = new Set(entries.map((entry) => entry.name));
   const firstTypeName = entries[0]?.name ?? BUILTIN_TYPE_NAMES[0];
 
@@ -3964,7 +4256,6 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
   interface PreparedType {
     name: string;
     builtin: boolean;
-    card: boolean;
     primary: boolean;
     icon?: IconRef;
     cardStyle?: CardStyle;
@@ -3975,11 +4266,10 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
   }
 
   const preparedTypes: PreparedType[] = entries.map((entry) => {
-    const canonical = isBuiltinTypeName(entry.name);
-    const canonicalType = canonical ? createBuiltinType(entry.name) : null;
+    // 读取旧工程时也按「用户数据优先」处理：不注入、不强制修复内置字段。
+    const canonical = isBuiltinTypeName(entry.name) || (isPlainObject(entry.raw) && entry.raw.builtin === true);
     const raw = isPlainObject(entry.raw) ? entry.raw : {};
     const rawFields = Array.isArray(raw.fields) ? raw.fields : [];
-    const canonicalByName = new Map((canonicalType?.fields ?? []).map((field) => [field.name, field]));
 
     const fields: FieldDef[] = [];
     const usedFieldNames = new Set<string>();
@@ -3990,45 +4280,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
       const repaired = repairFieldDef(rawField, fieldName, knownTypeNames, entry.name, firstTypeName);
       if (!repaired) continue;
       usedFieldNames.add(fieldName);
-      const canonicalField = canonicalByName.get(fieldName);
-      if (canonicalField) {
-        if (repaired.type !== canonicalField.type) {
-          fields.push({ ...copyFieldDef(canonicalField), required: true });
-        } else if (canonicalField.type === 'enum' && canonicalField.source === 'inline') {
-          // 内置分类字段：固定字段级内联单选；引用 / 多选 / 非空 enumType 视为脏数据，修复为规范字段。
-          if (
-            repaired.type !== 'enum' ||
-            repaired.source !== 'inline' ||
-            repaired.multiple !== false ||
-            repaired.enumType !== ''
-          ) {
-            fields.push({ ...copyFieldDef(canonicalField), required: true });
-          } else {
-            repaired.required = true;
-            fields.push(repaired);
-          }
-        } else if (
-          canonicalField.type === 'enum' &&
-          repaired.type === 'enum' &&
-          (repaired.source !== 'reference' || repaired.enumType !== canonicalField.enumType)
-        ) {
-          // 内置必需枚举字段的目标类型锁定：修复为规范目标。
-          fields.push({ ...copyFieldDef(canonicalField), required: true });
-        } else {
-          repaired.required = true;
-          fields.push(repaired);
-        }
-      } else {
-        delete (repaired as { required?: boolean }).required;
-        fields.push(repaired);
-      }
-    }
-    if (canonicalType) {
-      for (const canonicalField of canonicalType.fields) {
-        if (usedFieldNames.has(canonicalField.name)) continue;
-        usedFieldNames.add(canonicalField.name);
-        fields.push({ ...copyFieldDef(canonicalField), required: true });
-      }
+      fields.push(repaired);
     }
 
     const fieldNames = fields.map((field) => field.name);
@@ -4041,27 +4293,20 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
         seen.add(item);
         cardFields.push(item);
       }
-    } else if (canonicalType) {
-      cardFields = canonicalType.cardFields.filter((name) => fieldNames.includes(name));
+    } else if (isBuiltinTypeName(entry.name)) {
+      cardFields = builtinCardFields(entry.name).filter((name) => fieldNames.includes(name));
     } else {
       cardFields = [];
     }
 
-    const card =
-      typeof raw.card === 'boolean' ? raw.card : canonicalType ? canonicalType.card : false;
-    // primary 缺省：内置 物品 / 配方 / 建筑 为 true，其余为 false。
-    const primary =
-      typeof raw.primary === 'boolean'
-        ? raw.primary
-        : canonicalType
-          ? canonicalType.primary
-          : false;
-    // 图标：显式写了 icon 键（包括 null）以文件为准，缺省时内置类型用默认图标。
+    // primary 只是派生缓存：由字段里是否存在合法的「类型」分类字段决定，旧文件里的 primary 值不再生效。
+    const primary = hasPrimaryCategoryField({ fields } as EnumType);
+    // 图标：显式写了 icon 键（包括 null）以文件为准；旧工程缺省时仅给预置名称一个默认图标。
     let icon: IconRef | undefined;
     if (hasOwnKey(raw, 'icon')) {
       icon = normalizeIconRef(raw.icon);
-    } else if (canonicalType?.icon) {
-      icon = clonePlain(canonicalType.icon);
+    } else if (isBuiltinTypeName(entry.name)) {
+      icon = builtinTypeIcon(entry.name);
     }
     const cardStyle = normalizeCardStyle(raw.cardStyle);
 
@@ -4107,7 +4352,6 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
     return {
       name: entry.name,
       builtin: canonical,
-      card,
       primary,
       ...(icon ? { icon } : {}),
       ...(cardStyle ? { cardStyle } : {}),
@@ -4126,7 +4370,6 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
     return {
       name: type.name,
       builtin: type.builtin,
-      card: type.card,
       primary: type.primary,
       icon: type.icon,
       cardStyle: type.cardStyle,
@@ -4190,7 +4433,6 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
     return {
       name: type.name,
       builtin: type.builtin,
-      card: type.card,
       primary: type.primary,
       icon: type.icon ? clonePlain(type.icon) : undefined,
       cardStyle: type.cardStyle ? clonePlain(type.cardStyle) : undefined,
@@ -4246,6 +4488,20 @@ function normalizePositionsMap(raw: unknown, doc: LoomDoc): Record<string, Recor
   return result;
 }
 
+/** 每页 hiddenTypes：保留首次出现顺序，只过滤不存在类型 / 重复项；缺省为空（全部显示）。 */
+function normalizeHiddenTypes(raw: unknown, doc: LoomDoc): string[] {
+  if (!Array.isArray(raw)) return [];
+  const knownTypes = new Set(doc.types.map((type) => type.name));
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !knownTypes.has(item) || seen.has(item)) continue;
+    seen.add(item);
+    result.push(item);
+  }
+  return result;
+}
+
 export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
   let doc = state.doc;
   let changed = false;
@@ -4279,6 +4535,7 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
     while (usedSheetIds.has(id)) id = uid('s');
     usedSheetIds.add(id);
     const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.slice(0, 60) : '画布页';
+    const hiddenTypes = normalizeHiddenTypes(raw.hiddenTypes, doc);
     const visible = normalizeVisibleMap(raw.visible, doc);
     let positions = normalizePositionsMap(raw.positions, doc);
     // visible 与 positions 保持一致：可见但缺位置的元素补默认位置。
@@ -4324,10 +4581,14 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       const reconciled = reconcileTable(candidate, type);
       if (reconciled) tables.push(reconciled);
     }
-    const sheet: SheetMeta = { id, name, visible, positions, tables };
+    const sheet: SheetMeta = { id, name, hiddenTypes, visible, positions, tables };
+    const rawHiddenTypes = (raw as { hiddenTypes?: unknown }).hiddenTypes;
     if (
       id !== raw.id ||
       name !== raw.name ||
+      !Array.isArray(rawHiddenTypes) ||
+      hiddenTypes.length !== rawHiddenTypes.length ||
+      hiddenTypes.some((typeName, index) => typeName !== rawHiddenTypes[index]) ||
       visible !== raw.visible ||
       positions !== raw.positions ||
       tables.length !== rawTables.length ||
@@ -4346,21 +4607,25 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
   const firstTypeName = doc.types[0]?.name ?? null;
   const rawUi = isPlainObject(state.layout.ui) ? state.layout.ui : null;
   const sidebarOpen = rawUi && typeof rawUi.sidebarOpen === 'boolean' ? rawUi.sidebarOpen : false;
+  // railOpen 与 sidebarOpen 解耦：只露出分类 Rail 时 sidebarOpen=false、railOpen=true。
+  // 旧工程/存档没有该字段时沿用旧行为（Rail 随 Sidebar 一起展开）。
+  const railOpen = sidebarOpen || (rawUi !== null && rawUi.railOpen === true);
+  const railNeedsType = sidebarOpen || railOpen;
   let activeType: string | null;
   if (!rawUi) {
     activeType = null;
   } else if (typeof rawUi.activeType === 'string') {
-    activeType = typeMap.has(rawUi.activeType) ? rawUi.activeType : sidebarOpen ? firstTypeName : null;
+    activeType = typeMap.has(rawUi.activeType) ? rawUi.activeType : railNeedsType ? firstTypeName : null;
   } else if (rawUi.activeType === null) {
-    // 文件里明确写了 null（左栏收起）——保持。
-    activeType = null;
+    // 文件里明确写了 null（左栏收起）——保持；Rail 仍需展开时至少回退到第一个类型。
+    activeType = railNeedsType ? firstTypeName : null;
   } else {
-    activeType = sidebarOpen ? firstTypeName : null;
+    activeType = railNeedsType ? firstTypeName : null;
   }
   const ui: UIState =
-    rawUi && rawUi.sidebarOpen === sidebarOpen && rawUi.activeType === activeType
+    rawUi && rawUi.sidebarOpen === sidebarOpen && rawUi.railOpen === railOpen && rawUi.activeType === activeType
       ? rawUi
-      : { sidebarOpen, activeType };
+      : { sidebarOpen, railOpen, activeType };
   if (ui !== rawUi) changed = true;
 
   if (!changed) return state;

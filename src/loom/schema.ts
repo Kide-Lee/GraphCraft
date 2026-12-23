@@ -38,6 +38,7 @@ import {
 } from './types';
 import { isAbsolutePath, normalizePath, toForwardSlashes } from './paths';
 import { normalizeColor } from './color';
+import { SCALAR_TYPE_NAMES } from './fieldTypes';
 
 /* ── 内置名称常量 ─────────────────────────────────────────── */
 
@@ -45,10 +46,18 @@ import { normalizeColor } from './color';
 export const ITEM_TYPE = '物品';
 export const RECIPE_TYPE = '配方';
 export const BUILDING_TYPE = '建筑';
-/** 内置分类字段名（不再是对应的独立枚举类型）。 */
-export const ITEM_KIND_TYPE = '物品类型';
-export const RECIPE_KIND_TYPE = '配方类型';
-export const BUILDING_KIND_TYPE = '建筑类型';
+/** 统一的资源分类字段名（内置 物品 / 配方 / 建筑 与自定义大类都叫「类型」）。 */
+export const CLASSIFIER_FIELD_NAME = '类型';
+/** 兼容旧调用方的内置分类字段名常量；现在统一为「类型」。 */
+export const ITEM_KIND_TYPE = CLASSIFIER_FIELD_NAME;
+export const RECIPE_KIND_TYPE = CLASSIFIER_FIELD_NAME;
+export const BUILDING_KIND_TYPE = CLASSIFIER_FIELD_NAME;
+/** 旧版本内置分类字段名（仅用于读取旧工程时迁移为「类型」）。 */
+export const LEGACY_BUILTIN_CATEGORY_FIELDS: Record<string, string> = {
+  [ITEM_TYPE]: '物品类型',
+  [RECIPE_TYPE]: '配方类型',
+  [BUILDING_TYPE]: '建筑类型',
+};
 
 /** 新建文档中枚举类型的固定顺序（仅三个内置主类型，不再有独立分类枚举类型）。 */
 export const BUILTIN_TYPE_NAMES: string[] = [
@@ -67,19 +76,16 @@ export const BUILTIN_ITEM_TYPE: string[] = [ITEM_TYPE];
 export const BUILTIN_RECIPE_TYPE: string[] = [RECIPE_TYPE];
 export const BUILTIN_BUILDING_TYPE: string[] = [BUILDING_TYPE];
 
-/** 自定义 primary 类型的分类字段名。 */
-export const CLASSIFIER_FIELD_NAME = '类型';
-
-/** 内置资源大类的分类字段名（字段级内联单选）。 */
+/** 资源库大类的分类字段名（字段级内联单选，内置与自定义统一）。 */
 export const BUILTIN_CATEGORY_FIELDS: Record<string, string> = {
-  [ITEM_TYPE]: ITEM_KIND_TYPE,
-  [RECIPE_TYPE]: RECIPE_KIND_TYPE,
-  [BUILDING_TYPE]: BUILDING_KIND_TYPE,
+  [ITEM_TYPE]: CLASSIFIER_FIELD_NAME,
+  [RECIPE_TYPE]: CLASSIFIER_FIELD_NAME,
+  [BUILDING_TYPE]: CLASSIFIER_FIELD_NAME,
 };
 
 /**
  * 某类型在给定 primary 状态下的分类字段名：
- * - 内置 物品 / 配方 / 建筑 恒为各自的 物品类型 / 配方类型 / 建筑类型（即使已移出资源库）；
+ * - 内置 物品 / 配方 / 建筑 恒为 `类型`（即使已移出资源库）；
  * - 其它类型只在 primary=true 时为 `类型`，否则没有分类字段。
  */
 export function categoryFieldNameFor(typeName: string, primary: boolean): string | null {
@@ -93,8 +99,22 @@ export function isCategoryField(typeName: string, fieldName: string, primary: bo
   return expected !== null && expected === fieldName;
 }
 
+/**
+ * 类型是否带有有效的资源库大类分类字段：名为「类型」、来源 inline、单选的选择字段。
+ *
+ * 大类身份唯一由该字段是否存在决定（不再有独立开关 / 内置标记）：
+ * - 类型里有这样一个字段 → 自动出现在资源库一级菜单；
+ * - 字段被删除、改名，或改成引用来源 / 多选 → 自动从一级菜单移除；
+ * - 再次把名为「类型」的自定义选项单选字段加回来 → 自动回到一级菜单。
+ */
+export function hasPrimaryCategoryField(type: EnumType | null | undefined): boolean {
+  if (!type) return false;
+  const field = getField(type, CLASSIFIER_FIELD_NAME);
+  return Boolean(field && field.type === 'enum' && field.source === 'inline' && field.multiple === false);
+}
+
 export const FIELD_TYPES: FieldType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'vector3', 'array', 'dict'];
-export const SCALAR_TYPES: ScalarType[] = ['integer', 'decimal', 'string', 'boolean', 'enum', 'file', 'color', 'vector3'];
+export const SCALAR_TYPES: ScalarType[] = [...SCALAR_TYPE_NAMES];
 
 /** 图标库 / 卡片样式 / 表格尺寸的默认与限制常量（设置面板、表格拖拽与 core 清洗共用）。 */
 export const CARD_STYLE_LIMITS = {
@@ -313,12 +333,12 @@ const BUILTIN_TYPE_COLORS: Record<string, string> = {
   [ITEM_TYPE]: '#7dd3fc',
   [RECIPE_TYPE]: '#ffb454',
   [BUILDING_TYPE]: '#c8f36b',
-  [ITEM_KIND_TYPE]: '#b49bff',
-  [RECIPE_KIND_TYPE]: '#ff8a7a',
-  [BUILDING_KIND_TYPE]: '#6fe3c1',
+  '物品类型': '#b49bff',
+  '配方类型': '#ff8a7a',
+  '建筑类型': '#6fe3c1',
 };
 
-function hashString(value: string): number {
+export function hashString(value: string): number {
   let hash = 2166136261;
   for (let index = 0; index < value.length; index += 1) {
     hash ^= value.charCodeAt(index);
@@ -552,7 +572,7 @@ function cloneSpec(spec: ScalarSpec): ScalarSpec {
 
 /** 内置资源分类字段：字段级内联单选选择（初始无选项，由用户 / 示例填写）。 */
 function builtinCategoryField(fieldName: string): FieldDef {
-  return { ...makeInlineEnumSpec([], false), name: fieldName, required: true };
+  return { ...makeInlineEnumSpec([], false), name: fieldName };
 }
 
 /** 内置字段定义（每次调用返回全新对象）。 */
@@ -563,7 +583,7 @@ function builtinFieldsFor(typeName: string): FieldDef[] {
     case RECIPE_TYPE:
       return [
         builtinCategoryField(RECIPE_KIND_TYPE),
-        { ...makeReferenceEnumSpec(BUILDING_TYPE, false), name: '生产建筑', required: true },
+        { ...makeReferenceEnumSpec(BUILDING_TYPE, false), name: '生产建筑' },
         {
           type: 'decimal',
           name: '每批耗时',
@@ -575,7 +595,6 @@ function builtinFieldsFor(typeName: string): FieldDef[] {
           // 跨度 120、死区半径 12：间距 30 ≥ 24，离两端各 15 ≥ 12。
           ticks: [15, 45, 75, 105],
           snapToTicks: true,
-          required: true,
         },
         {
           type: 'dict',
@@ -592,7 +611,6 @@ function builtinFieldsFor(typeName: string): FieldDef[] {
           value: { type: 'integer', min: 0, max: 999999, step: 1, default: 1 },
           valueByKey: {},
           default: {},
-          required: true,
         },
         {
           type: 'dict',
@@ -609,7 +627,6 @@ function builtinFieldsFor(typeName: string): FieldDef[] {
           value: { type: 'integer', min: 0, max: 999999, step: 1, default: 1 },
           valueByKey: {},
           default: {},
-          required: true,
         },
       ];
     case BUILDING_TYPE:
@@ -637,7 +654,6 @@ export function createBlankDoc(): LoomDoc {
   const types: EnumType[] = BUILTIN_TYPE_NAMES.map((name) => ({
     name,
     builtin: true,
-    card: PRIMARY_TYPE_NAMES.includes(name),
     primary: PRIMARY_TYPE_NAMES.includes(name),
     icon: builtinTypeIcon(name),
     cardFields: builtinCardFieldsFor(name),
@@ -1160,7 +1176,19 @@ function formatDecimal(value: number): string {
 }
 
 /** 标量的人类可读文本（卡片 / 表格摘要）。 */
-export function formatScalarValue(spec: ScalarSpec, value: ScalarValue, doc: LoomDoc): string {
+export interface FormatValueOptions {
+  /** 空枚举值的显示文案；默认使用编辑器卡片文案。 */
+  enumEmptyLabel?: string;
+  /** 文件字段是否只显示文件名，而不是相对路径。 */
+  fileBasename?: boolean;
+}
+
+export function formatScalarValue(
+  spec: ScalarSpec,
+  value: ScalarValue,
+  doc: LoomDoc,
+  options: FormatValueOptions = {},
+): string {
   switch (spec.type) {
     case 'integer': {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
@@ -1176,11 +1204,15 @@ export function formatScalarValue(spec: ScalarSpec, value: ScalarValue, doc: Loo
       return value === true ? '是' : '否';
     case 'enum': {
       const names = selectedEnumNames(spec, value, doc);
-      if (names.length === 0) return '未分类';
+      if (names.length === 0) return options.enumEmptyLabel ?? '未分类';
       return names.join('、');
     }
     case 'file':
-      return typeof value === 'string' && value ? toForwardSlashes(value) : '';
+      if (typeof value !== 'string' || !value) return '';
+      if (!options.fileBasename) return toForwardSlashes(value);
+      const normalized = toForwardSlashes(value);
+      const parts = normalized.split('/');
+      return parts[parts.length - 1] || normalized;
     case 'color': {
       const fallback = normalizeColor(spec.default, '#ffffff');
       if (typeof value !== 'string' || !value.trim()) return fallback;
@@ -1197,19 +1229,30 @@ export function formatScalarValue(spec: ScalarSpec, value: ScalarValue, doc: Loo
   }
 }
 
-function formatDictEntry(field: DictSpec, key: string, value: ScalarValue, doc: LoomDoc): string {
+function formatDictEntry(
+  field: DictSpec,
+  key: string,
+  value: ScalarValue,
+  doc: LoomDoc,
+  options: FormatValueOptions,
+): string {
   const spec = dictValueSpec(field, key);
-  const text = formatScalarValue(spec, value, doc);
+  const text = formatScalarValue(spec, value, doc, options);
   if (spec.type === 'integer' || spec.type === 'decimal') return `${key} ×${text}`;
   if (text === '') return key;
   return `${key} ${text}`;
 }
 
-function formatPlainFieldValue(field: FieldDef, value: unknown, doc: LoomDoc): string {
+function formatPlainFieldValue(
+  field: FieldDef,
+  value: unknown,
+  doc: LoomDoc,
+  options: FormatValueOptions,
+): string {
   if (field.type === 'array') {
     if (!Array.isArray(value) || value.length === 0) return '';
     return value
-      .map((item) => formatScalarValue(field.element, item as ScalarValue, doc))
+      .map((item) => formatScalarValue(field.element, item as ScalarValue, doc, options))
       .join('、');
   }
   if (field.type === 'dict') {
@@ -1217,22 +1260,28 @@ function formatPlainFieldValue(field: FieldDef, value: unknown, doc: LoomDoc): s
     const entries = Object.entries(value as Record<string, ScalarValue>);
     if (!entries.length) return '';
     return entries
-      .map(([key, DictItemValue]) => formatDictEntry(field, key, DictItemValue as ScalarValue, doc))
+      .map(([key, DictItemValue]) => formatDictEntry(field, key, DictItemValue as ScalarValue, doc, options))
       .join('、');
   }
-  return formatScalarValue(field, value as ScalarValue, doc);
+  return formatScalarValue(field, value as ScalarValue, doc, options);
 }
 
 /**
  * 字段的人类可读文本（卡片 / 表格摘要）。
  * 多语言字段按 `language`（缺省为显示语言）取值后格式化。
  */
-export function formatFieldValue(field: FieldDef, value: unknown, doc: LoomDoc, language?: string): string {
+export function formatFieldValue(
+  field: FieldDef,
+  value: unknown,
+  doc: LoomDoc,
+  language?: string,
+  options: FormatValueOptions = {},
+): string {
   if (isLocalizedField(field)) {
     const resolved = localizedValueFor(field, value, doc, language);
-    return formatPlainFieldValue(field, resolved, doc);
+    return formatPlainFieldValue(field, resolved, doc, options);
   }
-  return formatPlainFieldValue(field, value, doc);
+  return formatPlainFieldValue(field, value, doc, options);
 }
 
 /* ── 默认字段 ─────────────────────────────────────────────── */
@@ -1603,7 +1652,7 @@ function validateScalarSpecConfig(
       }
       if (typeof spec.autoExtend !== 'boolean') fail(`${label}的自动扩展开关必须是布尔值`);
       if (typeof spec.allowCycle !== 'boolean') fail(`${label}的允许成环开关必须是布尔值`);
-      if (spec.direction !== 'in' && spec.direction !== 'out') fail(`${label}的引用方向不合法`);
+      if (spec.direction !== 'in' && spec.direction !== 'out') fail(`${label}的箭头朝向不合法`);
       checkScalarDefault(spec, spec.default, doc, label, targetContext);
       return;
     }
@@ -1705,7 +1754,7 @@ function validateFieldDef(
           }
           if (typeof field.key.autoExtend !== 'boolean') fail(`${label}的字典键自动扩展开关必须是布尔值`);
           if (typeof field.key.allowCycle !== 'boolean') fail(`${label}的字典键允许成环开关必须是布尔值`);
-          if (field.key.direction !== 'in' && field.key.direction !== 'out') fail(`${label}的字典键引用方向不合法`);
+          if (field.key.direction !== 'in' && field.key.direction !== 'out') fail(`${label}的字典键箭头朝向不合法`);
         }
       }
       if (!field.value || typeof field.value !== 'object') fail(`${label}缺少字典值类型`);
@@ -1798,13 +1847,12 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
   if (basic) fail(basic);
   const name = meta.name.trim();
 
-  const editingType = editingTypeName !== null ? getType(doc, editingTypeName) : undefined;
-  if (editingType?.builtin && name !== editingTypeName) fail('内置选择类型不能改名');
   if (doc.types.some((type) => type.name === name && type.name !== editingTypeName)) {
     fail(`已有同名选择类型「${name}」`);
   }
-  if (typeof meta.card !== 'boolean') fail('选择类型的卡片显示开关必须是布尔值');
-  if (typeof meta.primary !== 'boolean') fail('选择类型的「在一级菜单中显示」开关必须是布尔值');
+  if (meta.primary !== undefined && typeof meta.primary !== 'boolean') {
+    fail('选择类型的 primary 标记必须是布尔值');
+  }
   validateIconConfig(meta.icon, '类型图标');
   validateCardStyleConfig(meta.cardStyle);
   if (!Array.isArray(meta.fields)) fail('选择类型的字段列表不合法');
@@ -1823,29 +1871,6 @@ export function validateEnumTypeMeta(doc: LoomDoc, meta: EnumTypeMeta, editingTy
       fail(`字段「${fieldName}」的多语言开关必须是布尔值`);
     }
     validateFieldDef(field, doc, name, editingTypeName);
-  }
-
-  // 内置必需枚举字段的目标枚举类型锁定不可改（其配置如 autoExtend / allowCycle / default 可调）。
-  if (editingTypeName !== null && isBuiltinTypeName(editingTypeName)) {
-    const canonical = createBuiltinType(editingTypeName);
-    for (const canonicalField of canonical?.fields ?? []) {
-      if (!canonicalField.required || canonicalField.type !== 'enum') continue;
-      const nextField = meta.fields.find((field) => field && field.name.trim() === canonicalField.name);
-      if (!nextField) continue;
-      if (canonicalField.source === 'inline') {
-        // 内置资源分类字段：固定字段级内联单选（options / default 可编辑）。
-        if (
-          nextField.type !== 'enum' ||
-          nextField.source !== 'inline' ||
-          nextField.multiple !== false ||
-          nextField.enumType !== ''
-        ) {
-          fail(`内置分类字段「${canonicalField.name}」必须保持内联单选`);
-        }
-      } else if (nextField.type === 'enum' && nextField.enumType !== canonicalField.enumType) {
-        fail(`内置字段「${canonicalField.name}」不能改变目标选择类型`);
-      }
-    }
   }
 
   for (const cardField of meta.cardFields) {
@@ -1906,7 +1931,6 @@ export function createBuiltinType(typeName: string): EnumType | null {
   return {
     name: typeName,
     builtin: true,
-    card: PRIMARY_TYPE_NAMES.includes(typeName),
     primary: PRIMARY_TYPE_NAMES.includes(typeName),
     icon: builtinTypeIcon(typeName),
     cardFields: builtinCardFieldsFor(typeName),

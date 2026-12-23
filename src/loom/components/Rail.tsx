@@ -21,7 +21,7 @@ export type RailMode = 'resource' | 'enum';
 /** 左侧常驻类型按钮列（收起 / 资源库大类展开 / 选择类型列表展开）。 */
 export interface RailProps {
   doc: LoomDoc;
-  /** true = 左栏已打开；false = 显示资源库大类 / 选择 / 新增大类入口。 */
+  /** true = 分类 Rail 已展开（侧栏可能同时打开，也可能只露出分类栏）；false = 显示资源库大类 / 选择 / 新增大类入口。 */
   expanded: boolean;
   /** resource = 当前在资源库大类下（显示该大类的小类）；enum = 在选择类型列表下（只显示自定义选择类型）。 */
   mode: RailMode;
@@ -108,11 +108,11 @@ export function Rail({
   const primaryIds = primaryTypes.map((type) => type.name);
   const primaryByName = new Map(primaryTypes.map((type) => [type.name, type]));
   const primaryNameSet = new Set(primaryIds);
-  const enumTypes = doc.types.filter(
-    (type) => !type.builtin && !primaryNameSet.has(type.name),
-  );
-  // 可重新加回一级菜单的类型：所有显式 primary=false 的类型（含被移除的内置大类）。
-  const promotableTypes = doc.types.filter((type) => type.primary === false);
+  // 大类归属只看有没有合法的「类型」字段：带该字段的类型进入资源库大类，
+  // 其余（包括预置的 物品 / 配方 / 建筑 在删掉「类型」字段后）都进入选择类型列表。
+  const enumTypes = doc.types.filter((type) => !primaryNameSet.has(type.name));
+  // 可通过补回「类型」字段重新加回一级菜单的类型。
+  const promotableTypes = enumTypes;
 
   const resourceMode = mode === 'resource' && isResourceBigType(doc, activeType);
   const subcategories = resourceMode && activeType ? resourceSubcategories(doc, activeType) : [];
@@ -422,7 +422,8 @@ export function Rail({
         <>
           <div className="library-rail-category-list">
             {orderedCategories.map((category) => {
-              const active = (activeSubcategory ?? RESOURCE_ALL_KEY) === category.key;
+              // null = 未选中任何小类（例如取消选中后），此时整列都不高亮。
+              const active = activeSubcategory === category.key;
               const isReal = category.kind === 'sub';
               const lifted = isReal && subDrag?.id === category.key;
               return (

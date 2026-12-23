@@ -19,17 +19,25 @@ import type {
   Point,
   Rect,
   ReferenceArrow,
+  ReferenceDirection,
   ReferenceWrite,
   SheetMeta,
   TablePatch,
   Viewport,
 } from '../types';
-import { elementRefKey, sameElementRef } from '../types';
+import {
+  elementRefKey,
+  isElementVisibleOnSheet,
+  isTypeVisibleOnSheet,
+  sameElementRef,
+} from '../types';
 import { listReferenceWrites } from '../document';
 import {
+  cardSize,
   clampZoom,
   computeArrowGeometry,
   elementRect,
+  sheetHiddenReferenceGroups,
   sheetArrows,
   tableRect,
   visibleElementRefs,
@@ -66,8 +74,14 @@ export interface CanvasProps {
   onRequestCreateTable(typeName: string, world: Point): void;
   onChangeTable(tableId: string, patch: TablePatch): void;
   onDeleteTable(tableId: string): void;
+  /** 删除一条引用连线（只清除对应字段里的引用值）。 */
+  onDeleteReference?(arrow: ReferenceArrow): void;
   onChangeValue(typeName: string, elementName: string, fieldName: string, value: FieldValue): CommitResult;
   onRevealElement(ref: ElementRef): void;
+  /** 双击卡片：只隐藏该卡片在当前页的显示。 */
+  onHideCard?(ref: ElementRef): void;
+  /** 点击隐藏引用数字：快速恢复这些被引用的隐藏卡片。 */
+  onRevealHiddenReferences?(targets: ElementRef[]): void;
   /** 文件字段 / 本地图标解析的根目录。 */
   projectDir?: string;
   /** 打开某张表格列所属类型的设置面板（可定位字段）。 */
@@ -211,11 +225,16 @@ function buildConnectPreview(rect: Rect, point: Point): ConnectPreview | null {
   }
   const tx = Math.abs(dx) > 1e-6 ? rect.w / 2 / Math.abs(dx) : Infinity;
   const ty = Math.abs(dy) > 1e-6 ? rect.h / 2 / Math.abs(dy) : Infinity;
+  const hitVertical = tx <= ty;
   const edgeDistance = Number.isFinite(Math.min(tx, ty)) ? Math.max(0, Math.min(tx, ty)) : 0;
   const start: Point = { x: cx + dx * edgeDistance, y: cy + dy * edgeDistance };
   const span = Math.hypot(point.x - start.x, point.y - start.y);
-  const bend = Math.max(20, Math.min(150, span * 0.45));
-  const c1: Point = { x: start.x + dx * bend, y: start.y + dy * bend };
+  const bend = Math.max(24, Math.min(150, span * 0.45));
+  // 起点沿所在边的外法线出发（而不是沿中心到指针的直线），
+  // 让右键拖拽的预览像正式连线一样自然弯曲；终点沿指针方向平滑收束。
+  const nx = hitVertical ? (dx >= 0 ? 1 : -1) : 0;
+  const ny = hitVertical ? 0 : (dy >= 0 ? 1 : -1);
+  const c1: Point = { x: start.x + nx * bend, y: start.y + ny * bend };
   const c2: Point = { x: point.x - dx * bend * 0.5, y: point.y - dy * bend * 0.5 };
   const box = boundsOfPoints([start, c1, c2, point], 24);
   if (!box) return null;
@@ -242,6 +261,17 @@ interface ArrowView {
   key: string;
 }
 
+interface CollapsedIndicatorView {
+  key: string;
+  holder: ElementRef;
+  targets: ElementRef[];
+  angle: number;
+  arrowX: number;
+  arrowY: number;
+  badgeX: number;
+  badgeY: number;
+}
+
 export function Canvas({
   doc,
   sheet,
@@ -262,8 +292,11 @@ export function Canvas({
   onRequestCreateTable,
   onChangeTable,
   onDeleteTable,
+  onDeleteReference,
   onChangeValue,
   onRevealElement,
+  onHideCard,
+  onRevealHiddenReferences,
   projectDir = '',
   onOpenFieldSettings,
   onOpenTypeSettings,
@@ -306,8 +339,11 @@ export function Canvas({
     onRequestCreateTable,
     onChangeTable,
     onDeleteTable,
+    onDeleteReference,
     onChangeValue,
     onRevealElement,
+    onHideCard,
+    onRevealHiddenReferences,
     projectDir,
     onOpenFieldSettings,
     onOpenTypeSettings,
@@ -328,8 +364,11 @@ export function Canvas({
     onRequestCreateTable,
     onChangeTable,
     onDeleteTable,
+    onDeleteReference,
     onChangeValue,
     onRevealElement,
+    onHideCard,
+    onRevealHiddenReferences,
     projectDir,
     onOpenFieldSettings,
     onOpenTypeSettings,
@@ -345,6 +384,11 @@ export function Canvas({
   const [connect, setConnect] = useState<{ source: ElementRef; point: Point; target: ElementRef | null } | null>(
     null,
   );
+  /** 当前选中的引用连线 id（与箭头 id 同源：视觉起点 > 视觉终点）。 */
+  const [selectedArrowId, setSelectedArrowId] = useState<string | null>(null);
+  const selectedArrowIdRef = useRef<string | null>(null);
+  selectedArrowIdRef.current = selectedArrowId;
+  const arrowViewsRef = useRef<ArrowView[]>([]);
   const [createMenu, setCreateMenu] = useState<{ screen: Point; world: Point } | null>(null);
   const [chooser, setChooser] = useState<{
     writes: ReferenceWrite[];
@@ -365,7 +409,7 @@ export function Canvas({
   const cardViews = useMemo<CardView[]>(() => {
     const cards: CardView[] = [];
     for (const type of doc.types) {
-      if (!type.card) continue;
+      if (!isTypeVisibleOnSheet(sheet, type.name)) continue;
       const names = sheet.visible[type.name];
       if (!Array.isArray(names)) continue;
       const positions = sheet.positions[type.name];
@@ -399,7 +443,14 @@ export function Canvas({
     for (const arrow of arrows) {
       const fromType = typeByName.get(arrow.from.type);
       const toType = typeByName.get(arrow.to.type);
-      if (!fromType || !toType || !fromType.card || !toType.card) continue;
+      if (
+        !fromType ||
+        !toType ||
+        !isTypeVisibleOnSheet(sheet, fromType.name) ||
+        !isTypeVisibleOnSheet(sheet, toType.name)
+      ) {
+        continue;
+      }
       const fromRect = elementRect(sheet, fromType, arrow.from.name);
       const toRect = elementRect(sheet, toType, arrow.to.name);
       if (!fromRect || !toRect) continue;
@@ -424,6 +475,119 @@ export function Canvas({
     }
     return views;
   }, [doc, sheet, typeByName]);
+
+  arrowViewsRef.current = arrowViews;
+
+  const collapsedIndicators = useMemo<CollapsedIndicatorView[]>(() => {
+    if (!cardViews.length) return [];
+    const cardByKey = new Map<string, CardView>();
+    for (const card of cardViews) {
+      cardByKey.set(elementRefKey({ type: card.type.name, name: card.name }), card);
+    }
+    interface DirectionGroup {
+      holder: ElementRef;
+      card: CardView;
+      targets: ElementRef[];
+      sin: number;
+      cos: number;
+      bucket: number;
+      direction: ReferenceDirection;
+    }
+    const groups = new Map<string, DirectionGroup>();
+    for (const group of sheetHiddenReferenceGroups(doc, sheet)) {
+      const holderKey = elementRefKey(group.holder);
+      const card = cardByKey.get(holderKey);
+      if (!card) continue;
+      const holderSize = cardSize(card.type);
+      const hx = card.x + holderSize.w / 2;
+      const hy = card.y + holderSize.h / 2;
+      for (const hiddenRef of group.targets) {
+        const target = hiddenRef.target;
+        const targetType = typeByName.get(target.type);
+        const targetPos = sheet.positions[target.type]?.[target.name];
+        let dx = 1;
+        let dy = 0;
+        if (targetType && targetPos && Number.isFinite(targetPos.x) && Number.isFinite(targetPos.y)) {
+          const ts = cardSize(targetType);
+          const ddx = targetPos.x + ts.w / 2 - hx;
+          const ddy = targetPos.y + ts.h / 2 - hy;
+          const len = Math.hypot(ddx, ddy);
+          if (len > 1e-6) {
+            dx = ddx / len;
+            dy = ddy / len;
+          }
+        }
+        // 同一张卡片把指向同一方向扇区（8 个方向）的隐藏引用合并成一个带圈数字，
+        // 数字表示沿该方向折叠了多少张被引用卡片。
+        const bucket = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
+        // 同一张卡片、同一方向扇区、同一箭头朝向的隐藏引用合并成一个提示；
+        // 朝向不同的引用（例如原料 in 与产物 out）不会混在同一个箭头里。
+        const key = `${holderKey}|${bucket}|${hiddenRef.direction}`;
+        let entry = groups.get(key);
+        if (!entry) {
+          entry = {
+            holder: group.holder,
+            card,
+            targets: [],
+            sin: 0,
+            cos: 0,
+            bucket,
+            direction: hiddenRef.direction,
+          };
+          groups.set(key, entry);
+        }
+        entry.targets.push(target);
+        entry.sin += dy;
+        entry.cos += dx;
+      }
+    }
+    const indicators: CollapsedIndicatorView[] = [];
+    for (const [key, entry] of groups.entries()) {
+      let angle = Math.atan2(entry.sin, entry.cos);
+      if (!Number.isFinite(angle)) angle = entry.bucket * (Math.PI / 4);
+      const dirX = Math.cos(angle);
+      const dirY = Math.sin(angle);
+      const size = cardSize(entry.card.type);
+      const hx = entry.card.x + size.w / 2;
+      const hy = entry.card.y + size.h / 2;
+      const edgeX = Math.abs(dirX) > 1e-6 ? size.w / 2 / Math.abs(dirX) : Number.POSITIVE_INFINITY;
+      const edgeY = Math.abs(dirY) > 1e-6 ? size.h / 2 / Math.abs(dirY) : Number.POSITIVE_INFINITY;
+      const edge = Math.min(edgeX, edgeY);
+      const gap = 6;
+      const arrowLength = 18;
+      const badgeGap = 4;
+      const badgeRadius = 11;
+      const arrowDistance = edge + gap + arrowLength / 2;
+      const badgeDistance = edge + gap + arrowLength + badgeGap + badgeRadius;
+      // 提示箭头沿用该引用字段的箭头朝向：
+      // out（朝向目标）沿外侧方向指向隐藏卡片一侧；in（朝向自身）旋转 180° 指回引用卡片。
+      // 所在位置仍在隐藏卡片的方向（带圈数字贴在隐藏卡片一侧），只统一箭头朝向。
+      const arrowAngle = entry.direction === 'in' ? angle + Math.PI : angle;
+      indicators.push({
+        key,
+        holder: entry.holder,
+        targets: entry.targets,
+        angle: arrowAngle,
+        arrowX: hx + dirX * arrowDistance,
+        arrowY: hy + dirY * arrowDistance,
+        badgeX: hx + dirX * badgeDistance,
+        badgeY: hy + dirY * badgeDistance,
+      });
+    }
+    return indicators;
+  }, [cardViews, doc, sheet, typeByName]);
+
+  // 文档/页面变化后，已不存在的连线不能继续占着选择态。
+  useEffect(() => {
+    if (selectedArrowId && !arrowViews.some((view) => view.arrow.id === selectedArrowId)) {
+      setSelectedArrowId(null);
+    }
+  }, [arrowViews, selectedArrowId]);
+
+  // 选中卡片或表格时让连线选择自动让位（与“边缘点击清空卡片选择”互补）。
+  useEffect(() => {
+    if (selection.length > 0 || selectedTableIds.length > 0) setSelectedArrowId(null);
+  }, [selection, selectedTableIds]);
 
   const arrowBounds = useMemo(() => {
     if (!arrowViews.length) return null;
@@ -603,6 +767,34 @@ export function Canvas({
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      // 选中连线时：Delete / Backspace 删除这条连线的逻辑引用，Esc 取消选择。
+      if (selectedArrowIdRef.current && !isEditableTarget(event.target)) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          setSelectedArrowId(null);
+          return;
+        }
+        if (
+          (event.key === 'Delete' || event.key === 'Backspace') &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey
+        ) {
+          const arrow = arrowViewsRef.current.find(
+            (view) => view.arrow.id === selectedArrowIdRef.current,
+          )?.arrow;
+          if (arrow) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+            setSelectedArrowId(null);
+            handlersRef.current.onDeleteReference?.(arrow);
+            return;
+          }
+        }
+      }
       if (event.key === 'Escape' && connectActiveRef.current) {
         event.preventDefault();
         event.stopPropagation();
@@ -1013,7 +1205,13 @@ export function Canvas({
     if (!typeName || !name) return null;
     if (typeName === source.type && name === source.name) return null;
     const type = getType(docRef.current, typeName);
-    if (!type || !type.card || !hasOwn(type.elements, name)) return null;
+    if (
+      !type ||
+      !isTypeVisibleOnSheet(sheetRef.current, typeName) ||
+      !hasOwn(type.elements, name)
+    ) {
+      return null;
+    }
     const point = sheetRef.current.positions[typeName]?.[name];
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
     return { type: typeName, name };
@@ -1114,6 +1312,10 @@ export function Canvas({
   };
 
   const handleCardPointerDown = (event: ReactPointerEvent<HTMLDivElement>, ref: ElementRef) => {
+    if (selectedArrowIdRef.current) {
+      selectedArrowIdRef.current = null;
+      setSelectedArrowId(null);
+    }
     if (spaceRef.current) return; // 交给根节点做平移
     if (event.button === 2) {
       event.preventDefault();
@@ -1145,6 +1347,10 @@ export function Canvas({
   const handleRootPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
     if (target && target.closest('[data-loom-floating]')) return;
+    if (selectedArrowIdRef.current) {
+      selectedArrowIdRef.current = null;
+      setSelectedArrowId(null);
+    }
     // 空态提示层里的按钮自己处理点击；右键则落回画布创建菜单。
     if (target && target.closest('.empty-state') && event.button !== 2) return;
     const interactive = Boolean(
@@ -1202,7 +1408,9 @@ export function Canvas({
     const cardUpdates: ElementPositionUpdate[] = [];
     for (const ref of selectionRef.current) {
       const point = currentSheet.positions[ref.type]?.[ref.name];
-      const isVisible = currentSheet.visible[ref.type]?.includes(ref.name);
+      const isVisible =
+        isTypeVisibleOnSheet(currentSheet, ref.type) &&
+        isElementVisibleOnSheet(currentSheet, ref);
       if (!point || !isVisible) continue;
       cardUpdates.push({
         type: ref.type,
@@ -1255,31 +1463,56 @@ export function Canvas({
             viewBox={`${arrowBounds.x} ${arrowBounds.y} ${arrowBounds.w} ${arrowBounds.h}`}
             aria-hidden="true"
           >
-            {arrowViews.map((view) => (
-              <g
-                key={view.key}
-                data-testid="reference-arrow"
-                data-from-type={view.arrow.from.type}
-                data-from-name={view.arrow.from.name}
-                data-to-type={view.arrow.to.type}
-                data-to-name={view.arrow.to.name}
-              >
-                <path
-                  className="loom-arrow-line"
-                  d={view.geometry.path}
-                  stroke={view.color}
-                  strokeWidth={1.6}
-                  fill="none"
-                  vectorEffect="non-scaling-stroke"
-                  strokeLinecap="round"
-                />
-                <polygon
-                  className="loom-arrow-head"
-                  points={arrowHeadPoints(view.geometry.end, view.geometry.endAngle, 7 / vz)}
-                  fill={view.color}
-                />
-              </g>
-            ))}
+            {arrowViews.map((view) => {
+              const selected = selectedArrowId === view.arrow.id;
+              return (
+                <g
+                  key={view.key}
+                  className={`loom-arrow-group${selected ? ' is-selected' : ''}`}
+                  data-testid="reference-arrow"
+                  data-arrow-id={view.arrow.id}
+                  data-selected={selected ? 'true' : undefined}
+                  data-from-type={view.arrow.from.type}
+                  data-from-name={view.arrow.from.name}
+                  data-to-type={view.arrow.to.type}
+                  data-to-name={view.arrow.to.name}
+                >
+                  <path
+                    className="loom-arrow-line"
+                    d={view.geometry.path}
+                    stroke={view.color}
+                    strokeWidth={selected ? 2.6 : 1.6}
+                    fill="none"
+                    vectorEffect="non-scaling-stroke"
+                    strokeLinecap="round"
+                  />
+                  <polygon
+                    className="loom-arrow-head"
+                    points={arrowHeadPoints(view.geometry.end, view.geometry.endAngle, 7 / vz)}
+                    fill={view.color}
+                  />
+                  {/* 透明宽命中带：点选连线，选中后由 Canvas 的键盘处理 Delete 删除。 */}
+                  <path
+                    className="loom-arrow-hit"
+                    d={view.geometry.path}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={16}
+                    vectorEffect="non-scaling-stroke"
+                    data-testid="reference-arrow-hit"
+                    data-arrow-id={view.arrow.id}
+                    onPointerDown={(event) => {
+                      if (event.button !== 0 || spaceRef.current) return;
+                      event.stopPropagation();
+                      closeFloating();
+                      handlersRef.current.onClearSelection();
+                      setSelectedArrowId(view.arrow.id);
+                    }}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  />
+                </g>
+              );
+            })}
           </svg>
         )}
 
@@ -1325,6 +1558,7 @@ export function Canvas({
                 event.preventDefault();
                 event.stopPropagation();
               }}
+              onDoubleClick={() => handlersRef.current.onHideCard?.(ref)}
             />
           );
         })}
@@ -1383,6 +1617,46 @@ export function Canvas({
           );
         })}
 
+        {collapsedIndicators.map((indicator) => (
+          <div
+            key={indicator.key}
+            className="collapsed-indicator"
+            data-testid="collapsed-indicator"
+            data-holder-type={indicator.holder.type}
+            data-holder-name={indicator.holder.name}
+          >
+            <span
+              className="collapsed-arrow"
+              data-testid="collapsed-arrow"
+              aria-hidden="true"
+              style={{
+                left: indicator.arrowX,
+                top: indicator.arrowY,
+                transform: `translate(-50%, -50%) rotate(${indicator.angle}rad)`,
+              }}
+            />
+            <button
+              type="button"
+              className="collapsed-badge"
+              data-testid="hidden-reference-badge"
+              data-holder-type={indicator.holder.type}
+              data-holder-name={indicator.holder.name}
+              data-hidden-count={indicator.targets.length}
+              style={{ left: indicator.badgeX, top: indicator.badgeY }}
+              title={t('显示被隐藏的 {count} 张引用卡片', { count: indicator.targets.length })}
+              aria-label={t('显示被隐藏的 {count} 张引用卡片', { count: indicator.targets.length })}
+              onPointerDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                handlersRef.current.onRevealHiddenReferences?.(indicator.targets);
+              }}
+            >
+              {indicator.targets.length}
+            </button>
+          </div>
+        ))}
+
         {connectPreview && connect && (
           <svg
             className={`loom-connect-svg${connect.target ? ' has-target' : ''}`}
@@ -1412,6 +1686,7 @@ export function Canvas({
       {createMenu && (
         <CreateMenu
           doc={doc}
+          sheet={sheet}
           screen={createMenu.screen}
           onPickCard={handlePickCreateCard}
           onPickTable={handlePickCreateTable}

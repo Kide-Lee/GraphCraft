@@ -3,7 +3,7 @@
  *
  * 一张完整的「精密装配」生产网：三种矿石 → 金属锭 / 铜线 → 零件 → 机械组件。
  * 同时演示字段级选择：
- * - 内联单选（资源分类）：物品.物品类型 / 配方.配方类型 / 建筑.建筑类型，
+ * - 内联单选（资源分类）：物品.类型 / 配方.类型 / 建筑.类型，
  *   分类不再是独立的枚举类型，而是各自大类上分类字段的内联选项；
  * - 内联多选：物品.特性；
  * - 引用单选：配方.生产建筑 / 配方.所需科技（以及 原料 / 产物 字典键）、
@@ -88,15 +88,14 @@ function createSampleDoc(): LoomDoc {
 
   // ── 资源分类：大类分类字段的自定义选项（内联单选） ─────────
   // 不再创建独立的 物品类型 / 配方类型 / 建筑类型 枚举类型。
-  setCategoryOptions(doc, '物品', '物品类型', ['矿物', '金属', '零件', '产品']);
-  setCategoryOptions(doc, '配方', '配方类型', ['采集', '冶炼', '加工', '装配']);
-  setCategoryOptions(doc, '建筑', '建筑类型', ['采集设施', '生产设施']);
+  setCategoryOptions(doc, '物品', '类型', ['矿物', '金属', '零件', '产品']);
+  setCategoryOptions(doc, '配方', '类型', ['采集', '冶炼', '加工', '装配']);
+  setCategoryOptions(doc, '建筑', '类型', ['采集设施', '生产设施']);
 
   // ── 自定义卡片类型：科技 ─────────────────────────────────
   const techType: EnumType = {
     name: '科技',
     builtin: false,
-    card: true,
     primary: false,
     cardFields: ['等级'],
     fields: [
@@ -159,7 +158,7 @@ function createSampleDoc(): LoomDoc {
     机械组件: ['可堆叠'],
   };
   for (const [name, kind] of itemKinds) {
-    addElement(doc, '物品', name, { 物品类型: kind, 特性: itemTraits[name] ?? [] });
+    addElement(doc, '物品', name, { 类型: kind, 特性: itemTraits[name] ?? [] });
   }
 
   // ── 建筑 ─────────────────────────────────────────────────
@@ -172,7 +171,7 @@ function createSampleDoc(): LoomDoc {
     ['蚀刻机', '生产设施'],
     ['装配中心', '生产设施'],
   ];
-  for (const [name, kind] of buildings) addElement(doc, '建筑', name, { 建筑类型: kind });
+  for (const [name, kind] of buildings) addElement(doc, '建筑', name, { 类型: kind });
 
   // ── 配方（沿用旧示例的 9 个配方） ─────────────────────────
   interface RecipeSeed {
@@ -210,7 +209,7 @@ function createSampleDoc(): LoomDoc {
   for (const recipe of recipes) {
     const kindMeta = recipeKindMeta[recipe.kind];
     addElement(doc, '配方', recipe.name, {
-      配方类型: recipe.kind,
+      类型: recipe.kind,
       生产建筑: recipe.building,
       每批耗时: recipe.duration,
       原料: { ...recipe.inputs },
@@ -280,6 +279,7 @@ export function createSampleProject(): ImportedProject {
   const sheet1: SheetMeta = {
     id: sheet1Id,
     name: '配方图',
+    hiddenTypes: [],
     visible: {
       配方: recipes,
       物品: items,
@@ -294,6 +294,7 @@ export function createSampleProject(): ImportedProject {
   const sheet2: SheetMeta = {
     id: sheet2Id,
     name: '配方矩阵',
+    hiddenTypes: [],
     visible: {},
     positions: {},
     tables: [
@@ -312,7 +313,7 @@ export function createSampleProject(): ImportedProject {
 
   const layout: LayoutState = {
     sheets: [sheet1, sheet2],
-    ui: { sidebarOpen: true, activeType: '配方' },
+    ui: { sidebarOpen: true, railOpen: true, activeType: '配方' },
   };
   const snapshot = reconcileEditor({ doc, layout });
   const view: ViewState = {

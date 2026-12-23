@@ -190,6 +190,12 @@ html[data-theme='light'] .nav-type-dot {
   color: var(--text-2);
 }
 
+/* 类型级显隐：与齿轮并排、同用 .sidebar-action 图标按钮（26×26、圆角 7）。
+   隐藏态的琥珀配色直接沿用 .sidebar-action.is-hidden-on / 浅色覆盖。 */
+.recipe-sidebar.nav-sidebar .sidebar-type-visibility {
+  flex: none;
+}
+
 .recipe-sidebar.nav-sidebar .sidebar-settings svg {
   transition: transform 0.18s ease;
 }

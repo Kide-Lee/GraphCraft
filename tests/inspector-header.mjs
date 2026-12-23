@@ -404,7 +404,7 @@ check('B5 App JSX：双栏两栏都接字段 / 重命名 / 图标写入；仅右
   assert(editorPane.includes('onCommitFieldValue={handleInspectorFieldValue}'), '右栏必须接收字段写入回调');
   assert(editorPane.includes('onRename={handleRenameElement}'), '右栏必须接收重命名回调');
   assert(editorPane.includes('onSetElementIcon={handleSetElementIcon}'), '右栏必须接收图标回调');
-  assert(editorPane.includes('onToggleVisible={() => handleToggleVisible(primaryRef)}'), '右栏应保留显隐回调');
+  assert(editorPane.includes('onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}'), '右栏应保留类型感知的显隐回调');
   assert(editorPane.includes('onDelete={() => deleteRefs([primaryRef])}'), '右栏应保留删除回调');
   assert(editorPane.includes('onLanguageChange={handleSelectEditLanguage}'), '右栏语言按钮应接 handleSelectEditLanguage');
   assert(editorPane.includes('onClose={handleComparisonClose}'), '右栏双栏关闭也只应退出双栏');
@@ -419,7 +419,7 @@ check('B5 App JSX：双栏两栏都接字段 / 重命名 / 图标写入；仅右
   assert(singlePane.includes('language={activeEditLanguage}') && singlePane.includes('onLanguageChange={handleSelectEditLanguage}'), '单栏应保留当前编辑语言与语言切换');
   assert(singlePane.includes('onCommitFieldValue={handleInspectorFieldValue}'), '单栏必须接字段写入回调');
   assert(singlePane.includes('onRename={handleRenameElement}') && singlePane.includes('onSetElementIcon={handleSetElementIcon}'), '单栏应保留重命名 / 图标编辑能力');
-  assert(singlePane.includes('onToggleVisible={() => handleToggleVisible(primaryRef)}') && singlePane.includes('onDelete={() => deleteRefs([primaryRef])}'), '单栏应保留显隐 / 删除按钮');
+  assert(singlePane.includes('onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}') && singlePane.includes('onDelete={() => deleteRefs([primaryRef])}'), '单栏应保留类型感知的显隐 / 删除按钮');
   assert(!singlePane.includes('exitComparison'), '单栏不应标记 exitComparison（关闭为普通关闭，语言按钮为纯图标）');
   assert(!/\n\s+reference\n/.test(singlePane), '单栏不应标记 reference 左栏');
   assert(singlePane.includes('onClose={clearSelectionUI}'), '单栏关闭仍应 clearSelectionUI 正常关闭检查器');

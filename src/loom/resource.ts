@@ -2,9 +2,9 @@ import {
   BUILDING_TYPE,
   ITEM_TYPE,
   RECIPE_TYPE,
-  categoryFieldNameFor,
   getField,
   getType,
+  hasPrimaryCategoryField,
   localizedValueFor,
   orderedElementNames,
   selectedEnumNames,
@@ -73,9 +73,7 @@ export interface ResourceSubcategory {
  * 旧数据里 `type.primary` 缺失时，内置 物品 / 配方 / 建筑 视为 primary。
  */
 function isPrimaryType(type: EnumType): boolean {
-  const raw: unknown = (type as { primary?: unknown }).primary;
-  if (typeof raw === 'boolean') return raw;
-  return type.name === ITEM_TYPE || type.name === RECIPE_TYPE || type.name === BUILDING_TYPE;
+  return hasPrimaryCategoryField(type);
 }
 
 /** 当前文档的全部资源库大类（按 doc.types 顺序过滤 primary）。 */
@@ -98,12 +96,8 @@ export function isResourceBigType(doc: LoomDoc, typeName: string | null | undefi
  * - 该字段必须是 inline 单选 enum，否则视为没有分类字段（不会把引用资源当作小类来源）。
  */
 export function resourceCategoryField(type: EnumType | null | undefined): FieldDef | null {
-  if (!type || !isPrimaryType(type)) return null;
-  const fieldName = categoryFieldNameFor(type.name, true);
-  if (!fieldName) return null;
-  const field = getField(type, fieldName);
-  if (!field || field.type !== 'enum' || field.source !== 'inline' || field.multiple) return null;
-  return field;
+  if (!type || !hasPrimaryCategoryField(type)) return null;
+  return getField(type, '类型') ?? null;
 }
 
 /**
@@ -114,8 +108,7 @@ export function isResourceCategoryField(
   type: EnumType | null | undefined,
   fieldName: string,
 ): boolean {
-  if (!type || !isPrimaryType(type) || !fieldName) return false;
-  return categoryFieldNameFor(type.name, true) === fieldName;
+  return Boolean(type && fieldName === '类型' && hasPrimaryCategoryField(type));
 }
 
 /**

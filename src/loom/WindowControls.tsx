@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useT } from './i18n';
+import { desktopGateway } from '../application/ports/desktopGateway';
 
 type WindowGlyphName = 'minimize' | 'maximize' | 'restore' | 'close';
 
@@ -36,7 +37,7 @@ export function WindowControls() {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
-    const controls = window.graphCraft.windowControls;
+    const controls = desktopGateway().windowControls;
     let active = true;
     const unsubscribe = controls.onMaximizedChange((value) => {
       if (active) setMaximized(value);
@@ -53,7 +54,7 @@ export function WindowControls() {
     };
   }, []);
 
-  const controls = window.graphCraft.windowControls;
+  const controls = desktopGateway().windowControls;
 
   return (
     <div

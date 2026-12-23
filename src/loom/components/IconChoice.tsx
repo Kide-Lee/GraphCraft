@@ -13,6 +13,7 @@ import { Icon } from '../Icon';
 import { isAbsolutePath, joinPath, normalizePath, relativePath, toForwardSlashes } from '../paths';
 import { useT } from '../i18n';
 import { Button, Segmented } from '../ui';
+import { optionalDesktopGateway } from '../../application/ports/desktopGateway';
 import './icon-picker.css';
 // 模式切换复用 Segmented，其样式定义在设置面板样式表里；图标选择器可能在
 // 设置面板打开前就出现，这里显式引入，保证分段控件有完整外观与选中态。
@@ -444,7 +445,7 @@ export function IconPicker({
 
   const pickFile = async () => {
     try {
-      const files = window.graphCraft?.files;
+      const files = optionalDesktopGateway()?.files;
       if (!files) return;
       const picked = await files.pickFile({
         title: t('选择图标文件'),

@@ -23,7 +23,7 @@ import type {
   TableState,
   Viewport,
 } from './types';
-import { elementRefKey } from './types';
+import { elementRefKey, isElementVisibleOnSheet, isTypeVisibleOnSheet } from './types';
 import {
   dictValueSpec,
   fieldLanguageCodes,
@@ -332,14 +332,14 @@ export function tableRect(table: TableState, type: EnumType | undefined): Rect {
 }
 
 /**
- * 当前页可见、且所在枚举类型允许作为卡片显示的（类型, 元素）列表。
+ * 当前页可见、且所在枚举类型在当前页显示的（类型, 元素）列表。
  * 顺序为 doc.types 顺序，其次为 sheet.visible 中的顺序；去重。
  */
 export function visibleElementRefs(doc: LoomDoc, sheet: SheetMeta): ElementRef[] {
   const refs: ElementRef[] = [];
   const seen = new Set<string>();
   for (const type of doc.types) {
-    if (!type.card) continue;
+    if (!isTypeVisibleOnSheet(sheet, type.name)) continue;
     const names = sheet.visible[type.name];
     if (!Array.isArray(names)) continue;
     for (const name of names) {
@@ -766,7 +766,7 @@ function sheetReferenceGroups(doc: LoomDoc, sheet: SheetMeta): SheetReferenceGro
 
   const visibleNames = new Map<string, Set<string>>();
   for (const type of doc.types) {
-    if (!type.card) continue;
+    if (!isTypeVisibleOnSheet(sheet, type.name)) continue;
     const set = new Set<string>();
     const names = sheet.visible[type.name];
     if (Array.isArray(names)) {
@@ -789,7 +789,13 @@ function sheetReferenceGroups(doc: LoomDoc, sheet: SheetMeta): SheetReferenceGro
   ): void => {
     if (!targetName) return;
     const targetEnum = typeByName.get(targetType);
-    if (!targetEnum || !targetEnum.card || !hasOwn(targetEnum.elements, targetName)) return;
+    if (
+      !targetEnum ||
+      !isTypeVisibleOnSheet(sheet, targetType) ||
+      !hasOwn(targetEnum.elements, targetName)
+    ) {
+      return;
+    }
     if (!visibleNames.get(holder.type)?.has(holder.name)) return;
     if (!visibleNames.get(targetType)?.has(targetName)) return;
     if (holder.type === targetType && holder.name === targetName) return;
@@ -806,7 +812,7 @@ function sheetReferenceGroups(doc: LoomDoc, sheet: SheetMeta): SheetReferenceGro
   };
 
   for (const type of doc.types) {
-    if (!type.card) continue;
+    if (!isTypeVisibleOnSheet(sheet, type.name)) continue;
     const visible = visibleNames.get(type.name);
     if (!visible) continue;
     for (const holderName of Object.keys(type.elements)) {
@@ -852,6 +858,102 @@ export function sheetArrows(doc: LoomDoc, sheet: SheetMeta): ReferenceArrow[] {
     });
   }
   return arrows;
+}
+
+export interface HiddenReferenceGroup {
+  /** 当前页可见、且引用了隐藏卡片的卡片。 */
+  holder: ElementRef;
+  /** 该卡片直接引用、类型仍正常显示但元素自身被隐藏的目标卡片（去重，保持发现顺序）。 */
+  targets: HiddenReferenceTarget[];
+}
+
+export interface HiddenReferenceTarget {
+  target: ElementRef;
+  /**
+   * 该引用在画布上正常连线的视觉朝向：
+   * - out：持有者 → 被隐藏目标（箭头指向目标一侧）；
+   * - in：被隐藏目标 → 持有者（箭头指回持有卡片一侧）。
+   */
+  direction: ReferenceDirection;
+}
+
+/**
+ * 收集当前页「可见卡片 → 当前页未显示的引用目标」分组，供卡片上的带圈数字入口使用。
+ *
+ * - 只看逻辑引用方向（持有字段的卡片 → 被引用元素），与箭头朝向设置无关；
+ * - 只统计「目标类型仍在本页显示、但元素自身被隐藏（眼睛 / 双击）」的元素；
+ *   整类卡片通过类型级显隐隐藏时，不进入带圈数字，也不存在点击数字恢复该类型卡片的路径；
+ * - 目标不存在、自引用、内联选项与非选择字段不计入；
+ * - 多语言字段沿用与可见箭头相同的去重规则（同一语言内的真实引用都算）。
+ */
+export function sheetHiddenReferenceGroups(doc: LoomDoc, sheet: SheetMeta): HiddenReferenceGroup[] {
+  const typeByName = new Map<string, EnumType>();
+  for (const type of doc.types) typeByName.set(type.name, type);
+
+  const visibleNames = new Map<string, Set<string>>();
+  for (const type of doc.types) {
+    if (!isTypeVisibleOnSheet(sheet, type.name)) continue;
+    const set = new Set<string>();
+    const names = sheet.visible[type.name];
+    if (Array.isArray(names)) {
+      for (const name of names) {
+        if (hasOwn(type.elements, name)) set.add(name);
+      }
+    }
+    visibleNames.set(type.name, set);
+  }
+  const isVisible = (ref: ElementRef): boolean =>
+    isTypeVisibleOnSheet(sheet, ref.type) && Boolean(visibleNames.get(ref.type)?.has(ref.name));
+
+  const groups = new Map<string, { holder: ElementRef; targets: HiddenReferenceTarget[]; seen: Set<string> }>();
+  for (const type of doc.types) {
+    if (!isTypeVisibleOnSheet(sheet, type.name)) continue;
+    const visible = visibleNames.get(type.name);
+    if (!visible) continue;
+    for (const holderName of visible) {
+      const holder: ElementRef = { type: type.name, name: holderName };
+      const element = type.elements[holderName];
+      if (!element) continue;
+      const holderKey = elementRefKey(holder);
+      for (const field of type.fields) {
+        if (!hasOwn(element.values, field.name)) continue;
+        const raw = element.values[field.name];
+        const seenInEarlierContexts = new Set<string>();
+        for (const contextRaw of fieldValueContexts(field, raw, doc)) {
+          const signaturesThisContext = new Set<string>();
+          for (const ref of collectPlainFieldReferences(field, contextRaw)) {
+            const signature = `${ref.kind}\u0000${ref.targetType}\u0000${ref.targetName}`;
+            if (seenInEarlierContexts.has(signature)) continue;
+            signaturesThisContext.add(signature);
+            if (!ref.targetName) continue;
+            const targetType = typeByName.get(ref.targetType);
+            if (!targetType || !hasOwn(targetType.elements, ref.targetName)) continue;
+            if (holder.type === ref.targetType && holder.name === ref.targetName) continue;
+            const target: ElementRef = { type: ref.targetType, name: ref.targetName };
+            // 类型级隐藏是用户对整个枚举类型卡片的显隐选择：既不计入带圈数字，
+            // 也不能通过点击数字被恢复；只收集类型可见时的元素级隐藏。
+            if (!isTypeVisibleOnSheet(sheet, target.type)) continue;
+            if (isVisible(target)) continue;
+            const targetKey = elementRefKey(target);
+            let group = groups.get(holderKey);
+            if (!group) {
+              group = { holder, targets: [], seen: new Set<string>() };
+              groups.set(holderKey, group);
+            }
+            if (group.seen.has(targetKey)) continue;
+            group.seen.add(targetKey);
+            group.targets.push({ target, direction: ref.direction });
+          }
+          for (const signature of signaturesThisContext) seenInEarlierContexts.add(signature);
+        }
+      }
+    }
+  }
+  const result: HiddenReferenceGroup[] = [];
+  for (const group of groups.values()) {
+    if (group.targets.length > 0) result.push({ holder: group.holder, targets: group.targets });
+  }
+  return result;
 }
 
 /* ── 自动布局 ─────────────────────────────────────────────── */
@@ -913,7 +1015,7 @@ function stronglyConnectedComponents(
 }
 
 /**
- * 只排当前页可见卡片（card=true），按视觉引用箭头方向分层；有环用 SCC 缩点。
+ * 只排当前页可见卡片（类型在本页显示且元素可见），按视觉引用箭头方向分层；有环用 SCC 缩点。
  *
  * - 返回 positions（不修改 sheet）。
  * - 所有可见卡片都会得到位置，互不重叠、无 NaN。
