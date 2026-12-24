@@ -11,7 +11,9 @@ import {
   isElementVisibleOnSheet,
   isTypeVisibleOnSheet,
   sameElementRef,
+  type AnchorPoint,
   type AmbiguousPair,
+  type ArrowAnchors,
   type ArraySpec,
   type CardStyle,
   type DecimalSpec,
@@ -104,6 +106,14 @@ import {
 } from './schema';
 import { normalizeColor } from './color';
 import { isAbsolutePath, joinPath, normalizePath, relativePath, toForwardSlashes } from './paths';
+import {
+  clampAnchorToRect,
+  docReferenceArrowEndpoints,
+  elementRect,
+  normalizeArrowAnchors,
+  sameArrowAnchors,
+  type ReferenceArrowEndpoints,
+} from './geometry';
 
 /* ── 通用小工具 ───────────────────────────────────────────── */
 
@@ -228,6 +238,39 @@ function requireElement(doc: LoomDoc, ref: ElementRef): { type: EnumType; elemen
   return { type, element };
 }
 
+/** 改名后迁移每页 arrowAnchors 的箭头 id；语义未变的 key 保持原对象引用。 */
+function migrateArrowAnchorKeys(
+  anchors: ArrowAnchors | undefined,
+  mapId: (arrowId: string) => string,
+): ArrowAnchors | undefined {
+  if (!anchors) return undefined;
+  let changed = false;
+  const next: ArrowAnchors = {};
+  for (const [arrowId, pair] of Object.entries(anchors)) {
+    const nextId = mapId(arrowId);
+    if (nextId !== arrowId) changed = true;
+    if (!hasOwnKey(next, nextId)) {
+      next[nextId] = pair;
+    } else {
+      next[nextId] = { ...next[nextId], ...pair };
+      changed = true;
+    }
+  }
+  return changed ? next : anchors;
+}
+
+/** 依据旧文档的逻辑箭头端点映射，把改名 / 类型改名前的 arrow id 映射到新 id。 */
+function remapArrowIdsByEndpoints(
+  endpoints: Map<string, ReferenceArrowEndpoints>,
+  mapRef: (ref: ElementRef) => ElementRef,
+): (arrowId: string) => string {
+  const mapping = new Map<string, string>();
+  for (const [arrowId, pair] of endpoints) {
+    mapping.set(arrowId, `${elementRefKey(mapRef(pair.from))}>${elementRefKey(mapRef(pair.to))}`);
+  }
+  return (arrowId: string) => mapping.get(arrowId) ?? arrowId;
+}
+
 /* ── 可见性 / 位置 / 表格移动 ─────────────────────────────── */
 
 export function setElementVisible(
@@ -320,6 +363,46 @@ export function moveElements(state: EditorSnapshot, sheetId: string, updates: El
     }
     if (!changed) return sheet;
     return { ...sheet, positions: nextPositions };
+  });
+}
+
+/**
+ * 移动某条引用连线一端的自由出入点（只改当前页 `arrowAnchors`，不碰业务字段）。
+ * 坐标与 side 经合法性校验并保留两位小数；未变化时返回原状态。
+ */
+export function moveArrowAnchor(
+  state: EditorSnapshot,
+  sheetId: string,
+  arrowId: string,
+  end: 'source' | 'target',
+  anchor: AnchorPoint,
+): EditorSnapshot {
+  requireSheet(state, sheetId);
+  if (!arrowId || (end !== 'source' && end !== 'target')) return state;
+  const normalized = normalizeArrowAnchors({ [arrowId]: { [end]: anchor } })?.[arrowId]?.[end];
+  if (!normalized) return state;
+  const rounded: AnchorPoint = {
+    x: Math.round(normalized.x * 100) / 100,
+    y: Math.round(normalized.y * 100) / 100,
+    side: normalized.side,
+  };
+  return updateSheet(state, sheetId, (sheet) => {
+    const currentAnchors: ArrowAnchors = sheet.arrowAnchors ?? {};
+    const currentPair = currentAnchors[arrowId] ?? {};
+    const previous = currentPair[end];
+    if (
+      previous &&
+      previous.x === rounded.x &&
+      previous.y === rounded.y &&
+      previous.side === rounded.side
+    ) {
+      return sheet;
+    }
+    const nextAnchors: ArrowAnchors = {
+      ...currentAnchors,
+      [arrowId]: { ...currentPair, [end]: rounded },
+    };
+    return { ...sheet, arrowAnchors: nextAnchors };
   });
 }
 
@@ -582,6 +665,12 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
   if (validation) throw new LoomError(validation);
   if (nextName === from) return { state };
 
+  // 锚点 key 里带元素名：在 reconcile 剪枝前把所有页的 old arrow id 迁移到新名字。
+  const arrowEndpoints = docReferenceArrowEndpoints(state.doc);
+  const mapArrowId = remapArrowIdsByEndpoints(arrowEndpoints, (ref) =>
+    ref.type === typeName && ref.name === from ? { ...ref, name: nextName } : ref,
+  );
+
   const nextTypes = state.doc.types.map((type) => {
     const nextFields = type.fields.map((field) => migrateFieldSchemaForElementRename(field, typeName, from, nextName));
     let nextElements = type.elements;
@@ -676,7 +765,15 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
       }
       return changed ? { ...table, rowOrder, hiddenRows, ...(rowHeights ? { rowHeights } : {}) } : table;
     });
-    if (nextVisibleNames === visibleNames && nextPositions === sheet.positions && nextTables === sheet.tables) {
+    const nextArrowAnchors = sheet.arrowAnchors
+      ? migrateArrowAnchorKeys(sheet.arrowAnchors, mapArrowId)
+      : sheet.arrowAnchors;
+    if (
+      nextVisibleNames === visibleNames &&
+      nextPositions === sheet.positions &&
+      nextTables === sheet.tables &&
+      nextArrowAnchors === sheet.arrowAnchors
+    ) {
       return sheet;
     }
     return {
@@ -684,6 +781,7 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
       visible: nextVisibleNames === visibleNames ? sheet.visible : { ...sheet.visible, [typeName]: nextVisibleNames },
       positions: nextPositions,
       tables: nextTables,
+      ...(nextArrowAnchors !== sheet.arrowAnchors ? { arrowAnchors: nextArrowAnchors } : {}),
     };
   });
 
@@ -1334,6 +1432,22 @@ function removeEnumTargetValue(spec: EnumSpec, raw: unknown, targetName: string)
   return raw === targetName ? '' : raw;
 }
 
+function removeArrowAnchors(state: EditorSnapshot, arrowId: string): EditorSnapshot {
+  let changed = false;
+  const sheets = state.layout.sheets.map((sheet) => {
+    if (!sheet.arrowAnchors || !hasOwnKey(sheet.arrowAnchors, arrowId)) return sheet;
+    const next: ArrowAnchors = { ...sheet.arrowAnchors };
+    delete next[arrowId];
+    changed = true;
+    if (Object.keys(next).length > 0) return { ...sheet, arrowAnchors: next };
+    const rest: SheetMeta = { ...sheet };
+    delete rest.arrowAnchors;
+    return rest;
+  });
+  if (!changed) return state;
+  return { ...state, layout: { ...state.layout, sheets } };
+}
+
 /**
  * 删除画布上一条引用连线（箭头）对应的逻辑引用。
  *
@@ -1344,6 +1458,7 @@ function removeEnumTargetValue(spec: EnumSpec, raw: unknown, targetName: string)
  * - dict-key：删除对应字典键（连同其值）；
  * - dict-value：把字典值选择字段里指向该项的值清掉 / 移除该项；
  * 多语言字段逐语言处理；其余字段、元素与位置保持不变。
+ * 成功移除后同时清理各页中该箭头 id 的自由出入点。
  */
 export function removeReferenceArrow(state: EditorSnapshot, arrow: ReferenceArrow): MutationResult {
   const holder = arrow.direction === 'out' ? arrow.from : arrow.to;
@@ -1438,7 +1553,8 @@ export function removeReferenceArrow(state: EditorSnapshot, arrow: ReferenceArro
   } else {
     nextValue = removeInPlainContext(raw);
   }
-  return setFieldValue(state, holder, arrow.field, nextValue);
+  const result = setFieldValue(state, holder, arrow.field, nextValue);
+  return { ...result, state: removeArrowAnchors(result.state, arrow.id) };
 }
 
 /* ── 选择类型增删改 ───────────────────────────────────────── */
@@ -2208,6 +2324,14 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
     type.name === nextName ? { ...type, cardFields: cardFields.length ? cardFields : [] } : type,
   );
 
+  // 类型改名同样会改变 arrow id 里的端点类型名：在 reconcile 剪枝前先迁移各页锚点 key。
+  const typeRenameEndpoints = nextName !== typeName ? docReferenceArrowEndpoints(state.doc) : null;
+  const mapTypeArrowId = typeRenameEndpoints
+    ? remapArrowIdsByEndpoints(typeRenameEndpoints, (ref) =>
+        ref.type === typeName ? { ...ref, type: nextName } : ref,
+      )
+    : null;
+
   // 4. 更新所有页 / 表格：类型改名 + 字段改名。
   const renamedTypes = new Map<string, string>();
   if (nextName !== typeName) renamedTypes.set(typeName, nextName);
@@ -2252,15 +2376,27 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
         ...(columnWidths ? { columnWidths } : {}),
       };
     });
+    const arrowAnchors =
+      mapTypeArrowId && sheet.arrowAnchors
+        ? migrateArrowAnchorKeys(sheet.arrowAnchors, mapTypeArrowId)
+        : sheet.arrowAnchors;
     if (
       hiddenTypes === sheet.hiddenTypes &&
       visible === sheet.visible &&
       positions === sheet.positions &&
-      tables === sheet.tables
+      tables === sheet.tables &&
+      arrowAnchors === sheet.arrowAnchors
     ) {
       return sheet;
     }
-    return { ...sheet, hiddenTypes, visible, positions, tables };
+    return {
+      ...sheet,
+      hiddenTypes,
+      visible,
+      positions,
+      tables,
+      ...(arrowAnchors !== sheet.arrowAnchors ? { arrowAnchors } : {}),
+    };
   });
 
   let nextUi = state.layout.ui;
@@ -4519,6 +4655,8 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
     changed = true;
   }
   const typeMap = new Map(doc.types.map((type) => [type.name, type]));
+  const docArrowEndpoints = docReferenceArrowEndpoints(doc);
+  const validArrowIds = new Set(docArrowEndpoints.keys());
 
   const usedSheetIds = new Set<string>();
   let sheets = (Array.isArray(state.layout.sheets) ? state.layout.sheets : []).map((rawSheet) => {
@@ -4581,7 +4719,36 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       const reconciled = reconcileTable(candidate, type);
       if (reconciled) tables.push(reconciled);
     }
-    const sheet: SheetMeta = { id, name, hiddenTypes, visible, positions, tables };
+    const provisionalSheet: SheetMeta = { id, name, hiddenTypes, visible, positions, tables };
+    const rawArrowAnchors = (raw as { arrowAnchors?: unknown }).arrowAnchors;
+    const normalizedArrowAnchors = normalizeArrowAnchors(
+      rawArrowAnchors,
+      validArrowIds,
+      (arrowId, end, anchor) => {
+        const endpoints = docArrowEndpoints.get(arrowId);
+        if (!endpoints) return undefined;
+        const ref = end === 'source' ? endpoints.from : endpoints.to;
+        const type = typeMap.get(ref.type);
+        if (!type) return undefined;
+        const rect = elementRect(provisionalSheet, type, ref.name);
+        // 无位置（未布局的隐藏卡片）时保留形状合法锚点；一旦有实际 rect 就强制吸附夹紧。
+        if (!rect) return anchor;
+        return clampAnchorToRect(anchor, rect);
+      },
+    );
+    const arrowAnchors: ArrowAnchors | undefined =
+      normalizedArrowAnchors !== undefined && sameArrowAnchors(normalizedArrowAnchors, rawArrowAnchors)
+        ? (rawArrowAnchors as ArrowAnchors)
+        : normalizedArrowAnchors;
+    const sheet: SheetMeta = {
+      id,
+      name,
+      hiddenTypes,
+      visible,
+      positions,
+      tables,
+      ...(arrowAnchors !== undefined ? { arrowAnchors } : {}),
+    };
     const rawHiddenTypes = (raw as { hiddenTypes?: unknown }).hiddenTypes;
     if (
       id !== raw.id ||
@@ -4592,7 +4759,8 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       visible !== raw.visible ||
       positions !== raw.positions ||
       tables.length !== rawTables.length ||
-      tables.some((table, index) => table !== rawTables[index])
+      tables.some((table, index) => table !== rawTables[index]) ||
+      arrowAnchors !== rawArrowAnchors
     ) {
       changed = true;
     }

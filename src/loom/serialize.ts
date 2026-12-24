@@ -13,6 +13,7 @@
 
 import {
   LoomError,
+  type ArrowAnchors,
   type EditorSnapshot,
   type EnumType,
   type FieldDef,
@@ -45,6 +46,13 @@ import {
   reconcileEditor,
   uid,
 } from './document';
+import {
+  cardSize,
+  clampAnchorToRect,
+  docReferenceArrowEndpoints,
+  normalizeArrowAnchors,
+  validateArrowAnchorShape,
+} from './geometry';
 
 /** 工程文件标识与版本。 */
 export const PROJECT_FORMAT = 'recipe-loom';
@@ -222,7 +230,7 @@ function serializeViewport(viewport: Viewport | undefined): Record<string, numbe
   return { x: x ?? 0, y: y ?? 0, zoom: zoom !== undefined && zoom > 0 ? zoom : 1 };
 }
 
-function serializeSheet(sheet: SheetMeta, view: ViewState): Record<string, unknown> {
+function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record<string, unknown> {
   const visible: Record<string, string[]> = {};
   if (isPlainObject(sheet.visible)) {
     for (const [typeName, names] of Object.entries(sheet.visible)) {
@@ -266,7 +274,7 @@ function serializeSheet(sheet: SheetMeta, view: ViewState): Record<string, unkno
     }
     return out;
   });
-  return {
+  const sheetOut: Record<string, unknown> = {
     id: sheet.id,
     name: sheet.name,
     hiddenTypes: Array.isArray(sheet.hiddenTypes) ? sheet.hiddenTypes.slice() : [],
@@ -275,6 +283,26 @@ function serializeSheet(sheet: SheetMeta, view: ViewState): Record<string, unkno
     positions,
     tables,
   };
+  const arrowEndpoints = docReferenceArrowEndpoints(doc);
+  const validArrowIds = new Set(arrowEndpoints.keys());
+  const typeByName = new Map(doc.types.map((type) => [type.name, type]));
+  const arrowAnchors = normalizeArrowAnchors(
+    (sheet as { arrowAnchors?: unknown }).arrowAnchors,
+    validArrowIds,
+    (arrowId, end, anchor) => {
+      const endpoints = arrowEndpoints.get(arrowId);
+      if (!endpoints) return undefined;
+      const ref = end === 'source' ? endpoints.from : endpoints.to;
+      const type = typeByName.get(ref.type);
+      if (!type) return undefined;
+      const point = sheet.positions[ref.type]?.[ref.name];
+      if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return anchor;
+      const size = cardSize(type);
+      return clampAnchorToRect(anchor, { x: point.x, y: point.y, w: size.w, h: size.h });
+    },
+  );
+  if (arrowAnchors) sheetOut.arrowAnchors = arrowAnchors;
+  return sheetOut;
 }
 
 /**
@@ -322,7 +350,7 @@ export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record
   }
 
   const sheets = snapshot.layout.sheets;
-  const sheetsOut = sheets.map((sheet) => serializeSheet(sheet, view));
+  const sheetsOut = sheets.map((sheet) => serializeSheet(sheet, view, doc));
   // 显式的类型 / 元素顺序元数据：JSON 对象中纯数字键会被引擎提前排序，
   // 因此顺序必须单独记录在 editor 里，解析时据此恢复业务数据的顺序。
   const orderOut = {
@@ -380,6 +408,32 @@ function sanitizeViewport(raw: unknown): Viewport {
 
 function badProject(detail: string): never {
   throw new LoomError(`不是 GraphCraft 工程文件：${detail}`);
+}
+
+/** 原始文件里的连线自由出入点：结构必须合法，非法结构直接报 badProject。 */
+function validateArrowAnchorsShape(raw: unknown, label: string): void {
+  if (raw === undefined) return;
+  if (!isPlainObject(raw)) badProject(`${label}的 arrowAnchors 必须是对象`);
+  for (const [arrowId, rawPair] of Object.entries(raw)) {
+    if (!arrowId) badProject(`${label}的 arrowAnchors 不能包含空箭头 id`);
+    if (!isPlainObject(rawPair)) badProject(`${label}的 arrowAnchors「${arrowId}」必须是对象`);
+    const pairKeys = Object.keys(rawPair);
+    if (pairKeys.length === 0) {
+      badProject(`${label}的 arrowAnchors「${arrowId}」至少需要包含 source 或 target`);
+    }
+    for (const key of pairKeys) {
+      if (key !== 'source' && key !== 'target') {
+        badProject(`${label}的 arrowAnchors「${arrowId}」包含未知键「${key}」`);
+      }
+    }
+    for (const end of ['source', 'target'] as const) {
+      if (!Object.prototype.hasOwnProperty.call(rawPair, end)) continue;
+      const result = validateArrowAnchorShape(rawPair[end]);
+      if (!result.ok) {
+        badProject(`${label}的 arrowAnchors「${arrowId}.${end}」${result.reason}`);
+      }
+    }
+  }
 }
 
 /** 名称 / 键必须是字符串；JSON 里的数字值（整数、小数）不允许充当名称。 */
@@ -628,6 +682,9 @@ export function parseProject(raw: unknown): ImportedProject {
       }
       assertNameStringArray(entry.hiddenTypes, `第 ${sheetIndex + 1} 个标签页 hiddenTypes`);
     }
+    if (entry.arrowAnchors !== undefined) {
+      validateArrowAnchorsShape(entry.arrowAnchors, `第 ${sheetIndex + 1} 个标签页`);
+    }
     if (!Array.isArray(entry.tables)) return;
     entry.tables.forEach((table, tableIndex) => {
       if (!isPlainObject(table)) badProject(`第 ${sheetIndex + 1} 个标签页第 ${tableIndex + 1} 张表格必须是对象`);
@@ -670,6 +727,9 @@ export function parseProject(raw: unknown): ImportedProject {
       tables: (Array.isArray(source.tables)
         ? source.tables.map(migrateTableColumns)
         : source.tables) as TableState[],
+      ...(source.arrowAnchors !== undefined
+        ? { arrowAnchors: source.arrowAnchors as ArrowAnchors }
+        : {}),
     } as SheetMeta;
   });
 

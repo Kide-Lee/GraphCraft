@@ -276,27 +276,7 @@
 }
 
 /* ── 引用箭头 ─────────────────────────────────────────────── */
-.loom-arrows-svg {
-  position: absolute;
-  z-index: 0;
-  overflow: visible;
-  pointer-events: none;
-}
-
-.loom-arrow-line {
-  opacity: 0.62;
-}
-
-.loom-arrow-head {
-  opacity: 0.82;
-}
-
-.loom-arrow-group.is-selected .loom-arrow-line,
-.loom-arrow-group.is-selected .loom-arrow-head {
-  opacity: 1;
-}
-
-/* 连线命中带：透明粗描边只负责鼠标命中，视觉仍由 .loom-arrow-line 呈现。 */
+/* 线 / 箭头 / 标签 / 手柄皮肤见 edge.css；这里只保留命中带。 */
 .loom-arrow-hit {
   pointer-events: stroke;
   cursor: pointer;
@@ -372,36 +352,6 @@
   border-bottom: 4px solid transparent;
   border-left: 6px solid color-mix(in srgb, var(--gc-accent) 80%, transparent);
   transform: translateY(-50%);
-}
-
-.loom-arrow-labels {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: 1;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-}
-
-.loom-arrow-label {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 18px;
-  padding: 0 6px;
-  border: 1px solid color-mix(in srgb, var(--arrow-color, #c8f36b) 44%, transparent);
-  border-radius: 999px;
-  background: rgba(13, 17, 24, 0.92);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
-  color: #e8edf5;
-  font-size: var(--gc-font-hint);
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  white-space: nowrap;
-  transform: translate(-50%, -50%);
 }
 
 /* ── 表格事件边界 ─────────────────────────────────────────
@@ -701,21 +651,6 @@ html[data-theme='light'] .loom-el-field-value {
   color: #263140;
 }
 
-html[data-theme='light'] .loom-arrow-line {
-  opacity: 0.72;
-}
-
-html[data-theme='light'] .loom-arrow-labels {
-  filter: saturate(1.15) brightness(0.9);
-}
-
-html[data-theme='light'] .loom-arrow-label {
-  border-color: color-mix(in srgb, var(--arrow-color, #8fbd3c) 50%, #68798c);
-  background: rgba(255, 253, 249, 0.96);
-  box-shadow: 0 3px 9px rgba(40, 48, 64, 0.16);
-  color: #263140;
-}
-
 html[data-theme='light'] .loom-menu {
   border-color: var(--gc-border-subtle);
   background: #fffdf9;
@@ -787,22 +722,4 @@ html[data-theme='light'] .loom-connect-dot {
 
 .loom-el-field-value {
   font-size: var(--gc-font-body);
-}
-
-.loom-arrow-line {
-  opacity: 0.74;
-}
-
-.loom-arrow-head {
-  opacity: 0.94;
-}
-
-.loom-arrow-label {
-  height: 20px;
-  padding: 0 7px;
-  font-size: var(--gc-font-hint);
-}
-
-html[data-theme='light'] .loom-arrow-line {
-  opacity: 0.82;
 }

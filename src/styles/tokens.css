@@ -58,6 +58,10 @@
   --gc-minimap-selected: #ffffff;
   --gc-port-surface: #0f141c;
   --gc-port-ring: rgba(10, 13, 18, 0.8);
+  /* 连线画布：浅色下略微压低高饱和调色板，深色保持原色。 */
+  --gc-edge-canvas-filter: none;
+  --gc-edge-label-bg: rgba(13, 17, 24, 0.94);
+  --gc-edge-label-fg: #e8edf5;
 
   /* 基础焦点环：全局 :focus-visible 与组件（按钮 / 表格图标 / 图标搜索框）
      统一取这一个颜色，避免各处各写一条 rgba。深色下沿用的就是原先
@@ -132,6 +136,9 @@
   --gc-minimap-selected: #1b2634;
   --gc-port-surface: #fffefb;
   --gc-port-ring: rgba(24, 35, 52, 0.3);
+  --gc-edge-canvas-filter: saturate(1.25) brightness(0.82) contrast(1.04);
+  --gc-edge-label-bg: rgba(255, 253, 249, 0.96);
+  --gc-edge-label-fg: #263140;
   /* 浅色焦点环：#f6f3ec 上 5.32:1、白底 5.75:1（非文本对比度要求 3:1）。 */
   --gc-focus-outline: rgba(70, 91, 49, 0.9);
   --gc-focus-ring: 0 0 0 2px rgba(70, 91, 49, 0.8);

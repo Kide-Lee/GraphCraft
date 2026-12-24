@@ -1,4 +1,5 @@
 import {
+  Fragment,
   lazy,
   Suspense,
   useEffect,
@@ -10,6 +11,7 @@ import {
   type ReactNode,
 } from 'react';
 import type {
+  AnchorPoint,
   CommitResult,
   ElementPositionUpdate,
   ElementRef,
@@ -36,18 +38,21 @@ import {
   clampZoom,
   computeArrowGeometry,
   elementRect,
+  nearestAnchorOnRect,
   sheetHiddenReferenceLinks,
   sheetArrows,
   tableRect,
   visibleElementRefs,
   type ArrowGeometry,
 } from '../geometry';
-import { getType, typeColor } from '../schema';
+import { describeEdge, edgeStringHash, type EdgePresentation } from '../edgePresentation';
+import { getType } from '../schema';
 import { useT } from '../i18n';
 import { CreateMenu } from './CreateMenu';
 import { ElementCard } from './ElementCard';
 import { ReferenceChooser } from './ReferenceChooser';
 import './canvas.css';
+import './edge.css';
 
 const TableCard = lazy(() =>
   import('./TableCard').then((module) => ({ default: module.TableCard })),
@@ -59,14 +64,17 @@ export interface CanvasProps {
   viewport: Viewport;
   selection: ElementRef[];
   selectedTableIds: string[];
+  selectedArrowId: string | null;
   onViewportChange(next: Viewport): void;
   onSelectElements(refs: ElementRef[], mode: 'replace' | 'add' | 'toggle'): void;
   onMarqueeSelect(refs: ElementRef[], tableIds: string[]): void;
   onSelectTable(tableId: string | null, mode?: 'replace' | 'toggle'): void;
+  onSelectArrow(id: string | null): void;
   onClearSelection(): void;
   onBeginTransient(): void;
   onMoveElements(updates: ElementPositionUpdate[]): void;
   onMoveTable(tableId: string, x: number, y: number): void;
+  onMoveArrowAnchor(arrowId: string, end: 'source' | 'target', anchor: AnchorPoint): void;
   onEndTransient(): void;
   onApplyReferenceWrite(write: ReferenceWrite): CommitResult;
   onRequestCreateElement(typeName: string, world: Point): void;
@@ -110,8 +118,33 @@ const PAN_SPEED = 720;
 const DRAG_THRESHOLD = 3;
 /** 同一对卡片双向都有引用时，两条曲线各自偏移的世界坐标像素。 */
 const ARROW_ROUTING_OFFSET = 18;
-/** 低于此缩放时隐藏箭头标签，避免小比例下文字拥挤。 */
-const ARROW_LABEL_MIN_ZOOM = 0.42;
+/** 旧版连线皮肤的最小缩放：标签 0.52、流光 0.62、自由端点手柄 0.40。 */
+const ARROW_LABEL_MIN_ZOOM = 0.52;
+const ARROW_FLOW_MIN_ZOOM = 0.62;
+const ARROW_HANDLE_MIN_ZOOM = 0.4;
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update = () => setReduced(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return reduced;
+}
+
+/** 连线标签碰撞盒宽度估算：11px 字号、左右 padding 16 + 圆点 5 + 间隙 5，不低于旧 112px。 */
+function estimateLabelWidth(text: string): number {
+  let width = 16 + 5 + 5;
+  for (const ch of Array.from(text)) {
+    const code = ch.codePointAt(0) ?? 0;
+    width += code > 0x2e7f ? 11 : 6.5;
+  }
+  return Math.max(112, Math.ceil(width));
+}
 
 function hasOwn(target: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(target, key);
@@ -154,17 +187,6 @@ function hasScrollableAncestor(target: EventTarget | null, stopAt: HTMLElement |
     el = el.parentElement;
   }
   return false;
-}
-
-/** 箭头头部三角形：在终点处按 endAngle 反推底边两点。 */
-function arrowHeadPoints(end: Point, angle: number, size = 7): string {
-  const back = angle + Math.PI;
-  const spread = 0.46;
-  const p1x = end.x + Math.cos(back + spread) * size;
-  const p1y = end.y + Math.sin(back + spread) * size;
-  const p2x = end.x + Math.cos(back - spread) * size;
-  const p2y = end.y + Math.sin(back - spread) * size;
-  return `${roundHundredth(end.x)},${roundHundredth(end.y)} ${roundHundredth(p1x)},${roundHundredth(p1y)} ${roundHundredth(p2x)},${roundHundredth(p2y)}`;
 }
 
 function boundsOfPoints(points: Point[], pad: number): { x: number; y: number; w: number; h: number } | null {
@@ -255,9 +277,18 @@ interface CardView {
 
 interface ArrowView {
   arrow: ReferenceArrow;
+  presentation: EdgePresentation;
   geometry: ArrowGeometry;
   color: string;
   key: string;
+  safePathId: string;
+  fromRect: Rect;
+  toRect: Rect;
+  /** 两条卡片之间横向足够宽、标签不压其他可见卡片：常态也显示标签。 */
+  wideLabel: boolean;
+  flowDuration: string;
+  flowBeginPrimary: string;
+  flowBeginSecondary: string;
 }
 
 interface CollapsedIndicatorView {
@@ -277,14 +308,17 @@ export function Canvas({
   viewport,
   selection,
   selectedTableIds,
+  selectedArrowId,
   onViewportChange,
   onSelectElements,
   onMarqueeSelect,
   onSelectTable,
+  onSelectArrow,
   onClearSelection,
   onBeginTransient,
   onMoveElements,
   onMoveTable,
+  onMoveArrowAnchor,
   onEndTransient,
   onApplyReferenceWrite,
   onRequestCreateElement,
@@ -328,10 +362,12 @@ export function Canvas({
     onSelectElements,
     onMarqueeSelect,
     onSelectTable,
+    onSelectArrow,
     onClearSelection,
     onBeginTransient,
     onMoveElements,
     onMoveTable,
+    onMoveArrowAnchor,
     onEndTransient,
     onApplyReferenceWrite,
     onRequestCreateElement,
@@ -353,10 +389,12 @@ export function Canvas({
     onSelectElements,
     onMarqueeSelect,
     onSelectTable,
+    onSelectArrow,
     onClearSelection,
     onBeginTransient,
     onMoveElements,
     onMoveTable,
+    onMoveArrowAnchor,
     onEndTransient,
     onApplyReferenceWrite,
     onRequestCreateElement,
@@ -383,8 +421,6 @@ export function Canvas({
   const [connect, setConnect] = useState<{ source: ElementRef; point: Point; target: ElementRef | null } | null>(
     null,
   );
-  /** 当前选中的引用连线 id（与箭头 id 同源：视觉起点 > 视觉终点）。 */
-  const [selectedArrowId, setSelectedArrowId] = useState<string | null>(null);
   const selectedArrowIdRef = useRef<string | null>(null);
   selectedArrowIdRef.current = selectedArrowId;
   const arrowViewsRef = useRef<ArrowView[]>([]);
@@ -437,7 +473,7 @@ export function Canvas({
       arrow: ReferenceArrow;
       fromRect: Rect;
       toRect: Rect;
-      toType: EnumType;
+      presentation: EdgePresentation;
     }> = [];
     for (const arrow of arrows) {
       const fromType = typeByName.get(arrow.from.type);
@@ -453,27 +489,65 @@ export function Canvas({
       const fromRect = elementRect(sheet, fromType, arrow.from.name);
       const toRect = elementRect(sheet, toType, arrow.to.name);
       if (!fromRect || !toRect) continue;
-      positioned.push({ arrow, fromRect, toRect, toType });
+      positioned.push({ arrow, fromRect, toRect, presentation: describeEdge(doc, arrow) });
     }
     const pairKeys = new Set(
       positioned.map((entry) => `${elementRefKey(entry.arrow.from)}>${elementRefKey(entry.arrow.to)}`),
     );
+    const cardBoxes = cardViews.map((card) => {
+      const size = cardSize(card.type);
+      return {
+        refKey: elementRefKey({ type: card.type.name, name: card.name }),
+        x: card.x,
+        y: card.y,
+        w: size.w,
+        h: size.h,
+      };
+    });
     const views: ArrowView[] = [];
-    for (const entry of positioned) {
-      const { arrow, fromRect, toRect, toType } = entry;
+    positioned.forEach((entry, index) => {
+      const { arrow, fromRect, toRect, presentation } = entry;
       const reverseKey = `${elementRefKey(arrow.to)}>${elementRefKey(arrow.from)}`;
+      const arrowAnchors = sheet.arrowAnchors;
+      const anchors = arrowAnchors && hasOwn(arrowAnchors, arrow.id) ? arrowAnchors[arrow.id] : undefined;
+      const customAnchors = anchors && (anchors.source || anchors.target) ? anchors : undefined;
       // 双向箭头必须传同一个正 offset：几何函数按线段方向应用偏移，同号会自动分居两侧。
-      const routingOffset = pairKeys.has(reverseKey) ? ARROW_ROUTING_OFFSET : 0;
-      const geometry = computeArrowGeometry(fromRect, toRect, routingOffset);
+      // 有自定义自由出入点时按显式锚点绘制，不再额外做 ±18 自动分居。
+      const routingOffset = !customAnchors && pairKeys.has(reverseKey) ? ARROW_ROUTING_OFFSET : 0;
+      const geometry = computeArrowGeometry(fromRect, toRect, routingOffset, customAnchors);
+      const fromKey = elementRefKey(arrow.from);
+      const toKey = elementRefKey(arrow.to);
+      const labelWidth = estimateLabelWidth(presentation.labelText);
+      const labelLeft = geometry.mid.x - labelWidth / 2;
+      const labelTop = geometry.mid.y - 16;
+      const labelOverlapsCard = cardBoxes.some((box) => {
+        if (box.refKey === fromKey || box.refKey === toKey) return false;
+        return (
+          labelLeft < box.x + box.w &&
+          labelLeft + labelWidth > box.x &&
+          labelTop < box.y + box.h &&
+          labelTop + 32 > box.y
+        );
+      });
+      const wideLabel = Math.abs(geometry.end.x - geometry.start.x) >= 140 && !labelOverlapsCard;
+      const hash = edgeStringHash(arrow.id);
       views.push({
         arrow,
+        presentation,
         geometry,
-        color: typeColor(arrow.to.type, toType.builtin),
+        color: presentation.color,
         key: `${arrow.id}\u0000${arrow.from.type}\u0000${arrow.from.name}\u0000${arrow.to.type}\u0000${arrow.to.name}`,
+        safePathId: `loom-edge-path-${index}`,
+        fromRect,
+        toRect,
+        wideLabel,
+        flowDuration: `${2.8 + (hash % 9) * 0.16}s`,
+        flowBeginPrimary: `-${(hash % 17) * 0.18}s`,
+        flowBeginSecondary: `-${((hash % 17) * 0.18 + 1.35).toFixed(2)}s`,
       });
-    }
+    });
     return views;
-  }, [doc, sheet, typeByName]);
+  }, [doc, sheet, typeByName, cardViews]);
 
   arrowViewsRef.current = arrowViews;
 
@@ -573,18 +647,6 @@ export function Canvas({
     return indicators;
   }, [cardViews, doc, sheet, typeByName]);
 
-  // 文档/页面变化后，已不存在的连线不能继续占着选择态。
-  useEffect(() => {
-    if (selectedArrowId && !arrowViews.some((view) => view.arrow.id === selectedArrowId)) {
-      setSelectedArrowId(null);
-    }
-  }, [arrowViews, selectedArrowId]);
-
-  // 选中卡片或表格时让连线选择自动让位（与“边缘点击清空卡片选择”互补）。
-  useEffect(() => {
-    if (selection.length > 0 || selectedTableIds.length > 0) setSelectedArrowId(null);
-  }, [selection, selectedTableIds]);
-
   const arrowBounds = useMemo(() => {
     if (!arrowViews.length) return null;
     const points: Point[] = [];
@@ -593,43 +655,6 @@ export function Canvas({
     }
     return boundsOfPoints(points, 220);
   }, [arrowViews]);
-
-  /**
-   * 箭头标签简单避让：标签按世界坐标定位、再反向缩放到屏幕字号。
-   * 先粗算其世界尺寸，碰撞时沿纵向交替上下错开，避免示例图里
-   * 「×1 / ×2」挤成「×1 2」那样叠在一起。
-   */
-  const arrowLabels = useMemo(() => {
-    const placed: Rect[] = [];
-    const zoom = Math.max(0.05, viewport.zoom);
-    const labels: Array<{ view: ArrowView; point: Point }> = [];
-    for (const view of arrowViews) {
-      const text = view.arrow.label;
-      if (!text) continue;
-      const w = (text.length * 7 + 16) / zoom;
-      const h = 20 / zoom;
-      let point = { ...view.geometry.label };
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const rect = { x: point.x - w / 2, y: point.y - h / 2, w, h };
-        const collides = placed.some(
-          (other) =>
-            rect.x < other.x + other.w &&
-            rect.x + rect.w > other.x &&
-            rect.y < other.y + other.h &&
-            rect.y + rect.h > other.y,
-        );
-        if (!collides) {
-          placed.push(rect);
-          break;
-        }
-        const step = Math.ceil((attempt + 1) / 2);
-        const direction = attempt % 2 === 0 ? 1 : -1;
-        point = { x: point.x, y: point.y + direction * step * (h + 4) };
-      }
-      labels.push({ view, point });
-    }
-    return labels;
-  }, [arrowViews, viewport.zoom]);
 
   const selectedKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -661,9 +686,15 @@ export function Canvas({
   const worldStyle: CSSProperties = {
     transform: `translate(${vx}px, ${vy}px) scale(${vz})`,
   };
+  const reducedMotion = usePrefersReducedMotion();
   const showArrowLabels = vz >= ARROW_LABEL_MIN_ZOOM;
-  // 标签在被 scale 的世界层里，反向缩放保持屏幕字号恒定，缩小时仍可读。
-  const labelScale = 1 / vz;
+  const showArrowFlow = vz >= ARROW_FLOW_MIN_ZOOM && !reducedMotion;
+  const showArrowHandles = vz >= ARROW_HANDLE_MIN_ZOOM;
+  // 旧版标签规则：宽线（横向间距 >=140 且标签盒不压其他可见卡片）常态显示；
+  // 窄线或可能被遮挡的线只在其被选中时显示。
+  const labeledArrowViews = showArrowLabels
+    ? arrowViews.filter((view) => view.wideLabel || view.arrow.id === selectedArrowId)
+    : [];
 
   const rootClasses = [
     'canvas-root',
@@ -679,6 +710,22 @@ export function Canvas({
   const closeFloating = () => {
     setCreateMenu(null);
     setChooser(null);
+  };
+
+  /** 激活一条连线的选择（点 hit / 点标签 / 键盘激活 / 点击手柄共用，幂等）。 */
+  const activateArrow = (view: ArrowView) => {
+    const arrowId = view.arrow.id;
+    if (
+      selectedArrowIdRef.current === arrowId &&
+      selectionRef.current.length === 0 &&
+      selectedTableIdsRef.current.length === 0
+    ) {
+      return;
+    }
+    closeFloating();
+    handlersRef.current.onClearSelection();
+    selectedArrowIdRef.current = arrowId;
+    handlersRef.current.onSelectArrow(arrowId);
   };
 
   const clientToRoot = (clientX: number, clientY: number): Point => {
@@ -763,13 +810,23 @@ export function Canvas({
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      // 模态对话框或侧栏设置面板打开时画布快捷键（Esc / Delete / Space / WASD 等）全部让位，
+      // 尤其不能让选中有连线时的 Esc 抢先清连线而不关帮助 / 设置 / 插件等模态/面板。
+      // 设置面板根是 aside.settings-panel[data-testid="settings-panel"]，没有 aria-modal。
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[aria-modal="true"], .settings-panel, [data-testid="settings-panel"]')
+      ) {
+        return;
+      }
       // 选中连线时：Delete / Backspace 删除这条连线的逻辑引用，Esc 取消选择。
       if (selectedArrowIdRef.current && !isEditableTarget(event.target)) {
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
           event.stopImmediatePropagation();
-          setSelectedArrowId(null);
+          selectedArrowIdRef.current = null;
+          handlersRef.current.onSelectArrow(null);
           return;
         }
         if (
@@ -785,7 +842,8 @@ export function Canvas({
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation();
-            setSelectedArrowId(null);
+            selectedArrowIdRef.current = null;
+            handlersRef.current.onSelectArrow(null);
             handlersRef.current.onDeleteReference?.(arrow);
             return;
           }
@@ -1307,10 +1365,97 @@ export function Canvas({
     window.addEventListener('pointercancel', onCancel);
   };
 
+  /**
+   * 拖动连线一端的自由出入点：吸附到对应卡片四边里最近的一条边上。
+   * 拖动中只做瞬态更新，松手后由 App 的 onEndTransient 并入一次撤销。
+   */
+  const startArrowAnchorDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    view: ArrowView,
+    requestedEnd: 'source' | 'target',
+  ) => {
+    if (event.button !== 0 || spaceRef.current) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const arrowId = view.arrow.id;
+    // 两张卡片挨得很近时两端 24px 命中圆会重叠，事件可能落在另一端的按钮上。
+    // 指针若明显更靠近另一端圆点（且在其命中半径内），按最近的端点开始拖动。
+    const vpNow = viewportRef.current;
+    const zoomNow =
+      Number.isFinite(vpNow.zoom) && Math.abs(vpNow.zoom) > 1e-6 ? vpNow.zoom : 1;
+    const pointerWorld = clientToWorld(event.clientX, event.clientY);
+    const selfPoint = requestedEnd === 'source' ? view.geometry.start : view.geometry.end;
+    const otherEnd: 'source' | 'target' = requestedEnd === 'source' ? 'target' : 'source';
+    const otherPoint = otherEnd === 'source' ? view.geometry.start : view.geometry.end;
+    const otherDistance = Math.hypot(pointerWorld.x - otherPoint.x, pointerWorld.y - otherPoint.y);
+    const selfDistance = Math.hypot(pointerWorld.x - selfPoint.x, pointerWorld.y - selfPoint.y);
+    const end = otherDistance < selfDistance && otherDistance <= 13 / zoomNow ? otherEnd : requestedEnd;
+    const rect = end === 'source' ? view.fromRect : view.toRect;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let moved = false;
+    let settled = false;
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onBlur);
+      if (activeGestureRef.current === cancel) activeGestureRef.current = null;
+    };
+    const cancel = () => {
+      const wasMoved = moved;
+      cleanup();
+      if (wasMoved) handlersRef.current.onEndTransient();
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 2) return;
+      if (!moved) {
+        moved = true;
+        handlersRef.current.onBeginTransient();
+      }
+      const worldPoint = clientToWorld(ev.clientX, ev.clientY);
+      handlersRef.current.onMoveArrowAnchor(arrowId, end, nearestAnchorOnRect(rect, worldPoint));
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const wasMoved = moved;
+      cleanup();
+      if (wasMoved) {
+        handlersRef.current.onEndTransient();
+        return;
+      }
+      // 没有拖动的点击：像点击命中的连线一样选中它（短连线两端手柄的
+      // 24px 透明命中区会覆盖整段线，这里保证点到手柄同样能打开连线详情）。
+      activateArrow(view);
+    };
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const wasMoved = moved;
+      cleanup();
+      if (wasMoved) handlersRef.current.onEndTransient();
+    };
+    const onBlur = () => {
+      const wasMoved = moved;
+      cleanup();
+      if (wasMoved) handlersRef.current.onEndTransient();
+    };
+
+    activeGestureRef.current = cancel;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onBlur);
+  };
+
   const handleCardPointerDown = (event: ReactPointerEvent<HTMLDivElement>, ref: ElementRef) => {
     if (selectedArrowIdRef.current) {
       selectedArrowIdRef.current = null;
-      setSelectedArrowId(null);
+      handlersRef.current.onSelectArrow(null);
     }
     if (spaceRef.current) return; // 交给根节点做平移
     if (event.button === 2) {
@@ -1345,7 +1490,7 @@ export function Canvas({
     if (target && target.closest('[data-loom-floating]')) return;
     if (selectedArrowIdRef.current) {
       selectedArrowIdRef.current = null;
-      setSelectedArrowId(null);
+      handlersRef.current.onSelectArrow(null);
     }
     // 空态提示层里的按钮自己处理点击；右键则落回画布创建菜单。
     if (target && target.closest('.empty-state') && event.button !== 2) return;
@@ -1452,7 +1597,7 @@ export function Canvas({
       <div className="world" style={worldStyle}>
         {arrowViews.length > 0 && arrowBounds && (
           <svg
-            className="loom-arrows-svg"
+            className="loom-arrows-svg edges-svg"
             style={{ left: arrowBounds.x, top: arrowBounds.y }}
             width={arrowBounds.w}
             height={arrowBounds.h}
@@ -1464,9 +1609,10 @@ export function Canvas({
               return (
                 <g
                   key={view.key}
-                  className={`loom-arrow-group${selected ? ' is-selected' : ''}`}
+                  className={`loom-arrow-group edge-group${selected ? ' is-selected' : ''}`}
                   data-testid="reference-arrow"
                   data-arrow-id={view.arrow.id}
+                  data-edge-id={view.arrow.id}
                   data-selected={selected ? 'true' : undefined}
                   data-from-type={view.arrow.from.type}
                   data-from-name={view.arrow.from.name}
@@ -1474,62 +1620,112 @@ export function Canvas({
                   data-to-name={view.arrow.to.name}
                 >
                   <path
-                    className="loom-arrow-line"
+                    id={view.safePathId}
+                    className="loom-arrow-line edge-line"
                     d={view.geometry.path}
                     stroke={view.color}
-                    strokeWidth={selected ? 2.6 : 1.6}
+                    strokeWidth={selected ? 2.6 : 1.9}
+                    opacity={selected ? 1 : 0.78}
                     fill="none"
                     vectorEffect="non-scaling-stroke"
                     strokeLinecap="round"
                   />
                   <polygon
-                    className="loom-arrow-head"
-                    points={arrowHeadPoints(view.geometry.end, view.geometry.endAngle, 7 / vz)}
+                    className="loom-arrow-head edge-arrow"
+                    points={view.geometry.arrowPoints}
                     fill={view.color}
+                    opacity={selected ? 1 : 0.9}
                   />
                   {/* 透明宽命中带：点选连线，选中后由 Canvas 的键盘处理 Delete 删除。 */}
                   <path
-                    className="loom-arrow-hit"
+                    className="loom-arrow-hit edge-hit"
                     d={view.geometry.path}
                     fill="none"
                     stroke="transparent"
-                    strokeWidth={16}
+                    strokeWidth={18}
                     vectorEffect="non-scaling-stroke"
                     data-testid="reference-arrow-hit"
                     data-arrow-id={view.arrow.id}
+                    data-edge-id={view.arrow.id}
                     onPointerDown={(event) => {
                       if (event.button !== 0 || spaceRef.current) return;
                       event.stopPropagation();
-                      closeFloating();
-                      handlersRef.current.onClearSelection();
-                      setSelectedArrowId(view.arrow.id);
+                      activateArrow(view);
                     }}
                     onDoubleClick={(event) => event.stopPropagation()}
                   />
+                  {showArrowFlow && (
+                    <>
+                      <circle className="flow-dot" r={2.7} fill={view.color}>
+                        <animateMotion
+                          dur={view.flowDuration}
+                          begin={view.flowBeginPrimary}
+                          repeatCount="indefinite"
+                        >
+                          <mpath href={`#${view.safePathId}`} />
+                        </animateMotion>
+                      </circle>
+                      <circle className="flow-dot" r={1.9} fill={view.color} opacity={0.55}>
+                        <animateMotion
+                          dur={view.flowDuration}
+                          begin={view.flowBeginSecondary}
+                          repeatCount="indefinite"
+                        >
+                          <mpath href={`#${view.safePathId}`} />
+                        </animateMotion>
+                      </circle>
+                    </>
+                  )}
                 </g>
               );
             })}
           </svg>
         )}
 
-        {showArrowLabels && arrowLabels.length > 0 && (
-          <div className="loom-arrow-labels" aria-hidden="true">
-            {arrowLabels.map(({ view, point }) => (
-              <span
-                key={view.key}
-                className="loom-arrow-label"
-                style={
-                  {
-                    left: point.x,
-                    top: point.y,
-                    transform: `translate(-50%, -50%) scale(${roundHundredth(labelScale)})`,
-                    '--arrow-color': view.color,
-                  } as CSSProperties
-                }
-              >
-                {view.arrow.label}
-              </span>
-            ))}
+        {labeledArrowViews.length > 0 && (
+          <div className="edge-label-layer loom-arrow-labels">
+            {labeledArrowViews.map((view) => {
+              const selected = selectedArrowId === view.arrow.id;
+              const title = t(view.presentation.labelTitleKey, view.presentation.labelTitleParams);
+              const ariaLabel = t(view.presentation.labelAriaKey, view.presentation.labelAriaParams);
+              return (
+                <button
+                  key={view.key}
+                  type="button"
+                  className={`edge-label edge-label-compact loom-arrow-label${selected ? ' is-selected' : ''}`}
+                  style={
+                    {
+                      left: view.geometry.mid.x,
+                      top: view.geometry.mid.y,
+                      '--item-color': view.color,
+                      '--arrow-color': view.color,
+                    } as CSSProperties
+                  }
+                  title={title}
+                  aria-label={ariaLabel}
+                  data-testid="edge-label"
+                  data-canvas-interactive="edge-label"
+                  data-edge-id={view.arrow.id}
+                  data-arrow-id={view.arrow.id}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0 || spaceRef.current) return;
+                    event.stopPropagation();
+                    activateArrow(view);
+                  }}
+                  onClick={(event) => {
+                    // 键盘 Enter / Space 激活（以及不支持 pointerdown 的辅助技术）也选中连线；
+                    // 鼠标点击已在 pointerdown 幂等激活，这里不会重复切换。
+                    if (spaceRef.current) return;
+                    event.stopPropagation();
+                    activateArrow(view);
+                  }}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                >
+                  <span className="edge-label-dot" />
+                  <span className="edge-label-name">{view.presentation.labelText}</span>
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -1652,6 +1848,63 @@ export function Canvas({
             </button>
           </div>
         ))}
+
+        {showArrowHandles && arrowViews.length > 0 && (
+          <div className="edge-handle-layer">
+            {arrowViews.map((view) => {
+              const handleName = view.presentation.referenced.name || view.arrow.to.name || view.arrow.from.name;
+              const dragTitle = t('拖动这个出入点，可沿卡片四边自由移动');
+              return (
+                <Fragment key={`handle:${view.key}`}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className="edge-handle edge-handle-source"
+                    style={
+                      {
+                        left: view.geometry.start.x,
+                        top: view.geometry.start.y,
+                        '--item-color': view.color,
+                      } as CSSProperties
+                    }
+                    data-canvas-interactive="edge-handle"
+                    data-edge-id={view.arrow.id}
+                    data-arrow-id={view.arrow.id}
+                    data-edge-end="source"
+                    aria-label={t('连线起点：{name}，拖动可移动出入点', { name: handleName })}
+                    title={dragTitle}
+                    onPointerDown={(event) => startArrowAnchorDrag(event, view, 'source')}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  >
+                    <span className="edge-handle-dot" />
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className="edge-handle edge-handle-target"
+                    style={
+                      {
+                        left: view.geometry.end.x,
+                        top: view.geometry.end.y,
+                        '--item-color': view.color,
+                      } as CSSProperties
+                    }
+                    data-canvas-interactive="edge-handle"
+                    data-edge-id={view.arrow.id}
+                    data-arrow-id={view.arrow.id}
+                    data-edge-end="target"
+                    aria-label={t('连线入点：{name}，拖动可移动出入点', { name: handleName })}
+                    title={dragTitle}
+                    onPointerDown={(event) => startArrowAnchorDrag(event, view, 'target')}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  >
+                    <span className="edge-handle-dot" />
+                  </button>
+                </Fragment>
+              );
+            })}
+          </div>
+        )}
 
         {connectPreview && connect && (
           <svg

@@ -371,6 +371,25 @@ export interface Viewport {
   zoom: number;
 }
 
+/** 自由出入点所在卡片的边。 */
+export type ArrowSide = 'top' | 'right' | 'bottom' | 'left';
+
+/** 连线一端的自由出入点：卡片局部坐标 + 所在边。 */
+export interface AnchorPoint {
+  x: number;
+  y: number;
+  side: ArrowSide;
+}
+
+/** 一条引用箭头两端的可选自由出入点。 */
+export interface ArrowAnchorPair {
+  source?: AnchorPoint;
+  target?: AnchorPoint;
+}
+
+/** 当前页的连线自由出入点：箭头 id → 两端锚点。 */
+export type ArrowAnchors = Record<string, ArrowAnchorPair>;
+
 /** 指向某个枚举类型下某个元素的引用。 */
 export interface ElementRef {
   type: string;
@@ -431,6 +450,8 @@ export interface SheetMeta {
   positions: Record<string, Record<string, Point>>;
   /** 该页上的表格视图。 */
   tables: TableState[];
+  /** 连线自由出入点：箭头 id → 两端锚点；缺省 / 空对象不写入导出文件。 */
+  arrowAnchors?: ArrowAnchors;
 }
 
 /** 该枚举类型在当前标签页是否显示为卡片（每页独立，缺省显示）。 */

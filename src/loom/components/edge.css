@@ -1,0 +1,337 @@
+/* ─────────────────────────────────────────────────────────────
+   GraphCraft · 连线旧版皮肤（标签 / 流光 / 自由出入点）与连线详情右栏。
+   全部颜色经 tokens.css 的 --gc-* 变量双主题自适应，不写颜色字面量。
+   ───────────────────────────────────────────────────────────── */
+
+/* ── 画布连线：旧版路径 / 箭头 / 流光 ───────────────────────── */
+.loom-arrows-svg {
+  position: absolute;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
+  filter: var(--gc-edge-canvas-filter);
+}
+
+.edge-line {
+  transition: opacity 0.15s ease;
+}
+
+.edge-group:hover .edge-line {
+  opacity: 1;
+}
+
+.edge-hit {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.flow-dot {
+  pointer-events: none;
+}
+
+/* ── 连线标签胶囊 ─────────────────────────────────────────── */
+.edge-label-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 7;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.edge-label {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--item-color) 36%, var(--gc-border-strong));
+  border-radius: 8px;
+  background: var(--gc-edge-label-bg);
+  box-shadow: var(--gc-shadow-1);
+  color: var(--gc-edge-label-fg);
+  font-family: var(--gc-font-ui);
+  font-size: var(--gc-font-hint);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+
+.edge-label:hover {
+  border-color: var(--item-color);
+  background: var(--gc-surface-2);
+}
+
+.edge-label.is-selected {
+  border-color: color-mix(in srgb, var(--item-color) 68%, var(--gc-text-2));
+  background: color-mix(in srgb, var(--item-color) 16%, var(--gc-surface-2));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--item-color) 16%, transparent);
+  color: var(--gc-text-1);
+}
+
+.edge-label-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--item-color) 80%, var(--gc-text-1));
+}
+
+.edge-label-name {
+  font-weight: 600;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── 自由出入点手柄 ───────────────────────────────────────── */
+.edge-handle-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 8;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.edge-handle {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: grab;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+}
+
+.edge-handle:active {
+  cursor: grabbing;
+}
+
+.edge-handle-dot {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  pointer-events: none;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.edge-handle-source .edge-handle-dot {
+  border-color: color-mix(in srgb, var(--item-color) 82%, var(--gc-text-1));
+  background: color-mix(in srgb, var(--item-color) 82%, var(--gc-text-1));
+  box-shadow: 0 0 0 2px var(--gc-port-ring),
+    0 0 8px color-mix(in srgb, var(--item-color) 36%, transparent);
+}
+
+.edge-handle-target .edge-handle-dot {
+  border-color: color-mix(in srgb, var(--item-color) 82%, var(--gc-text-1));
+  background: var(--gc-port-surface);
+  box-shadow: 0 0 0 2px var(--gc-port-ring);
+}
+
+.edge-handle:hover .edge-handle-dot {
+  transform: scale(1.3);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--item-color) 26%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .edge-label,
+  .edge-line,
+  .edge-handle-dot,
+  .edge-panel .flow-node {
+    transition-duration: 0.001ms;
+  }
+}
+
+/* ── 连线详情右栏 ─────────────────────────────────────────── */
+.edge-panel .material-hero {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-bottom: 14px;
+  padding: 13px 14px;
+  border: 1px solid color-mix(in srgb, var(--item-color) 26%, var(--gc-border-subtle));
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--item-color) 10%, var(--gc-surface-3));
+}
+
+.edge-panel .material-hero-dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: var(--item-color);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--item-color) 15%, transparent),
+    0 0 16px color-mix(in srgb, var(--item-color) 45%, transparent);
+}
+
+.edge-panel .material-hero > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.edge-panel .material-hero strong {
+  color: var(--gc-text-1);
+  font-size: var(--gc-font-subtitle);
+  font-weight: 600;
+}
+
+.edge-panel .material-hero span {
+  color: var(--gc-text-2);
+  font-size: var(--gc-font-hint);
+  font-variant-numeric: tabular-nums;
+}
+
+.edge-panel .flow-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.edge-panel .flow-node {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 13px;
+  border: 1px solid var(--gc-border-subtle);
+  border-radius: 12px;
+  background: var(--gc-fill-03);
+  color: var(--gc-text-1);
+  text-align: left;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.edge-panel .flow-node:hover {
+  border-color: var(--gc-border-strong);
+  background: var(--gc-fill-06);
+}
+
+.edge-panel .flow-node-tag {
+  color: var(--gc-text-3);
+  font-size: var(--gc-font-hint);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.edge-panel .flow-node strong {
+  color: var(--gc-text-1);
+  font-size: var(--gc-font-body);
+  font-weight: 600;
+}
+
+.edge-panel .flow-node-stack {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--gc-text-2);
+  font-size: var(--gc-font-hint);
+  line-height: 1.45;
+}
+
+.edge-panel .flow-node-stack i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.edge-panel .flow-connector {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  color: var(--gc-text-3);
+}
+
+.edge-panel .flow-connector-line {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gc-border-strong));
+}
+
+.edge-panel .flow-connector-line:last-of-type {
+  background: linear-gradient(90deg, var(--gc-border-strong), transparent);
+}
+
+.edge-panel .flow-connector-rate {
+  color: var(--gc-text-2);
+  font-size: var(--gc-font-hint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.edge-panel .detail-list {
+  display: flex;
+  flex-direction: column;
+  margin: 16px 0 14px;
+  border-top: 1px solid var(--gc-border-subtle);
+}
+
+.edge-panel .detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 1px;
+  border-bottom: 1px solid var(--gc-border-subtle);
+  font-size: var(--gc-font-hint);
+}
+
+.edge-panel .detail-row span {
+  color: var(--gc-text-3);
+}
+
+.edge-panel .detail-row strong {
+  color: var(--gc-text-2);
+  font-weight: 550;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.edge-panel .inline-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 11px;
+  border: 1px solid var(--gc-border-subtle);
+  border-radius: 10px;
+  background: var(--gc-fill-03);
+  color: var(--gc-text-3);
+  font-size: var(--gc-font-hint);
+  line-height: 1.6;
+}
+
+.edge-panel .inline-notice svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--gc-text-3);
+}
+
+.edge-panel .inspector-footnote {
+  margin: 12px 0 0;
+  color: var(--gc-text-3);
+  font-size: var(--gc-font-hint);
+  line-height: 1.6;
+  text-align: center;
+}

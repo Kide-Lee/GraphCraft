@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
+  AnchorPoint,
   CommitResult,
   EditorSnapshot,
   ElementPositionUpdate,
@@ -42,6 +43,7 @@ import {
   deleteTable,
   duplicateElements,
   isVisibleOnSheet,
+  moveArrowAnchor,
   moveElements,
   moveTable,
   rebaseProjectFilePaths,
@@ -68,6 +70,7 @@ import {
   elementRect,
   findFreePosition,
   fitViewport,
+  sheetArrows,
   sheetBounds,
   tableRect,
   tableSize,
@@ -93,6 +96,7 @@ import {
 import { applyTheme, resolveInitialTheme, saveTheme, type Theme } from './theme';
 import { TopBar } from './components/TopBar';
 import { Canvas } from './components/Canvas';
+import { EdgeInspector } from './components/EdgeInspector';
 import { Rail, type RailMode } from './components/Rail';
 import { Sidebar } from './components/Sidebar';
 import { BottomBar } from './components/BottomBar';
@@ -306,6 +310,10 @@ export default function App({
   const setSelection = (refs: ElementRef[]) => editor.setSelection(refs, editor.getState().selectedTableIds);
   const setSelectedTableIds = (ids: string[]) => editor.setSelection(editor.getState().selection, ids);
   const [railMode, setRailMode] = useState<RailMode>('resource');
+  /** 当前选中的引用连线 id（App 级受控状态：右栏显示与 Canvas 选中态同源）。 */
+  const [selectedArrowId, setSelectedArrowId] = useState<string | null>(null);
+  const selectedArrowRef = useRef<string | null>(null);
+  selectedArrowRef.current = selectedArrowId;
   // null 表示当前没有选中的小类（取消选中后清除 Rail 高亮，但仍停留在分类菜单）。
   const [activeSubcategory, setActiveSubcategory] = useState<string | null>(RESOURCE_ALL_KEY);
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
@@ -367,6 +375,7 @@ export default function App({
   }
 
   function replaceSelection(refs: ElementRef[], tableIds: string[] = []): void {
+    clearSelectedArrow();
     const next = typeOfSelection(snapshotRef.current, refs);
     const nextTables = cleanTableIds(tableIds);
     selectionRef.current = next;
@@ -375,8 +384,30 @@ export default function App({
   }
 
   function clearSelectionUI(): void {
+    clearSelectedArrow();
     if (!selectionRef.current.length && !tableSelRef.current.length) return;
     replaceSelection([], []);
+  }
+
+  function clearSelectedArrow(): void {
+    if (selectedArrowRef.current === null) return;
+    selectedArrowRef.current = null;
+    setSelectedArrowId(null);
+  }
+
+  /** 点击连线：清元素 / 表格选择后再选中箭头（右栏随之打开）。 */
+  function handleSelectArrow(arrowId: string | null): void {
+    if (!arrowId) {
+      clearSelectedArrow();
+      return;
+    }
+    if (selectionRef.current.length > 0 || tableSelRef.current.length > 0) replaceSelection([], []);
+    selectedArrowRef.current = arrowId;
+    setSelectedArrowId(arrowId);
+  }
+
+  function handleCloseEdgeInspector(): void {
+    clearSelectedArrow();
   }
 
   function updateUI(patch: Partial<UIState>): void {
@@ -407,6 +438,15 @@ export default function App({
 
   function currentActiveSheetId(): string {
     return sheetFor(snapshotRef.current, viewRef.current.activeSheetId).id;
+  }
+
+  /** 画布右侧当前是否有面板（元素检查器或连线详情）占据空间。 */
+  function rightPanelOpenNow(): boolean {
+    return (
+      selectionRef.current.length > 0 ||
+      tableSelRef.current.length > 0 ||
+      selectedArrowRef.current !== null
+    );
   }
 
   /** 左栏可见性：元素列表或设置面板任一打开都会占住左侧画布空间。 */
@@ -471,7 +511,7 @@ export default function App({
   function fitActiveSheet(snap?: EditorSnapshot, panelWillShow?: boolean): boolean {
     const current = snap ?? snapshotRef.current;
     const activeId = currentActiveSheetId();
-    const vp = fitSheetInView(current, activeId, panelWillShow ?? selectionRef.current.length > 0);
+    const vp = fitSheetInView(current, activeId, panelWillShow ?? rightPanelOpenNow());
     if (!vp) return false;
     updateViewportFor(activeId, vp);
     return true;
@@ -534,7 +574,7 @@ export default function App({
     const nearRect = nearRef ? rectOfRef(working, sheetId, nearRef) : null;
     const desiredBase = nearRect
       ? { x: nearRect.x + nearRect.w + 40, y: nearRect.y + 16 }
-      : activeAreaCenterWorld(working, sheetId, selectionRef.current.length > 0);
+      : activeAreaCenterWorld(working, sheetId, rightPanelOpenNow());
     const occupied = occupiedRects(working.doc, sheetFor(working, sheetId));
     for (const ref of refs) {
       const type = getType(working.doc, ref.type);
@@ -742,6 +782,7 @@ export default function App({
     selectionRef.current = [];
     editor.setSelection([], []);
     tableSelRef.current = [];
+    clearSelectedArrow();
     setEditLanguage(null);
     setReferenceLanguage(null);
     setComparisonDismissed(false);
@@ -1249,6 +1290,7 @@ export default function App({
 
   /* ── 元素选择与面板 ──────────────────────────────────────── */
   function handleSelectElements(refs: ElementRef[], mode: 'replace' | 'add' | 'toggle'): void {
+    clearSelectedArrow();
     const current = selectionRef.current;
     let next: ElementRef[];
     if (mode === 'replace') {
@@ -1276,6 +1318,7 @@ export default function App({
   }
 
   function handleMarqueeSelection(refs: ElementRef[], tableIds: string[]): void {
+    clearSelectedArrow();
     replaceSelection(refs, tableIds);
   }
 
@@ -1283,6 +1326,7 @@ export default function App({
     tableId: string | null,
     mode: 'replace' | 'toggle' = 'replace',
   ): void {
+    clearSelectedArrow();
     if (tableId === null) {
       replaceSelection(selectionRef.current, []);
       return;
@@ -1309,6 +1353,12 @@ export default function App({
     if (!type || !isVisibleOnSheet(sheet, ref)) return;
     const rect = elementRect(sheet, type, ref.name);
     if (rect) centerOnRect(rect, true);
+  }
+
+  /** 连线详情里点击节点：关闭连线右栏，选中并居中该元素卡片。 */
+  function handleSelectEdgeElement(ref: ElementRef): void {
+    clearSelectedArrow();
+    handleSelectFromSidebar(ref);
   }
 
   /* ── 字段编辑 ────────────────────────────────────────────── */
@@ -1395,7 +1445,7 @@ export default function App({
     if (!previewSheet.positions[ref.type]?.[ref.name]) {
       const size = cardSize(type);
       const occupied = occupiedRects(preview.doc, previewSheet);
-      const desired = activeAreaCenterWorld(snap, activeId, selectionRef.current.length > 0);
+      const desired = activeAreaCenterWorld(snap, activeId, rightPanelOpenNow());
       position = findFreePosition(occupied, desired, size.w, size.h);
     }
     // 行级眼睛只切换元素自身的显示标记；类型仍隐藏时延迟到类型显示后生效
@@ -1484,7 +1534,7 @@ export default function App({
         if (!currentSheet.positions[target.type]?.[target.name]) {
           const size = cardSize(type);
           const occupied = occupiedRects(working.doc, currentSheet);
-          const desired = activeAreaCenterWorld(working, activeId, selectionRef.current.length > 0);
+          const desired = activeAreaCenterWorld(working, activeId, rightPanelOpenNow());
           position = findFreePosition(occupied, desired, size.w, size.h);
         }
         working = setElementVisible(working, activeId, target, true, position).state;
@@ -1496,6 +1546,7 @@ export default function App({
 
   /** 选中连线后按 Delete：只移除这条连线对应的字段引用值，不删除卡片。 */
   function handleDeleteReferenceArrow(arrow: ReferenceArrow): void {
+    clearSelectedArrow();
     runMutation((prev) => removeReferenceArrow(prev, arrow));
   }
 
@@ -1648,7 +1699,7 @@ export default function App({
     }
     const sheet = sheetFor(snap, activeId);
     const occupied = occupiedRects(snap.doc, sheet);
-    const center = activeAreaCenterWorld(snap, activeId, selectionRef.current.length > 0);
+    const center = activeAreaCenterWorld(snap, activeId, rightPanelOpenNow());
     const place = (ref: ElementRef, _index: number): Point => {
       const type = getType(snap.doc, ref.type);
       const size = type ? cardSize(type) : { w: 216, h: 38 };
@@ -1690,6 +1741,22 @@ export default function App({
     const activeId = currentActiveSheetId();
     try {
       setSnapshotTransient(moveElements(prev, activeId, updates));
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  /** 拖动连线自由出入点：只更新当前页的锚点显示，不碰业务字段。 */
+  function handleMoveArrowAnchor(
+    arrowId: string,
+    end: 'source' | 'target',
+    anchor: AnchorPoint,
+  ): void {
+    const prev = snapshotRef.current;
+    const sheetId = currentActiveSheetId();
+    try {
+      const next = moveArrowAnchor(prev, sheetId, arrowId, end, anchor);
+      if (next !== prev) setSnapshotTransient(next);
     } catch (error) {
       showToast(errorMessage(error), { tone: 'error' });
     }
@@ -1860,7 +1927,7 @@ export default function App({
       },
     };
     commitSnapshot(next);
-    fitActiveSheet(next, selectionRef.current.length > 0);
+    fitActiveSheet(next, rightPanelOpenNow());
   }
 
   /* ── 标签页 ──────────────────────────────────────────────── */
@@ -1939,6 +2006,11 @@ export default function App({
         return;
       }
       if (helpOpen) return;
+      if (selectedArrowRef.current !== null) {
+        event.preventDefault();
+        clearSelectedArrow();
+        return;
+      }
       if (selectionRef.current.length || tableSelRef.current.length) {
         event.preventDefault();
         clearSelectionUI();
@@ -2275,6 +2347,12 @@ export default function App({
   const primaryType = primaryRef ? getType(snapshot.doc, primaryRef.type) : undefined;
   const primaryExists = Boolean(primaryRef && getElement(snapshot.doc, primaryRef));
   const panelVisible = primaryExists && Boolean(primaryType);
+  const activeArrows = useMemo(() => sheetArrows(snapshot.doc, activeSheet), [snapshot.doc, activeSheet]);
+  const selectedArrow = selectedArrowId
+    ? activeArrows.find((arrow) => arrow.id === selectedArrowId) ?? null
+    : null;
+  const edgePanelVisible = Boolean(selectedArrow) && !panelVisible;
+  const hasAnyPanel = panelVisible || edgePanelVisible;
   const primaryVisible = Boolean(
     primaryRef && primaryType && isVisibleOnSheet(activeSheet, primaryRef),
   );
@@ -2291,10 +2369,24 @@ export default function App({
   const allHidden = !hasVisibleContent && docHasElements;
   const projectDir = projectPath ? dirnamePath(projectPath) : defaultProjectDir;
   const projectSaved = projectPath !== null;
+
+  // 被删除 / 隐藏 / 撤销 / 切页后箭头不存在，或元素 / 表格选择出现时，自动关闭连线选择。
+  useEffect(() => {
+    if (selectedArrowId === null) return;
+    if (
+      selection.length > 0 ||
+      selectedTableIds.length > 0 ||
+      !activeArrows.some((arrow) => arrow.id === selectedArrowId)
+    ) {
+      selectedArrowRef.current = null;
+      setSelectedArrowId(null);
+    }
+  }, [selectedArrowId, selection.length, selectedTableIds.length, activeArrows]);
+
   return (
     <I18nProvider displayLanguage={displayLanguage}>
     <div
-      className={`app ${sidebarOpen ? 'sidebar-open' : ''} ${panelVisible ? 'has-panel' : ''} ${
+      className={`app ${sidebarOpen ? 'sidebar-open' : ''} ${hasAnyPanel ? 'has-panel' : ''} ${
         showReferencePanel ? 'has-reference-panel' : ''
       }`}
     >
@@ -2330,14 +2422,17 @@ export default function App({
         viewport={viewportOf(view, activeId)}
         selection={selection}
         selectedTableIds={selectedTableIds}
+        selectedArrowId={selectedArrowId}
         onViewportChange={(next) => updateViewportFor(activeId, next)}
         onSelectElements={handleSelectElements}
         onMarqueeSelect={handleMarqueeSelection}
         onSelectTable={handleSelectTable}
+        onSelectArrow={handleSelectArrow}
         onClearSelection={clearSelectionUI}
         onBeginTransient={handleBeginTransient}
         onMoveElements={handleMoveElements}
         onMoveTable={handleMoveTable}
+        onMoveArrowAnchor={handleMoveArrowAnchor}
         onEndTransient={handleEndTransient}
         onApplyReferenceWrite={handleApplyReferenceWrite}
         onRequestCreateElement={handleRequestCreateElement}
@@ -2440,7 +2535,7 @@ export default function App({
         zoom={viewportOf(view, activeId).zoom}
       />
 
-      {!panelVisible && selectedTableIds.length === 0 && hasVisibleContent && (
+      {!hasAnyPanel && selectedTableIds.length === 0 && hasVisibleContent && (
         <div className="canvas-hint">
           <span>
             <kbd>{t('右键空白')}</kbd> {t('新建')}
@@ -2552,6 +2647,17 @@ export default function App({
             )}
           </div>
         </Suspense>
+      )}
+
+      {edgePanelVisible && selectedArrow && (
+        <div className="inspector-dock edge-dock" data-testid="inspector-dock">
+          <EdgeInspector
+            doc={snapshot.doc}
+            arrow={selectedArrow}
+            onClose={handleCloseEdgeInspector}
+            onSelectElement={handleSelectEdgeElement}
+          />
+        </div>
       )}
 
       {helpOpen && (

@@ -7,6 +7,10 @@
  */
 
 import type {
+  AnchorPoint,
+  ArrowAnchorPair,
+  ArrowAnchors,
+  ArrowSide,
   ElementRef,
   EnumSpec,
   EnumType,
@@ -519,11 +523,308 @@ export interface ArrowGeometry {
   endAngle: number;
   /** 标签位置（曲线中点）。 */
   label: Point;
+  /** 箭头头部三角形（tip / 底边两点）；尺寸随世界缩放。 */
+  arrowPoints: string;
 }
 
 function roundCoord(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return cleanZero(Math.round(value * 100) / 100);
+}
+
+/* ── 连线自由出入点 ───────────────────────────────────────── */
+
+const ANCHOR_INSET = 14;
+const ARROW_TRIM = 20;
+const ARROW_TIP_DISTANCE = 10;
+const ARROW_HEAD_LENGTH = 8;
+const ARROW_HEAD_HALF_WIDTH = 4.2;
+
+function isArrowSide(value: unknown): value is ArrowSide {
+  return value === 'top' || value === 'right' || value === 'bottom' || value === 'left';
+}
+
+export type ArrowAnchorShapeResult =
+  | { ok: true; anchor: AnchorPoint }
+  | { ok: false; reason: string };
+
+/**
+ * 单个锚点的统一物理 / 结构校验（parse、reconcile、serialize 共用）。
+ *
+ * - 必须且只能包含 x、y、side 三个有限数字 / 合法边；
+ * - x/y 非负，且不超过卡片最大允许尺寸（CARD_W_MAX / CARD_H_MAX）；
+ * - top / left 必须贴对应边（y === 0 / x === 0），bottom / right 的坐标必须大于 0。
+ *   实际卡片宽高在 parse 时未知，由 reconcile / serialize 阶段按实际 rect 再次吸附夹紧。
+ */
+export function validateArrowAnchorShape(raw: unknown): ArrowAnchorShapeResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, reason: '必须是对象' };
+  }
+  const record = raw as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== 3 || !keys.every((key) => key === 'x' || key === 'y' || key === 'side')) {
+    return { ok: false, reason: '必须且只能包含 x、y、side' };
+  }
+  const x = record.x;
+  const y = record.y;
+  const side = record.side;
+  if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
+    return { ok: false, reason: 'x/y 必须是有限数字' };
+  }
+  if (x < 0 || y < 0) return { ok: false, reason: 'x/y 不能为负数' };
+  if (x > CARD_W_MAX || y > CARD_H_MAX) {
+    return { ok: false, reason: `x/y 超出卡片最大允许范围（${CARD_W_MAX}×${CARD_H_MAX}）` };
+  }
+  if (!isArrowSide(side)) {
+    return { ok: false, reason: 'side 必须是 top/right/bottom/left' };
+  }
+  if (side === 'top' && y !== 0) return { ok: false, reason: 'side 为 top 时 y 必须为 0' };
+  if (side === 'left' && x !== 0) return { ok: false, reason: 'side 为 left 时 x 必须为 0' };
+  if (side === 'bottom' && y <= 0) return { ok: false, reason: 'side 为 bottom 时 y 必须大于 0' };
+  if (side === 'right' && x <= 0) return { ok: false, reason: 'side 为 right 时 x 必须大于 0' };
+  return { ok: true, anchor: { x, y, side } };
+}
+
+/**
+ * 把（已通过形状校验的）锚点吸附到实际卡片 rect：所在边固定到 0 / w / 0 / h，
+ * 沿边坐标夹在 [inset, 边长 - inset] 区间内，避免合法但超出具体卡尺寸的坐标画出飞线。
+ */
+export function clampAnchorToRect(anchor: AnchorPoint, rect: Rect): AnchorPoint {
+  const w = Math.max(1, finiteOr(rect?.w, 1));
+  const h = Math.max(1, finiteOr(rect?.h, 1));
+  const insetX = Math.min(ANCHOR_INSET, w / 2);
+  const insetY = Math.min(ANCHOR_INSET, h / 2);
+  const px = clampNumber(finiteOr(anchor.x, 0), insetX, Math.max(insetX, w - insetX));
+  const py = clampNumber(finiteOr(anchor.y, 0), insetY, Math.max(insetY, h - insetY));
+  const round = (value: number): number => {
+    const rounded = Math.round(value * 100) / 100;
+    return Object.is(rounded, -0) ? 0 : rounded;
+  };
+  switch (anchor.side) {
+    case 'top':
+      return { x: round(px), y: 0, side: 'top' };
+    case 'bottom':
+      return { x: round(px), y: round(h), side: 'bottom' };
+    case 'left':
+      return { x: 0, y: round(py), side: 'left' };
+    default:
+      return { x: round(w), y: round(py), side: 'right' };
+  }
+}
+
+function normalForSide(side: ArrowSide): Point {
+  switch (side) {
+    case 'top':
+      return { x: 0, y: -1 };
+    case 'right':
+      return { x: 1, y: 0 };
+    case 'bottom':
+      return { x: 0, y: 1 };
+    default:
+      return { x: -1, y: 0 };
+  }
+}
+
+/**
+ * 把世界坐标指针吸附到卡片四条边中最近的一条边上（卡片局部坐标）。
+ * 与旧版 `nearestAnchorOnBox` 规则一致：坐标夹在卡片矩形内，距角至少 14px。
+ */
+export function nearestAnchorOnRect(rect: Rect, worldPoint: Point): AnchorPoint {
+  const w = Math.max(1, finiteOr(rect?.w, 1));
+  const h = Math.max(1, finiteOr(rect?.h, 1));
+  const rx = finiteOr(rect?.x, 0);
+  const ry = finiteOr(rect?.y, 0);
+  const px = finiteOr(worldPoint?.x, rx);
+  const py = finiteOr(worldPoint?.y, ry);
+  const localX = clampNumber(px - rx, 0, w);
+  const localY = clampNumber(py - ry, 0, h);
+  const insetX = Math.min(ANCHOR_INSET, w / 2);
+  const insetY = Math.min(ANCHOR_INSET, h / 2);
+  const candidates: { anchor: AnchorPoint; distance: number }[] = [
+    {
+      anchor: { x: 0, y: clampNumber(localY, insetY, h - insetY), side: 'left' },
+      distance: localX,
+    },
+    {
+      anchor: { x: w, y: clampNumber(localY, insetY, h - insetY), side: 'right' },
+      distance: w - localX,
+    },
+    {
+      anchor: { x: clampNumber(localX, insetX, w - insetX), y: 0, side: 'top' },
+      distance: localY,
+    },
+    {
+      anchor: { x: clampNumber(localX, insetX, w - insetX), y: h, side: 'bottom' },
+      distance: h - localY,
+    },
+  ];
+  let best = candidates[0];
+  for (const candidate of candidates) {
+    if (candidate.distance < best.distance - 0.001) best = candidate;
+  }
+  return { ...best.anchor };
+}
+
+/**
+ * 归一化每页的连线自由出入点：只保留通过统一形状校验的锚点。
+ * - `validIds`：可选，当前文档逻辑引用仍存在的 arrow id 集合；不存在 / 已清除的引用锚点被剪掉。
+ * - `clamp`：可选，按当前页实际卡片 rect 做吸附夹紧；返回 undefined 表示丢弃该端。
+ * 非法项 / 空项 / 空 pair 被过滤；没有任何合法锚点时返回 undefined（不写空对象）。
+ */
+export function normalizeArrowAnchors(
+  raw: unknown,
+  validIds?: ReadonlySet<string>,
+  clamp?: (arrowId: string, end: 'source' | 'target', anchor: AnchorPoint) => AnchorPoint | undefined,
+): ArrowAnchors | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const result: ArrowAnchors = {};
+  let count = 0;
+  for (const [arrowId, rawPair] of Object.entries(raw as Record<string, unknown>)) {
+    if (!arrowId) continue;
+    if (validIds && !validIds.has(arrowId)) continue;
+    if (!rawPair || typeof rawPair !== 'object' || Array.isArray(rawPair)) continue;
+    const pair = rawPair as Record<string, unknown>;
+    if (Object.keys(pair).some((key) => key !== 'source' && key !== 'target')) continue;
+    const sourceShape = hasOwn(pair, 'source') ? validateArrowAnchorShape(pair.source) : null;
+    const targetShape = hasOwn(pair, 'target') ? validateArrowAnchorShape(pair.target) : null;
+    let source = sourceShape?.ok ? sourceShape.anchor : undefined;
+    let target = targetShape?.ok ? targetShape.anchor : undefined;
+    if (clamp) {
+      if (source) source = clamp(arrowId, 'source', source);
+      if (target) target = clamp(arrowId, 'target', target);
+    }
+    if (!source && !target) continue;
+    result[arrowId] = {
+      ...(source ? { source } : {}),
+      ...(target ? { target } : {}),
+    };
+    count += 1;
+  }
+  return count > 0 ? result : undefined;
+}
+
+/** 归一化结果与原始值是否逐字段相等（用于保留原始对象引用，避免 reconcile 抖动）。 */
+export function sameArrowAnchors(normalized: ArrowAnchors | undefined, raw: unknown): boolean {
+  if (normalized === undefined) return raw === undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rawMap = raw as Record<string, unknown>;
+  const normalizedKeys = Object.keys(normalized);
+  if (Object.keys(rawMap).length !== normalizedKeys.length) return false;
+  for (const arrowId of normalizedKeys) {
+    if (!hasOwn(rawMap, arrowId)) return false;
+    const rawPair = rawMap[arrowId];
+    if (!rawPair || typeof rawPair !== 'object' || Array.isArray(rawPair)) return false;
+    const rawPairRecord = rawPair as Record<string, unknown>;
+    const pair = normalized[arrowId];
+    const ends: Array<'source' | 'target'> = ['source', 'target'];
+    let expectedKeyCount = 0;
+    for (const end of ends) {
+      const anchor = pair[end];
+      if (!anchor) continue;
+      expectedKeyCount += 1;
+      const rawAnchor = rawPairRecord[end];
+      if (!rawAnchor || typeof rawAnchor !== 'object' || Array.isArray(rawAnchor)) return false;
+      const record = rawAnchor as Record<string, unknown>;
+      if (Object.keys(record).length !== 3) return false;
+      if (record.x !== anchor.x || record.y !== anchor.y || record.side !== anchor.side) return false;
+    }
+    if (Object.keys(rawPairRecord).length !== expectedKeyCount) return false;
+  }
+  return true;
+}
+
+function defaultAnchorsBetweenRects(
+  from: Rect,
+  to: Rect,
+): { source: AnchorPoint; target: AnchorPoint } {
+  const dx = to.x + to.w / 2 - (from.x + from.w / 2);
+  const dy = to.y + to.h / 2 - (from.y + from.h / 2);
+  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+    return {
+      source: { x: from.w, y: from.h / 2, side: 'right' },
+      target: { x: 0, y: to.h / 2, side: 'left' },
+    };
+  }
+  const ray = (rect: Rect, dirX: number, dirY: number): AnchorPoint => {
+    const halfW = rect.w / 2;
+    const halfH = rect.h / 2;
+    const insetX = Math.min(ANCHOR_INSET, rect.w / 2);
+    const insetY = Math.min(ANCHOR_INSET, rect.h / 2);
+    const tX = Math.abs(dirX) > 0.0001 ? halfW / Math.abs(dirX) : Infinity;
+    const tY = Math.abs(dirY) > 0.0001 ? halfH / Math.abs(dirY) : Infinity;
+    if (tX <= tY) {
+      return {
+        x: dirX >= 0 ? rect.w : 0,
+        y: clampNumber(halfH + dirY * tX, insetY, rect.h - insetY),
+        side: dirX >= 0 ? 'right' : 'left',
+      };
+    }
+    return {
+      x: clampNumber(halfW + dirX * tY, insetX, rect.w - insetX),
+      y: dirY >= 0 ? rect.h : 0,
+      side: dirY >= 0 ? 'bottom' : 'top',
+    };
+  };
+  return { source: ray(from, dx, dy), target: ray(to, -dx, -dy) };
+}
+
+/** 旧版箭头头部：tip 位于终点（或终点内 10px），底边再退 length，半宽 halfWidth。 */
+function arrowHeadPolygon(tip: Point, angle: number, length: number, halfWidth: number): string {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const baseX = tip.x - cos * length;
+  const baseY = tip.y - sin * length;
+  return [
+    `${roundCoord(tip.x)},${roundCoord(tip.y)}`,
+    `${roundCoord(baseX - sin * halfWidth)},${roundCoord(baseY + cos * halfWidth)}`,
+    `${roundCoord(baseX + sin * halfWidth)},${roundCoord(baseY - cos * halfWidth)}`,
+  ].join(' ');
+}
+
+/**
+ * 有自定义锚点时的旧式曲线：终点退 20px 收束、箭头 tip 再内收 10px、底边退 8px。
+ * start / end 仍是两张卡片上的真实锚点（供手柄定位）。
+ */
+function anchoredArrowGeometry(
+  from: Rect,
+  to: Rect,
+  sourceAnchor: AnchorPoint,
+  targetAnchor: AnchorPoint,
+): ArrowGeometry {
+  const start: Point = { x: from.x + sourceAnchor.x, y: from.y + sourceAnchor.y };
+  const end: Point = { x: to.x + targetAnchor.x, y: to.y + targetAnchor.y };
+  const startNormal = normalForSide(sourceAnchor.side);
+  const endNormal = normalForSide(targetAnchor.side);
+  const distance = Math.hypot(end.x - start.x, end.y - start.y);
+  const offset = Math.max(28, Math.min(150, distance * 0.42));
+  const c1: Point = { x: start.x + startNormal.x * offset, y: start.y + startNormal.y * offset };
+  const c2: Point = { x: end.x + endNormal.x * offset, y: end.y + endNormal.y * offset };
+  let angle = Math.atan2(end.y - c2.y, end.x - c2.x);
+  if (!Number.isFinite(angle)) angle = 0;
+  if (Math.hypot(end.y - c2.y, end.x - c2.x) < 1e-9) {
+    angle = Math.atan2(end.y - start.y, end.x - start.x);
+    if (!Number.isFinite(angle)) angle = 0;
+  }
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const pathEnd: Point = { x: end.x - ARROW_TRIM * cos, y: end.y - ARROW_TRIM * sin };
+  const path =
+    `M ${roundCoord(start.x)} ${roundCoord(start.y)} ` +
+    `C ${roundCoord(c1.x)} ${roundCoord(c1.y)}, ${roundCoord(c2.x)} ${roundCoord(c2.y)}, ` +
+    `${roundCoord(pathEnd.x)} ${roundCoord(pathEnd.y)}`;
+  const midX = (start.x + 3 * c1.x + 3 * c2.x + pathEnd.x) / 8;
+  const midY = (start.y + 3 * c1.y + 3 * c2.y + pathEnd.y) / 8;
+  const tip: Point = { x: end.x - ARROW_TIP_DISTANCE * cos, y: end.y - ARROW_TIP_DISTANCE * sin };
+  const arrowPoints = arrowHeadPolygon(tip, angle, ARROW_HEAD_LENGTH, ARROW_HEAD_HALF_WIDTH);
+  return {
+    path,
+    start: { x: cleanZero(start.x), y: cleanZero(start.y) },
+    end: { x: cleanZero(end.x), y: cleanZero(end.y) },
+    mid: { x: cleanZero(midX), y: cleanZero(midY) },
+    endAngle: angle,
+    label: { x: cleanZero(midX), y: cleanZero(midY) },
+    arrowPoints,
+  };
 }
 
 /**
@@ -532,11 +833,14 @@ function roundCoord(value: number): number {
  * - 端点落在两张卡片的边界上；曲线不会穿进卡片内部。
  * - `routingOffset` 沿连接方向的垂直方向错开整条曲线（单位=世界坐标 px）。
  *   由于相反方向的法线相反，同一对卡片双向都传相同的正 offset 时，两条曲线会自动分居两侧。
+ * - `anchors` 存在任一端自由锚点时，改用锚点 + 所在边外法线的旧式曲线；
+ *   缺失的一端按两卡片中心射线补默认边界点。
  */
 export function computeArrowGeometry(
   from: Rect,
   to: Rect,
   routingOffset = 0,
+  anchors?: ArrowAnchorPair | null,
 ): ArrowGeometry {
   const f: Rect = {
     x: finiteOr(from.x, 0),
@@ -550,6 +854,14 @@ export function computeArrowGeometry(
     w: Math.max(1, finiteOr(to.w, 1)),
     h: Math.max(1, finiteOr(to.h, 1)),
   };
+  const sourceShape = validateArrowAnchorShape(anchors?.source);
+  const targetShape = validateArrowAnchorShape(anchors?.target);
+  const customSource = sourceShape.ok ? sourceShape.anchor : undefined;
+  const customTarget = targetShape.ok ? targetShape.anchor : undefined;
+  if (customSource || customTarget) {
+    const defaults = defaultAnchorsBetweenRects(f, t);
+    return anchoredArrowGeometry(f, t, customSource ?? defaults.source, customTarget ?? defaults.target);
+  }
   const offset = finiteOr(routingOffset, 0);
 
   const fcx = f.x + f.w / 2;
@@ -644,7 +956,8 @@ export function computeArrowGeometry(
   const start: Point = { x: cleanZero(finiteOr(sx, fcx)), y: cleanZero(finiteOr(sy, fcy)) };
   const end: Point = { x: cleanZero(finiteOr(ex, tcx)), y: cleanZero(finiteOr(ey, tcy)) };
   const mid: Point = { x: cleanZero(finiteOr(midX, 0)), y: cleanZero(finiteOr(midY, 0)) };
-  return { path, start, end, mid, endAngle, label: { x: mid.x, y: mid.y } };
+  const arrowPoints = arrowHeadPolygon(end, endAngle, ARROW_HEAD_LENGTH, ARROW_HEAD_HALF_WIDTH);
+  return { path, start, end, mid, endAngle, label: { x: mid.x, y: mid.y }, arrowPoints };
 }
 
 /* ── 当前页的视觉引用（自动布局与 PNG 共用） ───────────────── */
@@ -858,6 +1171,54 @@ export function sheetArrows(doc: LoomDoc, sheet: SheetMeta): ReferenceArrow[] {
     });
   }
   return arrows;
+}
+
+export interface ReferenceArrowEndpoints {
+  from: ElementRef;
+  to: ElementRef;
+}
+
+/**
+ * 文档里**所有逻辑引用**对应的视觉箭头 id → 两端元素（忽略当前页显隐 / 歧义）。
+ *
+ * 用于锚点生命周期：隐藏卡片 / 页面时引用仍逻辑存在，锚点必须保留；
+ * 只有引用值被清除 / 字段配置改动 / 元素或类型删除等令引用真正消失时，
+ * 该 id 才从集合中消失，随后 reconcile / serialize 剪掉陈旧锚点。
+ * 与 sheetArrows 复用同一套私有引用收集规则（多语言、inline 排除、数组 / 字典展开）。
+ */
+export function docReferenceArrowEndpoints(doc: LoomDoc): Map<string, ReferenceArrowEndpoints> {
+  const typeByName = new Map<string, EnumType>();
+  for (const type of doc.types) typeByName.set(type.name, type);
+  const endpoints = new Map<string, ReferenceArrowEndpoints>();
+  for (const type of doc.types) {
+    for (const [holderName, element] of Object.entries(type.elements)) {
+      if (!element || !element.values) continue;
+      const holder: ElementRef = { type: type.name, name: holderName };
+      for (const field of type.fields) {
+        if (!hasOwn(element.values, field.name)) continue;
+        const raw = element.values[field.name];
+        for (const contextRaw of fieldValueContexts(field, raw, doc)) {
+          for (const ref of collectPlainFieldReferences(field, contextRaw)) {
+            if (!ref.targetName) continue;
+            const targetType = typeByName.get(ref.targetType);
+            if (!targetType || !hasOwn(targetType.elements, ref.targetName)) continue;
+            if (holder.type === ref.targetType && holder.name === ref.targetName) continue;
+            const target: ElementRef = { type: ref.targetType, name: ref.targetName };
+            const from = ref.direction === 'out' ? holder : target;
+            const to = ref.direction === 'out' ? target : holder;
+            const id = `${elementRefKey(from)}>${elementRefKey(to)}`;
+            if (!endpoints.has(id)) endpoints.set(id, { from, to });
+          }
+        }
+      }
+    }
+  }
+  return endpoints;
+}
+
+/** 文档里所有逻辑引用可能产生的箭头 id 集合（用于锚点剪枝）。 */
+export function docReferenceArrowIds(doc: LoomDoc): Set<string> {
+  return new Set(docReferenceArrowEndpoints(doc).keys());
 }
 
 export interface HiddenReferenceLink {
