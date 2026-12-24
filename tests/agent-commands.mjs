@@ -165,7 +165,8 @@ check('参数校验区分用法错误（CommandInputError）与业务错误（Lo
 
 check('skill 与 CLI guide 文本同步；AGENTS 一句话与安装文档存在', () => {
   const skillPath = path.join(root, 'skills', 'graphcraft-cli', 'SKILL.md');
-  const skill = fs.readFileSync(skillPath, 'utf8');
+  // Windows 检出（core.autocrlf）可能把工作树文件写成 CRLF；仅统一换行为 LF，再严格校验 frontmatter 与正文同步。
+  const skill = fs.readFileSync(skillPath, 'utf8').replace(/\r\n?/g, '\n');
   assert.ok(skill.startsWith('---\nname: graphcraft-cli\n'), 'skill 需要 frontmatter');
   const guide = skill.replace(/^---\n[\s\S]*?\n---\n\n/, '');
   const guideText = fs.readFileSync(path.join(root, 'src', 'cli', 'guide.ts'), 'utf8');

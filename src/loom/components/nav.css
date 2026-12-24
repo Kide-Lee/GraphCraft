@@ -330,11 +330,11 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   }
 
   /* 与 styles.css ≤980 的隐藏规则配对：641–980 重新显示保存状态文字。 */
-  .app .topbar .save-state > span:last-child {
+  .topbar .save-state > span:last-child {
     display: inline;
   }
 
-  .app .topbar .save-state .save-dot {
+  .topbar .save-state .save-dot {
     width: 7px;
     height: 7px;
   }
@@ -390,7 +390,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   min-width: 0;
 }
 
-.library-rail .rail-primary .library-rail-icon .icon-display {
+.rail-primary .library-rail-icon .icon-display {
   color: currentColor;
 }
 
@@ -458,7 +458,7 @@ html[data-theme='light'] .recipe-sidebar.nav-sidebar .sidebar-settings:hover {
   color: currentColor;
 }
 
-.recipe-sidebar.nav-sidebar .sidebar-item .library-icon .icon-display {
+.recipe-sidebar.nav-sidebar .library-icon .icon-display {
   width: 16px;
   height: 16px;
   border-radius: 4px;

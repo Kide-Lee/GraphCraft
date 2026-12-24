@@ -397,9 +397,10 @@ html[data-theme='light'] .bottom-bar .sheet-tab:hover {
   background: rgba(24, 35, 52, 0.06);
 }
 
-html[data-theme='light'] .bottom-bar .zoom-capsule .dock-btn:hover,
-html[data-theme='light'] .bottom-bar .zoom-capsule .zoom-readout:hover,
-html[data-theme='light'] .bottom-bar .zoom-capsule .dock-fit:hover {
+/* .zoom-capsule 只存在于 .bottom-bar（BottomBar.tsx），省略 .bottom-bar 一层以保持选择器复杂度。 */
+html[data-theme='light'] .zoom-capsule .dock-btn:hover,
+html[data-theme='light'] .zoom-capsule .zoom-readout:hover,
+html[data-theme='light'] .zoom-capsule .dock-fit:hover {
   background: rgba(24, 35, 52, 0.07);
   color: var(--text);
 }

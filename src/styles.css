@@ -22,8 +22,6 @@
   --mono: var(--gc-font-mono);
   --canvas-dot: var(--gc-canvas-dot);
   --minimap-selected-stroke: var(--gc-minimap-selected);
-  --port-surface: var(--gc-port-surface);
-  --port-ring: var(--gc-port-ring);
   --empty-node-bg: #171c26;
   --empty-node-stroke: rgba(255, 255, 255, 0.11);
   --empty-bar-strong: rgba(255, 255, 255, 0.52);
@@ -51,7 +49,7 @@
 
 html,
 body,
-#root {
+.gc-app-root {
   width: 100%;
   height: 100%;
   margin: 0;
@@ -592,15 +590,6 @@ html[data-theme="light"] .marquee-box {
   border-color: color-mix(in srgb, var(--item-color) 68%, var(--text-2));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--item-color) 42%, transparent),
     0 18px 38px -14px rgba(0, 0, 0, 0.62);
-}
-
-.canvas-root.is-connecting .port.is-targetable .port-dot {
-  transform: scale(1.25);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--item-color) 22%, transparent);
-}
-
-.canvas-root.is-connecting .port.is-targetable {
-  cursor: pointer;
 }
 
 /* ── 浮动工具与底部控制 ───────────────────────────────────── */
@@ -2560,11 +2549,6 @@ html[data-theme="light"] .recipe-node.is-dragging {
     0 0 0 1px color-mix(in srgb, var(--accent) 48%, #465b31);
 }
 
-html[data-theme="light"] .port:hover .port-dot,
-html[data-theme="light"] .canvas-root.is-connecting .port.is-targetable .port-dot {
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--item-color) 28%, transparent);
-}
-
 /* 画布底栏是透明容器，内部胶囊才是白色 */
 html[data-theme="light"] .bottom-bar {
   border-color: transparent;
@@ -2910,11 +2894,6 @@ html[data-theme="light"] .toast-close:hover {
 }
 
 /* 物品卡片、自由出入点与按建筑配色提示（浅色） */
-html[data-theme="light"] {
-  --port-surface: #fffdf9;
-  --port-ring: rgba(255, 255, 255, 0.95);
-}
-
 html[data-theme="light"] .item-node.is-dragging {
   border-color: color-mix(in srgb, var(--item-color) 58%, #33475a);
   box-shadow: 0 22px 44px -14px rgba(40, 48, 64, 0.3),

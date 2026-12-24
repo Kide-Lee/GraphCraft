@@ -1,3 +1,5 @@
 * text=auto
+# Skill 的 YAML frontmatter 需要以 LF 开头，避免 Windows 检出为 CRLF 后不被识别。
+skills/**/SKILL.md text eol=lf
 *.png binary
 *.ico binary

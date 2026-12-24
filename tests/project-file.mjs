@@ -152,32 +152,146 @@ await check('F1：in-flight 保存期间外部写入 → rename 前二次 hash �
   assert.ok(!fs.existsSync(`${projectC}.graphcraft.lock`), '冲突后应释放旁路锁');
 });
 
-await check('F3：只读目录可打开/只读，保存返回 READ_ONLY 且不改文件（锁不可创建时读回退）', async () => {
-  manager.dispose();
+await check('F3：只读目录可打开/只读，保存返回 READ_ONLY 且不改文件（仅在 OS 真正禁止写入时断言）', async () => {
+  manager?.dispose();
   const roDir = path.join(root, 'readonly-dir');
-  fs.mkdirSync(roDir, { recursive: true });
   const roProject = path.join(roDir, 'ro.json');
-  fs.writeFileSync(roProject, '{"name":"只读工程"}', 'utf8');
-  const originalMode = fs.statSync(roDir).mode & 0o777;
-  const projectMode = fs.statSync(roProject).mode & 0o777;
-  fs.chmodSync(roProject, 0o444);
-  fs.chmodSync(roDir, 0o555);
+  const probe = path.join(roDir, '.write-probe');
+  let originalMode = 0o755;
+  let projectMode = 0o644;
   try {
+    fs.mkdirSync(roDir, { recursive: true });
+    fs.writeFileSync(roProject, '{"name":"只读工程"}', 'utf8');
+    originalMode = fs.statSync(roDir).mode & 0o777;
+    projectMode = fs.statSync(roProject).mode & 0o777;
+    fs.chmodSync(roProject, 0o444);
+    fs.chmodSync(roDir, 0o555);
+    // Windows / root 下 chmod 555 的目录仍可能允许创建文件：先用可清理探针确认 OS 是否真正强制执行只读目录。
+    let enforcedReadOnly = false;
+    try {
+      const handle = fs.openSync(probe, 'wx');
+      fs.closeSync(handle);
+    } catch (error) {
+      if (error && ['EACCES', 'EPERM', 'EROFS'].includes(error.code)) enforcedReadOnly = true;
+      else throw error;
+    }
+    try { fs.unlinkSync(probe); } catch { /* 探针未创建或删除失败：由 finally 的 rmSync 兜底清理 */ }
+    if (!enforcedReadOnly) {
+      console.log('  - F3：当前平台 / 身份下 chmod 555 目录仍可写（目录只读策略未被 OS 强制执行），跳过目录阻断断言');
+      return;
+    }
     manager = makeManager();
     manager.authorizePath(roProject); // 授权文件写在 userData，不写只读目录
     const staged = await manager.stageBind(roProject, manager.issueBindToken(roProject));
     assert.equal(staged.ok, true, JSON.stringify(staged));
     assert.equal(staged.lockSkipped, true, '只读目录应走无锁只读回退');
     assert.equal(staged.text, '{"name":"只读工程"}');
+    assert.deepEqual(fs.readdirSync(roDir), ['ro.json'], '只读目录读取不得创建锁文件');
     const committed = await manager.commitStagedBind(staged.stageId);
     assert.equal(committed.ok, true, JSON.stringify(committed));
     const saveResult = await manager.save(new TextEncoder().encode('{"name":"写不进去"}'), roProject);
     assert.equal(saveResult.ok, false);
     assert.equal(saveResult.error, 'READ_ONLY');
     assert.equal(fs.readFileSync(roProject, 'utf8'), '{"name":"只读工程"}');
+    assert.deepEqual(fs.readdirSync(roDir), ['ro.json'], '只读目录保存被拒后不得遗留锁或临时文件');
   } finally {
-    fs.chmodSync(roDir, originalMode || 0o755);
-    fs.chmodSync(roProject, projectMode || 0o644);
+    manager?.dispose();
+    // 恢复权限各自独立 try/catch：恢复失败不得阻止删除临时目录，避免残留 readonly-dir。
+    try { fs.chmodSync(roProject, projectMode || 0o644); } catch { /* 忽略 */ }
+    try { fs.chmodSync(roDir, originalMode || 0o755); } catch { /* 忽略 */ }
+    try { fs.rmSync(roDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+  }
+});
+
+await check('F3b：只读目标文件走确定的无锁只读回退；读取不建锁，保存返回 READ_ONLY 且无残留', async () => {
+  manager?.dispose();
+  const roTargetDir = path.join(root, 'readonly-target-dir');
+  const roTarget = path.join(roTargetDir, 'readonly-target.json');
+  let targetMode = 0o644;
+  try {
+    fs.mkdirSync(roTargetDir, { recursive: true });
+    fs.writeFileSync(roTarget, '{"name":"只读目标"}', 'utf8');
+    targetMode = fs.statSync(roTarget).mode & 0o777;
+    fs.chmodSync(roTarget, 0o444);
+    assert.equal(fs.statSync(roTarget).mode & 0o222, 0, '前提：只读目标文件没有写权限位');
+    // 以 OS 实际 access 结果确认该文件确实不可写（Windows 只读属性 / 非 root POSIX 生效；root POSIX 可写则跳过）。
+    let enforcedReadOnly = false;
+    try {
+      fs.accessSync(roTarget, fs.constants.W_OK);
+    } catch (error) {
+      if (error && ['EACCES', 'EPERM', 'EROFS'].includes(error.code)) enforcedReadOnly = true;
+      else throw error;
+    }
+    if (!enforcedReadOnly) {
+      console.log('  - F3b：当前平台 / 身份下 chmod 444 目标文件仍可写（只读策略未被 OS 强制执行），跳过只读文件断言');
+      return;
+    }
+    manager = makeManager();
+    manager.authorizePath(roTarget);
+    const staged = await manager.stageBind(roTarget, manager.issueBindToken(roTarget));
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+    assert.equal(staged.lockSkipped, true, '只读目标文件应走无锁只读回退');
+    assert.equal(staged.text, '{"name":"只读目标"}');
+    assert.deepEqual(fs.readdirSync(roTargetDir), ['readonly-target.json'], '只读目标文件不得创建锁文件');
+    const committed = await manager.commitStagedBind(staged.stageId);
+    assert.equal(committed.ok, true, JSON.stringify(committed));
+    const read = await manager.readPathLocked(roTarget);
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.equal(read.lockSkipped, true, '只读目标文件读取不应创建旁路锁');
+    assert.equal(read.text, '{"name":"只读目标"}');
+    const saveResult = await manager.save(new TextEncoder().encode('{"name":"写不进去"}'), roTarget);
+    assert.equal(saveResult.ok, false);
+    assert.equal(saveResult.error, 'READ_ONLY');
+    assert.equal(fs.readFileSync(roTarget, 'utf8'), '{"name":"只读目标"}');
+    assert.deepEqual(fs.readdirSync(roTargetDir), ['readonly-target.json'], '只读目标目录不得遗留锁或临时文件');
+  } finally {
+    manager?.dispose();
+    // 恢复权限失败不阻止清理临时目录，避免残留 readonly-target-dir。
+    try { fs.chmodSync(roTarget, targetMode || 0o644); } catch { /* 忽略 */ }
+    try { fs.rmSync(roTargetDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+  }
+});
+
+await check('F3c：目录仅有只读属性但实际可写（Windows / root）应正常加锁并保存，不误判 READ_ONLY', async () => {
+  manager?.dispose();
+  const attrDir = path.join(root, 'attr-readonly-dir');
+  const attrFile = path.join(attrDir, 'writable.json');
+  const probe = path.join(attrDir, '.write-probe');
+  let dirMode = 0o755;
+  try {
+    fs.mkdirSync(attrDir, { recursive: true });
+    fs.writeFileSync(attrFile, '{"name":"可写工程"}', 'utf8');
+    dirMode = fs.statSync(attrDir).mode & 0o777;
+    fs.chmodSync(attrDir, 0o555);
+    // 探针判断目录是否实际仍可写；只有 OS 仍允许写入时才验证「不把只读属性误判为只读」。
+    let actuallyWritable = false;
+    try {
+      const handle = fs.openSync(probe, 'wx');
+      fs.closeSync(handle);
+      actuallyWritable = true;
+    } catch (error) {
+      if (!error || !['EACCES', 'EPERM', 'EROFS'].includes(error.code)) throw error;
+    }
+    try { fs.unlinkSync(probe); } catch { /* 探针未创建或由 finally 清理 */ }
+    if (!actuallyWritable) {
+      console.log('  - F3c：当前平台 / 身份下 chmod 555 目录确实不可写，跳过「只读属性但可写」补充验证');
+      return;
+    }
+    manager = makeManager();
+    manager.authorizePath(attrFile);
+    const staged = await manager.stageBind(attrFile, manager.issueBindToken(attrFile));
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+    assert.equal(staged.lockSkipped, false, '实际可写的目录应正常获取旁路锁，不能按 mode 位误判只读');
+    const committed = await manager.commitStagedBind(staged.stageId);
+    assert.equal(committed.ok, true, JSON.stringify(committed));
+    const saved = await manager.save(new TextEncoder().encode('{"name":"保存成功"}'), attrFile);
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    assert.equal(fs.readFileSync(attrFile, 'utf8'), '{"name":"保存成功"}');
+    assert.ok(!fs.existsSync(`${attrFile}.graphcraft.lock`), '保存后应释放旁路锁');
+  } finally {
+    manager?.dispose();
+    try { fs.chmodSync(attrDir, dirMode || 0o755); } catch { /* 忽略 */ }
+    try { fs.rmSync(attrDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
   }
 });
 

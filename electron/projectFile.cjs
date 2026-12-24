@@ -34,6 +34,37 @@ function sha256(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+const ACCESS_DENIED_CODES = new Set(['EACCES', 'EPERM', 'EROFS']);
+
+/**
+ * 目标文件或其所在目录当前是否确实不可写。
+ *
+ * 必须查询运行时的实际可写性（fs.accessSync(..., W_OK)），不能只看 stat.mode 权限位：
+ * - Windows：chmod 只读属性会让目录的 stat.mode 去掉写位（chmod 0555 读回 0444），但目录的只读属性
+ *   并不阻止创建 / 重命名子文件；只看 mode 会把这种本来能正常加锁、保存的目录永久误判为只读；
+ * - POSIX：root / ACL 等身份同样可能写入没有写位的目录或文件，mode 位不等于实际可写性。
+ * 仅当 access 明确以 EACCES/EPERM/EROFS 拒绝时视为只读；目标文件不存在（ENOENT/ENOTDIR，如新导出）
+ * 时只看所在目录；目录不存在或其它错误不在此判定，交由后续读取 / 加锁 / 写入流程按原逻辑处理。
+ * access 与实际写入之间仍有竞争窗口，acquireFileLock / atomicWrite 的 EACCES/EPERM/EROFS
+ * catch 回退分支继续保留。
+ */
+function isReadOnlyTarget(target) {
+  try {
+    fs.accessSync(path.dirname(target), fs.constants.W_OK);
+  } catch (error) {
+    if (error && ACCESS_DENIED_CODES.has(error.code)) return true;
+    // 目录不存在（ENOENT/ENOTDIR）或其它错误：不在此判定，交回后续原流程处理。
+    return false;
+  }
+  try {
+    fs.accessSync(target, fs.constants.W_OK);
+  } catch (error) {
+    if (error && ACCESS_DENIED_CODES.has(error.code)) return true;
+    // 目标尚不存在（ENOENT/ENOTDIR，例如新导出）或其它错误：不判定只读，继续原流程。
+  }
+  return false;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -388,8 +419,12 @@ function createProjectFileManager(options) {
     });
   }
 
-  /** 只读操作（打开 / 绑定 / 恢复）尽量走旁路锁；目录只读导致无法创建锁文件时允许无锁只读回退。 */
+  /** 只读操作（打开 / 绑定 / 恢复）尽量走旁路锁；目录 / 目标实际不可写导致无法或不应创建锁文件时允许无锁只读回退。 */
   async function acquireReadLock(target) {
+    // 实际可写性检查表明只读时不尝试创建锁文件，直接走无锁只读回退（正常可写目录不会被 mode 位误判）。
+    if (isReadOnlyTarget(target)) {
+      return { release: async () => {}, lockSkipped: true };
+    }
     try {
       const lock = await acquireFileLock(target);
       return { release: () => lock.release(), lockSkipped: false };
@@ -672,6 +707,10 @@ function createProjectFileManager(options) {
     return enqueue(async () => {
       const target = boundPath;
       if (!target) return { ok: false, error: 'NOT_BOUND' };
+      // 实际不可写的目录 / 目标文件：不创建锁或临时文件，直接返回 READ_ONLY（不改动工程文件）。
+      if (isReadOnlyTarget(target)) {
+        return { ok: false, error: 'READ_ONLY', message: '工程所在目录只读或不可写，无法保存' };
+      }
       const expectedHash = acceptedHash;
       let lock;
       try {
