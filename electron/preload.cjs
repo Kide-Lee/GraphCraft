@@ -5,6 +5,7 @@
  * - saveExport：把导出的字节交给主进程弹出原生保存对话框；
  * - windowControls：自绘标题栏按钮使用的最小化 / 最大化 / 关闭与状态订阅。
  * - toggleDevTools：只从顶栏菜单切换开发者工具，不暴露通用 IPC。
+ * 另含启动文件窄接口：只通知「有待取文件」，路径与一次性绑定令牌仅能向主进程取回。
  * 不暴露 ipcRenderer、文件系统或任何 Node.js 能力。
  */
 const { contextBridge, ipcRenderer } = require('electron');
@@ -192,6 +193,17 @@ const api = {
   /** 打开一个 .json 工程：主进程弹原生选择器并读回文本与正斜杠路径。 */
   openProject() {
     return ipcRenderer.invoke('graphcraft:open-project');
+  },
+  /** 取出主进程排队的启动 / 第二实例待打开工程：返回授权路径与一次性绑定令牌，空队列返回 null。 */
+  takeLaunchProject() {
+    return ipcRenderer.invoke('graphcraft:take-launch-project');
+  },
+  /** 主进程通知有新的启动文件待取（无路径负载）；返回退订函数。 */
+  onLaunchProjectAvailable(listener) {
+    if (typeof listener !== 'function') throw new TypeError('启动文件通知回调必须是函数');
+    const handler = () => listener();
+    ipcRenderer.on('graphcraft:launch-project-available', handler);
+    return () => ipcRenderer.removeListener('graphcraft:launch-project-available', handler);
   },
   /** 先选导出位置（返回一次性 token 与路径），渲染层可在写入前按新目录重定位文件地址。 */
   prepareExport(options) {

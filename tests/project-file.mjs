@@ -339,6 +339,94 @@ await check('A5：bind/unbind 递增 epoch；unbind(keepLastBound) 保留 lastBo
   assert.equal(manager.getLastBoundPath(), projectB);
 });
 
+await check('F5：launch 临时授权不落盘；取消 / 提交失败清理，提交成功才持久，不误删原授权或当前绑定', async () => {
+  const launchBad = path.join(root, 'launch-bad.json');
+  const launchGood = path.join(root, 'launch-good.json');
+  const launchDefault = path.join(root, 'launch-default.json');
+  const launchOtherBad = path.join(root, 'launch-other-bad.json');
+  const launchStale = path.join(root, 'launch-stale.json');
+  fs.writeFileSync(launchBad, '{"name":"bad"}');
+  fs.writeFileSync(launchGood, '{"name":"good"}');
+  fs.writeFileSync(launchDefault, '{"name":"default"}');
+  fs.writeFileSync(launchOtherBad, '{"name":"other"}');
+  fs.writeFileSync(launchStale, '{"name":"stale"}');
+  const authFile = path.join(userDataDir, 'runtime', 'authorized-files.json');
+  const readAuth = () => JSON.parse(fs.readFileSync(authFile, 'utf8'));
+  const hasPath = (list, target) =>
+    Array.isArray(list) && list.some((item) => typeof item === 'string' && path.resolve(item) === path.resolve(target));
+  assert.equal(manager.getBoundPath(), projectB);
+  assert.equal(hasPath(readAuth().paths, projectA), true, '前置：projectA 已被持久授权');
+
+  // 不带 options 仍沿用原行为：立即持久写入授权文件。
+  assert.equal(manager.authorizePath(launchDefault), true);
+  assert.equal(hasPath(readAuth().paths, launchDefault), true, '默认授权仍持久化');
+
+  // launch 临时授权：仅进程内，不写 authorized-files.json，不视为持久授权；stageBind 可消费。
+  assert.equal(manager.authorizePath(launchBad, { persist: false }), true);
+  assert.equal(manager.isAuthorized(launchBad), false, '临时授权不得暴露为持久授权');
+  assert.equal(hasPath(readAuth().paths, launchBad), false, '临时授权不得写入授权文件');
+  // 已授权路径再以临时方式授权，不改变其持久状态；后续取消也不得误删。
+  assert.equal(manager.authorizePath(projectA, { persist: false }), true);
+  assert.equal(manager.isAuthorized(projectA), true);
+  const badStage = await manager.stageBind(launchBad, manager.issueBindToken(launchBad));
+  assert.equal(badStage.ok, true, JSON.stringify(badStage));
+  assert.equal(manager.getBoundPath(), projectB, '暂存不得改变当前绑定');
+  manager.cancelStagedBind(badStage.stageId);
+  assert.equal(manager.isAuthorized(launchBad), false, '取消后临时授权应清理');
+  const afterCancel = readAuth();
+  assert.equal(hasPath(afterCancel.paths, launchBad), false, '取消后授权文件仍不含失败路径');
+  assert.equal(hasPath(afterCancel.paths, projectA), true, '原已授权路径不得被误删');
+  assert.equal(path.resolve(afterCancel.lastBoundPath), path.resolve(projectB), 'lastBoundPath 不得受取消影响');
+  assert.equal(manager.getBoundPath(), projectB);
+  // 临时授权清理后，新令牌也不能绕过授权进入 stageBind。
+  const retryStage = await manager.stageBind(launchBad, manager.issueBindToken(launchBad));
+  assert.equal(retryStage.ok, false);
+  assert.equal(retryStage.code, 'UNAUTHORIZED_PATH', '取消后不应保留可用临时授权');
+
+  // commit STAGE_STALE 失败：临时授权清理，旧绑定不变。
+  assert.equal(manager.authorizePath(launchStale, { persist: false }), true);
+  const staleStage = await manager.stageBind(launchStale, manager.issueBindToken(launchStale));
+  assert.equal(staleStage.ok, true, JSON.stringify(staleStage));
+  fs.writeFileSync(launchStale, '{"name":"changed during stage"}');
+  const staleCommit = await manager.commitStagedBind(staleStage.stageId);
+  assert.equal(staleCommit.ok, false);
+  assert.equal(staleCommit.code, 'STAGE_STALE');
+  assert.equal(manager.isAuthorized(launchStale), false, '提交失败应清理临时授权');
+  assert.equal(hasPath(readAuth().paths, launchStale), false, '提交失败不得持久授权');
+  assert.equal(manager.getBoundPath(), projectB);
+  // 失败后渲染层仍可能调用 cancelBind：必须幂等，不能误删其他授权。
+  assert.deepEqual(manager.cancelStagedBind(staleStage.stageId), { ok: true });
+
+  // 合法 launch 临时授权：stageBind + commit 成功后才转持久授权并写入文件。
+  assert.equal(manager.authorizePath(launchGood, { persist: false }), true);
+  assert.equal(hasPath(readAuth().paths, launchGood), false, '提交前不得写入授权文件');
+  const goodStage = await manager.stageBind(launchGood, manager.issueBindToken(launchGood));
+  assert.equal(goodStage.ok, true, JSON.stringify(goodStage));
+  const committed = await manager.commitStagedBind(goodStage.stageId);
+  assert.equal(committed.ok, true, JSON.stringify(committed));
+  assert.equal(manager.getBoundPath(), launchGood);
+  assert.equal(manager.isAuthorized(launchGood), true, '提交成功后应转为持久授权');
+  const afterCommit = readAuth();
+  assert.equal(hasPath(afterCommit.paths, launchGood), true, '提交成功后授权文件应包含该路径');
+  assert.equal(path.resolve(afterCommit.lastBoundPath), path.resolve(launchGood));
+  assert.equal(hasPath(afterCommit.paths, launchBad), false, '失败路径不得进入授权文件');
+  assert.equal(hasPath(afterCommit.paths, launchStale), false, 'STAGE_STALE 路径不得进入授权文件');
+
+  // 再次取消其他 launch 临时授权：不误删当前 / 上次绑定路径及其持久授权。
+  assert.equal(manager.authorizePath(launchOtherBad, { persist: false }), true);
+  const otherStage = await manager.stageBind(launchOtherBad, manager.issueBindToken(launchOtherBad));
+  assert.equal(otherStage.ok, true, JSON.stringify(otherStage));
+  manager.cancelStagedBind(otherStage.stageId);
+  assert.equal(manager.getBoundPath(), launchGood, '取消其他临时授权不得影响当前绑定');
+  assert.equal(manager.getLastBoundPath(), launchGood);
+  assert.equal(manager.isAuthorized(launchGood), true, '已提交的 launch 路径保持持久授权');
+  assert.equal(manager.isAuthorized(launchOtherBad), false);
+  const finalAuth = readAuth();
+  assert.equal(hasPath(finalAuth.paths, launchOtherBad), false);
+  assert.equal(hasPath(finalAuth.paths, launchGood), true);
+  assert.equal(path.resolve(finalAuth.lastBoundPath), path.resolve(launchGood));
+});
+
 manager?.dispose();
 fs.rmSync(root, { recursive: true, force: true });
 const failed = results.filter((item) => !item.ok);

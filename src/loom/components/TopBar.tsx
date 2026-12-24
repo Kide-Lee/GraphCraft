@@ -133,6 +133,18 @@ export function TopBar({
           </button>
           {menu === 'more' && (
             <div className="menu topbar-menu-from-left" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                data-testid="menu-open-project"
+                onClick={() => runMenuAction(onOpen)}
+              >
+                <span className="menu-icon">
+                  <Icon name="folder" size={17} />
+                </span>
+                <span className="menu-text">{t('打开工程文件…')}</span>
+              </button>
               <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onNewBlank)}>
                 <span className="menu-icon">
                   <Icon name="plus" size={17} />

@@ -247,6 +247,8 @@ function createProjectFileManager(options) {
   let disposed = false;
   let opChain = Promise.resolve();
   const bindTokens = new Map();
+  /** launch 启动文件的进程内临时授权：key → { path, count }。不持久化、不占持久授权上限。 */
+  const tempAuthorized = new Map();
 
   function enqueue(operation) {
     const next = opChain.then(operation, operation);
@@ -297,20 +299,43 @@ function createProjectFileManager(options) {
     }
   }
 
-  function authorizePath(rawPath) {
+  function releaseTempAuthorization(rawPath) {
+    if (typeof rawPath !== 'string' || !path.isAbsolute(rawPath)) return false;
+    const key = pathKey(rawPath);
+    const entry = tempAuthorized.get(key);
+    if (!entry) return false;
+    entry.count -= 1;
+    if (entry.count <= 0) tempAuthorized.delete(key);
+    return true;
+  }
+
+  /**
+   * 授权路径。默认持久写入 authorized-files.json（打开对话框 / 导出 / 用户确认恢复）。
+   * `{ persist: false }` 仅作进程内临时授权（启动参数 / 第二实例待打开工程）：
+   * 不写授权文件、不占用 64 条持久授权上限；仅 stageBind 可消费，取消或失败时清理，
+   * 只有 commitStagedBind 成功后才转成持久授权。
+   */
+  function authorizePath(rawPath, options = {}) {
     if (typeof rawPath !== 'string' || !rawPath || rawPath.includes('\u0000')) return false;
     if (!path.isAbsolute(rawPath)) return false;
     const resolved = path.resolve(rawPath);
     const key = pathKey(resolved);
-    if (!authorized.has(key)) {
-      authorized.add(key);
-      authorizedOrder.push(resolved);
-      if (authorizedOrder.length > 64) {
-        const removed = authorizedOrder.splice(0, authorizedOrder.length - 64);
-        for (const item of removed) authorized.delete(pathKey(item));
-      }
-      persistAuthorized();
+    const persist = !options || options.persist !== false;
+    if (authorized.has(key)) return true;
+    if (!persist) {
+      const temp = tempAuthorized.get(key);
+      if (temp) temp.count += 1;
+      else tempAuthorized.set(key, { path: resolved, count: 1 });
+      return true;
     }
+    authorized.add(key);
+    authorizedOrder.push(resolved);
+    tempAuthorized.delete(key);
+    if (authorizedOrder.length > 64) {
+      const removed = authorizedOrder.splice(0, authorizedOrder.length - 64);
+      for (const item of removed) authorized.delete(pathKey(item));
+    }
+    persistAuthorized();
     return true;
   }
 
@@ -464,25 +489,45 @@ function createProjectFileManager(options) {
       return { ok: false, error: '工程路径无效', code: 'INVALID_PATH' };
     }
     const resolved = path.resolve(rawPath);
+    const key = pathKey(resolved);
     if (!consumeBindToken(token, resolved)) {
       return { ok: false, error: '绑定令牌无效或已过期，请重新打开 / 导出工程', code: 'BIND_TOKEN' };
     }
-    if (!authorized.has(pathKey(resolved))) {
+    if (!authorized.has(key) && !tempAuthorized.has(key)) {
       return { ok: false, error: '该路径未通过打开 / 导出授权，禁止绑定', code: 'UNAUTHORIZED_PATH' };
     }
+    // 仅由 launch 临时授权（尚未持久授权）：本 stage 失败时归还此次临时授权；
+    // 暂存成功后由 stage 持有，留待 commit 转持久或 cancel 清理。
+    const tempOnly = !authorized.has(key) && tempAuthorized.has(key);
+    const dropTempOnFailure = () => {
+      if (tempOnly) releaseTempAuthorization(resolved);
+    };
     try {
       const parentStat = fs.statSync(path.dirname(resolved));
-      if (!parentStat.isDirectory()) return { ok: false, error: '工程所在目录不存在' };
+      if (!parentStat.isDirectory()) {
+        dropTempOnFailure();
+        return { ok: false, error: '工程所在目录不存在' };
+      }
     } catch {
+      dropTempOnFailure();
       return { ok: false, error: '工程所在目录不存在' };
     }
     try {
       const lock = await acquireReadLock(resolved);
       try {
         const state = await readDiskState(resolved);
-        if (!state.exists) return { ok: false, error: '工程文件不存在', code: 'NOT_FOUND' };
-        if (!state.isFile) return { ok: false, error: '工程路径不是文件', code: 'NOT_FOUND' };
-        if (state.tooLarge) return { ok: false, error: '工程文件超过 8 MB', code: 'TOO_LARGE' };
+        if (!state.exists) {
+          dropTempOnFailure();
+          return { ok: false, error: '工程文件不存在', code: 'NOT_FOUND' };
+        }
+        if (!state.isFile) {
+          dropTempOnFailure();
+          return { ok: false, error: '工程路径不是文件', code: 'NOT_FOUND' };
+        }
+        if (state.tooLarge) {
+          dropTempOnFailure();
+          return { ok: false, error: '工程文件超过 8 MB', code: 'TOO_LARGE' };
+        }
         stageSeq += 1;
         const stageId = `stage_${stageSeq}_${crypto.randomBytes(6).toString('hex')}`;
         stagedBinds.set(stageId, {
@@ -490,10 +535,15 @@ function createProjectFileManager(options) {
           hash: state.hash,
           text: state.text,
           createdAt: Date.now(),
+          tempAuth: tempOnly,
         });
         if (stagedBinds.size > 16) {
           const oldest = stagedBinds.keys().next().value;
-          if (oldest) stagedBinds.delete(oldest);
+          if (oldest) {
+            const evicted = stagedBinds.get(oldest);
+            stagedBinds.delete(oldest);
+            if (evicted?.tempAuth) releaseTempAuthorization(evicted.path);
+          }
         }
         return {
           ok: true,
@@ -507,6 +557,7 @@ function createProjectFileManager(options) {
         await lock.release();
       }
     } catch (error) {
+      dropTempOnFailure();
       return { ok: false, error: error instanceof Error ? error.message : String(error), code: error && error.code };
     }
   }
@@ -520,19 +571,23 @@ function createProjectFileManager(options) {
       if (!current) return { ok: false, error: '绑定会话不存在或已失效', code: 'STAGE_INVALID' };
       let released = false;
       let lock;
+      const dropStaged = () => {
+        stagedBinds.delete(stageId);
+        if (current.tempAuth) releaseTempAuthorization(current.path);
+      };
       try {
         lock = await acquireReadLock(current.path);
         const state = await readDiskState(current.path);
         if (!state.exists || !state.isFile) {
-          stagedBinds.delete(stageId);
+          dropStaged();
           return { ok: false, error: '工程文件不可读', code: 'NOT_FOUND' };
         }
         if (state.tooLarge) {
-          stagedBinds.delete(stageId);
+          dropStaged();
           return { ok: false, error: '工程文件超过 8 MB', code: 'TOO_LARGE' };
         }
         if (state.hash !== current.hash) {
-          stagedBinds.delete(stageId);
+          dropStaged();
           return { ok: false, error: '工程文件在打开过程中被修改，请重新打开', code: 'STAGE_STALE' };
         }
         stagedBinds.delete(stageId);
@@ -542,6 +597,10 @@ function createProjectFileManager(options) {
         observedHash = current.hash;
         bindingEpoch += 1;
         lastBoundPath = current.path;
+        if (current.tempAuth) {
+          // launch 临时授权只有真正提交绑定成功后才转为持久授权。
+          authorizePath(current.path);
+        }
         persistAuthorized();
         startWatcher(current.path);
         return {
@@ -559,7 +618,10 @@ function createProjectFileManager(options) {
   }
 
   function cancelStagedBind(stageId) {
+    const staged = stagedBinds.get(stageId);
     stagedBinds.delete(stageId);
+    // 仅清理从未成功绑定、且仍是 launch 临时授权的路径；持久授权 / 当前与上次绑定路径不受影响。
+    if (staged && staged.tempAuth) releaseTempAuthorization(staged.path);
     return { ok: true };
   }
 

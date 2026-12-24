@@ -56,8 +56,17 @@
   /* 画布与作图专用 */
   --gc-canvas-dot: rgba(255, 255, 255, 0.155);
   --gc-minimap-selected: #ffffff;
-  --gc-port-surface: #0f141c;
-  --gc-port-ring: rgba(10, 13, 18, 0.8);
+  /* 连线自由出入点圆点（旧版 --port-surface / --port-ring 语义，深浅主题分叉）。
+     这里只放主题常量；与卡片 --item-color 的混合比例和底色由 edge.css 按这些 token 组合，
+     避免在 :root 提前解析 --item-color（它来自每个手柄的内联样式）。 */
+  --gc-edge-handle-source-strength: 100%;
+  --gc-edge-handle-source-ink: #0f141c;
+  --gc-edge-handle-target-strength: 100%;
+  --gc-edge-handle-target-ink: #0f141c;
+  --gc-edge-handle-target-surface: #0f141c;
+  --gc-edge-handle-ring: rgba(10, 13, 18, 0.8);
+  --gc-edge-handle-glow-strength: 36%;
+  --gc-edge-handle-hover-strength: 26%;
   /* 连线画布：浅色下略微压低高饱和调色板，深色保持原色。 */
   --gc-edge-canvas-filter: none;
   --gc-edge-label-bg: rgba(13, 17, 24, 0.94);
@@ -134,8 +143,14 @@
   --gc-status-info: #3e9ccc;
   --gc-canvas-dot: rgba(24, 35, 52, 0.28);
   --gc-minimap-selected: #1b2634;
-  --gc-port-surface: #fffefb;
-  --gc-port-ring: rgba(24, 35, 52, 0.3);
+  --gc-edge-handle-source-strength: 74%;
+  --gc-edge-handle-source-ink: #223346;
+  --gc-edge-handle-target-strength: 72%;
+  --gc-edge-handle-target-ink: #233447;
+  --gc-edge-handle-target-surface: #fffdf9;
+  --gc-edge-handle-ring: rgba(255, 255, 255, 0.95);
+  --gc-edge-handle-glow-strength: 34%;
+  --gc-edge-handle-hover-strength: 28%;
   --gc-edge-canvas-filter: saturate(1.25) brightness(0.82) contrast(1.04);
   --gc-edge-label-bg: rgba(255, 253, 249, 0.96);
   --gc-edge-label-fg: #263140;

@@ -24,6 +24,11 @@ const { fileURLToPath } = require('node:url');
 const { createProjectFileManager } = require('./projectFile.cjs');
 const { createCliBridge } = require('./cliBridge.cjs');
 const CLI_COMMANDS = require('./cli-whitelist.cjs');
+const {
+  acceptLaunchFilePath,
+  createLaunchQueue,
+  resolveLaunchFile,
+} = require('./launchFile.cjs');
 
 const APP_ID = 'com.graphcraft.app';
 const APP_TITLE = 'GraphCraft';
@@ -36,6 +41,10 @@ if (process.env.GRAPHCRAFT_USER_DATA_DIR) {
 }
 
 const appRoot = app.getAppPath();
+const launchFileOptions = { cwd: process.cwd(), appPath: appRoot, execPath: process.execPath };
+const initialLaunchFile = resolveLaunchFile(process.argv, launchFileOptions);
+const launchQueue = createLaunchQueue();
+if (initialLaunchFile) launchQueue.enqueue(initialLaunchFile);
 const preloadPath = path.join(__dirname, 'preload.cjs');
 const iconPath = path.join(appRoot, 'build', 'icon.png');
 const distDir = path.join(appRoot, 'dist');
@@ -61,6 +70,23 @@ const CLOSE_FLUSH_TIMEOUT_MS = 12000;
 let allowWindowClose = false;
 let closeFlushInFlight = false;
 let restoreUsed = false;
+
+/** 只通知渲染层「有待取启动工程」，不携带路径；渲染层必须再经 take-launch-project 授权取回。 */
+function notifyLaunchProjectAvailable() {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  try {
+    win.webContents.send('graphcraft:launch-project-available');
+  } catch {
+    // 渲染层尚未就绪时忽略；队列保留，挂载后的 drain 会取走。
+  }
+}
+
+function enqueueLaunchFile(filePath) {
+  if (!launchQueue.enqueue(filePath)) return false;
+  notifyLaunchProjectAvailable();
+  return true;
+}
 
 function isExternalWebUrl(raw) {
   try {
@@ -269,6 +295,25 @@ function registerIpc() {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return mainWindow;
   };
+
+  /**
+   * 启动参数 / 第二实例 / macOS open-file 排队的工程文件：
+   * 仅主窗口可取；只在这里对候选路径授权并签发一次性绑定令牌，
+   * 路径从不来自渲染层参数，真正读取仍由 projectFiles.stageBind 完成。
+   */
+  ipcMain.handle('graphcraft:take-launch-project', async (event) => {
+    if (!windowFor(event)) throw new Error('不允许从当前页面读取启动工程');
+    if (!projectFiles) throw new Error('工程文件服务尚未就绪');
+    for (;;) {
+      const filePath = launchQueue.take();
+      if (!filePath) return null;
+      // 启动文件先做进程内临时授权（不写 authorized-files.json）；只有 stageBind → commitBind 成功后才持久化。
+      if (!projectFiles.authorizePath(filePath, { persist: false })) continue;
+      const bindToken = projectFiles.issueBindToken(filePath);
+      if (!bindToken) continue;
+      return { path: forwardSlashes(filePath), bindToken };
+    }
+  });
 
   /** 工程文件绑定 / 自动保存 / 外部变更（只作用于当前绑定路径）。 */
   ipcMain.handle('graphcraft:bind-project-file', async (event, rawPath, rawToken) => {
@@ -825,14 +870,36 @@ function createWindow() {
   return win;
 }
 
-if (!app.requestSingleInstanceLock()) {
+if (!app.requestSingleInstanceLock({ launchFile: initialLaunchFile })) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine, workingDirectory, additionalData) => {
+    const cwd =
+      typeof workingDirectory === 'string' && workingDirectory ? workingDirectory : process.cwd();
+    const fromData =
+      additionalData && typeof additionalData.launchFile === 'string'
+        ? acceptLaunchFilePath(additionalData.launchFile, launchFileOptions)
+        : null;
+    const incoming =
+      fromData ??
+      resolveLaunchFile(Array.isArray(commandLine) ? commandLine : [], {
+        ...launchFileOptions,
+        cwd,
+      });
+    if (incoming) enqueueLaunchFile(incoming);
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
+  });
+
+  // macOS：Finder / Dock / `open -a GraphCraft file.json` 通过 open-file 递交文件。
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    const incoming = acceptLaunchFilePath(filePath, launchFileOptions);
+    if (!incoming) return;
+    enqueueLaunchFile(incoming);
+    if (!mainWindow && app.isReady() && projectFiles) createWindow();
   });
 
   app

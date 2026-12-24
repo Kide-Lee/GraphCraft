@@ -75,6 +75,8 @@ export interface CanvasProps {
   onMoveElements(updates: ElementPositionUpdate[]): void;
   onMoveTable(tableId: string, x: number, y: number): void;
   onMoveArrowAnchor(arrowId: string, end: 'source' | 'target', anchor: AnchorPoint): void;
+  /** 无拖动点击已固定的圆点：清除该端自定义锚点，回到自动默认位置。 */
+  onResetArrowAnchor?(arrowId: string, end: 'source' | 'target'): void;
   onEndTransient(): void;
   onApplyReferenceWrite(write: ReferenceWrite): CommitResult;
   onRequestCreateElement(typeName: string, world: Point): void;
@@ -284,6 +286,8 @@ interface ArrowView {
   safePathId: string;
   fromRect: Rect;
   toRect: Rect;
+  /** 两端是否已有自定义自由出入点（无拖动的点击据此决定清除还是选中连线）。 */
+  hasCustomAnchor: { source: boolean; target: boolean };
   /** 两条卡片之间横向足够宽、标签不压其他可见卡片：常态也显示标签。 */
   wideLabel: boolean;
   flowDuration: string;
@@ -319,6 +323,7 @@ export function Canvas({
   onMoveElements,
   onMoveTable,
   onMoveArrowAnchor,
+  onResetArrowAnchor,
   onEndTransient,
   onApplyReferenceWrite,
   onRequestCreateElement,
@@ -368,6 +373,7 @@ export function Canvas({
     onMoveElements,
     onMoveTable,
     onMoveArrowAnchor,
+    onResetArrowAnchor,
     onEndTransient,
     onApplyReferenceWrite,
     onRequestCreateElement,
@@ -395,6 +401,7 @@ export function Canvas({
     onMoveElements,
     onMoveTable,
     onMoveArrowAnchor,
+    onResetArrowAnchor,
     onEndTransient,
     onApplyReferenceWrite,
     onRequestCreateElement,
@@ -540,6 +547,10 @@ export function Canvas({
         safePathId: `loom-edge-path-${index}`,
         fromRect,
         toRect,
+        hasCustomAnchor: {
+          source: Boolean(customAnchors?.source),
+          target: Boolean(customAnchors?.target),
+        },
         wideLabel,
         flowDuration: `${2.8 + (hash % 9) * 0.16}s`,
         flowBeginPrimary: `-${(hash % 17) * 0.18}s`,
@@ -1390,6 +1401,9 @@ export function Canvas({
     const otherDistance = Math.hypot(pointerWorld.x - otherPoint.x, pointerWorld.y - otherPoint.y);
     const selfDistance = Math.hypot(pointerWorld.x - selfPoint.x, pointerWorld.y - selfPoint.y);
     const end = otherDistance < selfDistance && otherDistance <= 13 / zoomNow ? otherEnd : requestedEnd;
+    // 无拖动的点击把「已固定」的端点清回自动位置；以 pointerdown 时的快照为准，
+    // 拖动过程中的瞬态写入不影响判定。两端命中重叠时 end 已按指针更近的一侧确定。
+    const hadCustomAnchor = Boolean(sheetRef.current.arrowAnchors?.[arrowId]?.[end]);
     const rect = end === 'source' ? view.fromRect : view.toRect;
     const pointerId = event.pointerId;
     const startX = event.clientX;
@@ -1427,6 +1441,12 @@ export function Canvas({
       cleanup();
       if (wasMoved) {
         handlersRef.current.onEndTransient();
+        return;
+      }
+      if (hadCustomAnchor) {
+        // 已拖过的端点：无拖动点击 = 取消固定，恢复自动默认出入点。
+        // 不选中连线、不打开右栏，也不触发画布 pan / 创建菜单。
+        handlersRef.current.onResetArrowAnchor?.(arrowId, end);
         return;
       }
       // 没有拖动的点击：像点击命中的连线一样选中它（短连线两端手柄的
@@ -1871,6 +1891,7 @@ export function Canvas({
                     data-edge-id={view.arrow.id}
                     data-arrow-id={view.arrow.id}
                     data-edge-end="source"
+                    data-has-custom-anchor={view.hasCustomAnchor.source ? 'true' : 'false'}
                     aria-label={t('连线起点：{name}，拖动可移动出入点', { name: handleName })}
                     title={dragTitle}
                     onPointerDown={(event) => startArrowAnchorDrag(event, view, 'source')}
@@ -1893,6 +1914,7 @@ export function Canvas({
                     data-edge-id={view.arrow.id}
                     data-arrow-id={view.arrow.id}
                     data-edge-end="target"
+                    data-has-custom-anchor={view.hasCustomAnchor.target ? 'true' : 'false'}
                     aria-label={t('连线入点：{name}，拖动可移动出入点', { name: handleName })}
                     title={dragTitle}
                     onPointerDown={(event) => startArrowAnchorDrag(event, view, 'target')}

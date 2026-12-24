@@ -47,6 +47,7 @@ import {
   moveElements,
   moveTable,
   rebaseProjectFilePaths,
+  resetArrowAnchor,
   removeReferenceArrow,
   reorderTypes,
   removeSheet,
@@ -345,6 +346,13 @@ export default function App({
   const pendingExternalConflictRef = useRef(false);
   const externalReadBusyRef = useRef(false);
   const externalHandlerRef = useRef<(change: unknown) => void>(() => undefined);
+  const launchDrainActiveRef = useRef(false);
+  const launchDrainPendingRef = useRef(false);
+  const launchCancelledRef = useRef(false);
+  const launchDrainRef = useRef<() => Promise<void>>(async () => undefined);
+  const openBoundProjectRef = useRef<
+    (filePath: string, bindToken: string | null | undefined) => Promise<boolean>
+  >(async () => false);
 
   /* ── 基础 UI 回调 ─────────────────────────────────────────── */
   function showToast(message: string, options: ToastOptions = {}): void {
@@ -841,17 +849,20 @@ export default function App({
     editor.mapHistory(rebaseSnapshot);
   }
 
-  async function handleOpen(): Promise<void> {
+  /**
+   * 打开主进程已授权路径的工程（对话框打开与启动参数 / 第二实例共用）：
+   * 先暂存读取并解析，合法后才提交绑定；任何失败都取消 stage 并保留旧绑定 / 当前工程。
+   */
+  async function openProjectFromBoundPath(
+    filePath: string,
+    bindToken: string | null | undefined,
+  ): Promise<boolean> {
     let stageId: string | null = null;
     try {
-      const opened = await desktopGateway().openProject();
-      if (!opened) return;
-      // 先按对话框读到的内容做语法校验（旧格式等失败时保持当前绑定不受影响）。
-      parseProjectText(opened.text);
-      if (!(await flushBeforeSwitch())) return;
+      if (!(await flushBeforeSwitch())) return false;
       const api = desktopGateway().project;
       // 两阶段绑定：先暂存读取并在解析合法后才提交；任何失败都不破坏旧绑定与当前状态。
-      const staged = await api.stageBind(opened.path, opened.bindToken ?? '');
+      const staged = await api.stageBind(filePath, bindToken ?? '');
       if (!staged || staged.ok !== true || typeof staged.stageId !== 'string') {
         throw new Error(staged?.error || '无法绑定工程文件');
       }
@@ -861,15 +872,69 @@ export default function App({
       const committed = await api.commitBind(staged.stageId);
       if (!committed || committed.ok !== true) throw new Error(committed?.error || '无法绑定工程文件');
       stageId = null;
-      resetToProject(imported, committed.path ?? staged.path ?? opened.path, true);
+      resetToProject(imported, committed.path ?? staged.path ?? filePath, true);
       showToast(t('已打开「{name}」', { name: imported.snapshot.doc.name }), { tone: 'success' });
+      return true;
     } catch (error) {
       if (stageId) {
         try { await desktopGateway().project.cancelBind(stageId); } catch { /* 忽略 */ }
       }
       showToast(t('打开失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
+      return false;
     }
   }
+
+  async function handleOpen(): Promise<void> {
+    try {
+      const opened = await desktopGateway().openProject();
+      if (!opened) return;
+      // 先按对话框读到的内容做语法校验（旧格式等失败时保持当前绑定不受影响）。
+      parseProjectText(opened.text);
+      await openProjectFromBoundPath(opened.path, opened.bindToken);
+    } catch (error) {
+      showToast(t('打开失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
+    }
+  }
+
+  /**
+   * 启动恢复完成后，按队列顺序取出主进程排队的启动参数 / 第二实例 / open-file 工程，
+   * 复用同一条授权 + 一次性令牌 + 两阶段绑定路径。队列空（take 返回 null）即结束。
+   * 卸载后停止继续取；reentrancy 通知只记 pending，由当前 drain 循环补取，避免并发重复打开。
+   */
+  async function drainLaunchFiles(): Promise<void> {
+    const api = optionalDesktopGateway();
+    if (!api || typeof api.takeLaunchProject !== 'function') return;
+    if (launchCancelledRef.current) return;
+    if (launchDrainActiveRef.current) {
+      launchDrainPendingRef.current = true;
+      return;
+    }
+    launchDrainActiveRef.current = true;
+    try {
+      do {
+        launchDrainPendingRef.current = false;
+        while (!launchCancelledRef.current) {
+          let next: { path: string; bindToken: string | null } | null = null;
+          try {
+            next = (await api.takeLaunchProject?.()) ?? null;
+          } catch (error) {
+            if (!launchCancelledRef.current) {
+              showToast(t('打开失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
+            }
+            break;
+          }
+          if (launchCancelledRef.current || !next || typeof next.path !== 'string' || !next.path) {
+            break;
+          }
+          await openBoundProjectRef.current(next.path, next.bindToken ?? null);
+        }
+      } while (!launchCancelledRef.current && launchDrainPendingRef.current);
+    } finally {
+      launchDrainActiveRef.current = false;
+    }
+  }
+  openBoundProjectRef.current = openProjectFromBoundPath;
+  launchDrainRef.current = drainLaunchFiles;
 
   /* ── 导出 JSON / PNG ─────────────────────────────────────── */
   async function handleExportJson(): Promise<void> {
@@ -1762,6 +1827,12 @@ export default function App({
     }
   }
 
+  /** 无拖动点击已固定的圆点：清除该端自定义锚点，回到自动默认出入点（可撤销）。 */
+  function handleResetArrowAnchor(arrowId: string, end: 'source' | 'target'): void {
+    const sheetId = currentActiveSheetId();
+    runMutation((prev) => resetArrowAnchor(prev, sheetId, arrowId, end));
+  }
+
   function handleMoveTable(tableId: string, x: number, y: number): void {
     const prev = snapshotRef.current;
     const activeId = currentActiveSheetId();
@@ -2137,6 +2208,25 @@ export default function App({
     return api.onExternalChange((change) => externalHandlerRef.current(change));
   }, []);
 
+  // 启动参数 / 第二实例 / macOS open-file：挂载后取出主进程排队的工程并自动打开。
+  // 若启动文件非法，openProjectFromBoundPath 失败提示并保持已恢复的上一工程。
+  useEffect(() => {
+    const api = optionalDesktopGateway();
+    if (!api || typeof api.takeLaunchProject !== 'function') return;
+    launchCancelledRef.current = false;
+    const unsubscribe =
+      typeof api.onLaunchProjectAvailable === 'function'
+        ? api.onLaunchProjectAvailable(() => {
+            void launchDrainRef.current();
+          })
+        : null;
+    void launchDrainRef.current();
+    return () => {
+      launchCancelledRef.current = true;
+      unsubscribe?.();
+    };
+  }, []);
+
   // 手势结束后处理被推迟的外部改动（含与未落盘用户编辑的冲突：载入外部版本并保留撤销恢复路径）。
   useEffect(() => {
     if (pendingExternalRef.current && !editor.hasTransient) void processPendingExternal();
@@ -2433,6 +2523,7 @@ export default function App({
         onMoveElements={handleMoveElements}
         onMoveTable={handleMoveTable}
         onMoveArrowAnchor={handleMoveArrowAnchor}
+        onResetArrowAnchor={handleResetArrowAnchor}
         onEndTransient={handleEndTransient}
         onApplyReferenceWrite={handleApplyReferenceWrite}
         onRequestCreateElement={handleRequestCreateElement}

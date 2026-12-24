@@ -12,11 +12,13 @@ import type {
   LoomDoc,
   Point,
   Rect,
+  ReferenceArrow,
   ScalarSpec,
   ScalarValue,
   SheetMeta,
   TableState,
 } from './types';
+import { describeEdge } from './edgePresentation';
 import { elementRefKey, isTypeVisibleOnSheet } from './types';
 import {
   formatScalarValue,
@@ -524,6 +526,15 @@ interface RenderArrow {
   label: string;
 }
 
+/**
+ * PNG 导出箭头的标签文本：与画布 / 连线详情共用 `describeEdge` 的 `labelText`
+ * （按文档显示语言解析字典值，数值规则、0 / 负数 / 大数 / 科学计数与画布完全一致）。
+ * 普通字段引用仍是字段名（空字段名回退引用方式标签）。
+ */
+export function pngArrowLabel(doc: LoomDoc, arrow: ReferenceArrow): string {
+  return describeEdge(doc, arrow).labelText;
+}
+
 function drawArrow(ctx: CanvasRenderingContext2D, geometry: ArrowGeometry, palette: PngPalette): void {
   ctx.save();
   ctx.strokeStyle = palette.arrow;
@@ -605,7 +616,7 @@ function renderSheetCanvas(doc: LoomDoc, sheet: SheetMeta, theme: 'light' | 'dar
     const routingOffset = arrowPairKeys.has(reverseKey) ? BIDIRECTIONAL_OFFSET : 0;
     renderArrows.push({
       geometry: computeArrowGeometry(fromRect, toRect, routingOffset),
-      label: arrow.label,
+      label: pngArrowLabel(doc, arrow),
     });
   }
 

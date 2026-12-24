@@ -1,7 +1,16 @@
 /** 应用所需的桌面能力，不包含仅为旧版本保留的 saveExport。 */
 export type DesktopGateway = Pick<
   GraphCraftDesktopApi,
-  'isDesktop' | 'files' | 'project' | 'windowControls' | 'openProject' | 'prepareExport' | 'writeExport' | 'toggleDevTools'
+  | 'isDesktop'
+  | 'files'
+  | 'project'
+  | 'windowControls'
+  | 'openProject'
+  | 'takeLaunchProject'
+  | 'onLaunchProjectAvailable'
+  | 'prepareExport'
+  | 'writeExport'
+  | 'toggleDevTools'
 >;
 
 export interface DesktopGatewayAccess {

@@ -13,6 +13,7 @@ import {
   sameElementRef,
   type AnchorPoint,
   type AmbiguousPair,
+  type ArrowAnchorPair,
   type ArrowAnchors,
   type ArraySpec,
   type CardStyle,
@@ -402,6 +403,42 @@ export function moveArrowAnchor(
       ...currentAnchors,
       [arrowId]: { ...currentPair, [end]: rounded },
     };
+    return { ...sheet, arrowAnchors: nextAnchors };
+  });
+}
+
+/**
+ * 清除某条引用连线一端的自定义锚点，让它回到按卡片几何自动计算的默认出入点。
+ * 只改当前页 `arrowAnchors`：另一端保留；被清空的一端从箭头键移除，map 为空时
+ * 删除 `sheet.arrowAnchors` 属性（默认导出不携带空对象）；不存在 / 非法参数为 no-op，
+ * 返回原 state 引用。不触碰业务字段，撤销 / 重做由调用方的事务层记录。
+ */
+export function resetArrowAnchor(
+  state: EditorSnapshot,
+  sheetId: string,
+  arrowId: string,
+  end: 'source' | 'target',
+): EditorSnapshot {
+  requireSheet(state, sheetId);
+  if (!arrowId || (end !== 'source' && end !== 'target')) return state;
+  return updateSheet(state, sheetId, (sheet) => {
+    const currentAnchors = sheet.arrowAnchors;
+    if (!currentAnchors || !hasOwnKey(currentAnchors, arrowId)) return sheet;
+    const pair = currentAnchors[arrowId];
+    if (!pair || typeof pair !== 'object' || !hasOwnKey(pair, end)) return sheet;
+    if (pair[end] === undefined) return sheet;
+    const remaining: ArrowAnchorPair = { ...pair };
+    delete remaining[end];
+    const nextAnchors: ArrowAnchors = { ...currentAnchors };
+    if (remaining.source !== undefined || remaining.target !== undefined) {
+      nextAnchors[arrowId] = remaining;
+    } else {
+      delete nextAnchors[arrowId];
+    }
+    if (Object.keys(nextAnchors).length === 0) {
+      const { arrowAnchors: _removed, ...rest } = sheet;
+      return rest;
+    }
     return { ...sheet, arrowAnchors: nextAnchors };
   });
 }

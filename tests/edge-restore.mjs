@@ -3,10 +3,10 @@
  * 恢复旧版连线皮肤 + 只读「连线详情」右栏 · 纯模型回归。
  *
  * 不启动浏览器 / Electron：用 jiti 直接加载 src/loom 下的 TS 模块，覆盖：
- *  - itemColor 旧哈希调色板；describeEdge 的物料 / 通用语义与速率计算；
+ *  - itemColor 旧哈希调色板；describeEdge 的数值字典键 / 通用语义（全类型泛化、无速度计算）；
  *  - nearestAnchorOnRect 四边吸附与 14px 内缩；
  *  - computeArrowGeometry 默认兼容 + 自由锚点旧式曲线 / 箭头尺寸；
- *  - moveArrowAnchor / reconcileEditor / serialize / parse 的持久化与容错；
+ *  - moveArrowAnchor / resetArrowAnchor / reconcileEditor / serialize / parse 的持久化与容错；
  *  - removeReferenceArrow 清理各页锚点；EditorController 撤销 / 重做；
  *  - 新增文案的英 / 日 / 西翻译齐备。
  */
@@ -114,59 +114,71 @@ check('itemColor：旧版 FNV 调色板、固定顺序、空名中性色', () =>
   assert.equal(edgeMod.itemColor(' 铁矿石 '), '#72e0bd', '取色前应 trim');
 });
 
-check('formatEdgeNumber：最多两位小数并去尾零', () => {
+check('formatEdgeNumber：最多两位小数并去尾零；正小数不舍成 0；大数用可读指数', () => {
   assert.equal(edgeMod.formatEdgeNumber(30), '30');
   assert.equal(edgeMod.formatEdgeNumber(2.5), '2.5');
   assert.equal(edgeMod.formatEdgeNumber(10 / 3), '3.33');
   assert.equal(edgeMod.formatEdgeNumber(2.675), '2.68');
+  assert.equal(edgeMod.formatEdgeNumber(1.005), '1.01');
   assert.equal(edgeMod.formatEdgeNumber(-0), '0');
+  assert.equal(edgeMod.formatEdgeNumber(0), '0');
+  // 正数 0 < amount < 0.01：最多两位小数舍入为 0 时保留有效数字，绝不显示 ×0。
+  assert.equal(edgeMod.formatEdgeNumber(0.004), '0.004');
+  assert.equal(edgeMod.formatEdgeNumber(0.0049), '0.0049');
+  assert.equal(edgeMod.formatEdgeNumber(0.001), '0.001');
+  assert.equal(edgeMod.formatEdgeNumber(0.01), '0.01');
+  assert.equal(edgeMod.formatEdgeNumber(-0.004), '-0.004');
+  // 极大 / 极小数沿用 JS 可读科学计数，不展开成长串，也不因 *100 溢出丢值。
+  assert.equal(edgeMod.formatEdgeNumber(1e20), '100000000000000000000');
+  assert.equal(edgeMod.formatEdgeNumber(1e21), '1e+21');
+  assert.equal(edgeMod.formatEdgeNumber(1.23e22), '1.23e+22');
+  assert.equal(edgeMod.formatEdgeNumber(1e308), '1e+308');
+  assert.equal(edgeMod.formatEdgeNumber(1e-7), '1e-7');
+  assert.equal(edgeMod.formatEdgeNumber(1e-308), '1e-308');
+  assert.equal(edgeMod.formatEdgeNumber(123456789.126), '123456789.13');
+  // 非有限值仍回退破折号。
+  assert.equal(edgeMod.formatEdgeNumber(Number.NaN), '—');
+  assert.equal(edgeMod.formatEdgeNumber(Number.POSITIVE_INFINITY), '—');
+  assert.equal(edgeMod.formatEdgeNumber(Number.NEGATIVE_INFINITY), '—');
 });
 
-check('describeEdge：产物物料连线（铁矿开采 → 铁矿石）', () => {
+check('describeEdge：产物数值字典键引用只标对应键的数值（铁矿开采 → 铁矿石）', () => {
   const edge = edgeMod.describeEdge(baseState.doc, produceArrow);
   assert.deepEqual(edge.holder, { type: '配方', name: '铁矿开采' });
   assert.deepEqual(edge.referenced, { type: '物品', name: '铁矿石' });
   assert.equal(edge.color, edgeMod.itemColor('铁矿石'));
-  assert.equal(edge.material, true);
-  assert.equal(edge.produce, true);
-  assert.equal(edge.consume, false);
+  assert.equal(edge.quantity, true);
   assert.equal(edge.amount, 2);
-  assert.equal(edge.duration, 4);
-  assert.equal(edge.rate, 30);
-  assert.equal(edge.batchesPerMinute, 15);
-  assert.equal(edge.building, '采矿机');
-  assert.equal(edge.labelText, '30/分');
-  assert.equal(edge.connectorText, '+30/分');
-  assert.equal(edge.labelTitleKey, '{name} · 产出 {rate}/分。点击查看连线。');
-  assert.deepEqual(edge.labelTitleParams, { name: '铁矿石', rate: '30' });
-  assert.deepEqual(edge.labelAriaParams, { name: '铁矿石', label: '30/分' });
+  for (const removed of ['duration', 'rate', 'batchesPerMinute', 'building', 'produce', 'consume', 'material']) {
+    assert.equal(removed in edge, false, `不应再有配方专属字段 ${removed}`);
+  }
+  assert.equal(edge.labelText, '×2');
+  assert.equal(edge.connectorText, '×2');
+  assert.equal(edge.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
+  assert.deepEqual(edge.labelTitleParams, { name: '铁矿石', amount: '2' });
+  assert.deepEqual(edge.labelAriaParams, { name: '铁矿石', label: '×2' });
   assert.equal(edge.kindLabel, '字典键引用');
 });
 
-check('describeEdge：消耗物料连线（铁矿石 → 铁板熔炼）', () => {
+check('describeEdge：消耗方向同一规则（铁矿石 → 铁板熔炼）', () => {
   const edge = edgeMod.describeEdge(baseState.doc, consumeArrow);
   assert.deepEqual(edge.holder, { type: '配方', name: '铁板熔炼' });
   assert.deepEqual(edge.referenced, { type: '物品', name: '铁矿石' });
-  assert.equal(edge.material, true);
-  assert.equal(edge.produce, false);
-  assert.equal(edge.consume, true);
+  assert.equal(edge.quantity, true);
   assert.equal(edge.amount, 2);
-  assert.equal(edge.duration, 4);
-  assert.equal(edge.rate, 30);
-  assert.equal(edge.building, '熔炼炉');
-  assert.equal(edge.labelText, '×2/批');
-  assert.equal(edge.connectorText, '×2/批');
-  assert.equal(edge.labelTitleKey, '{name} · 消耗 ×{amount}/批（满速 {rate}/分）。点击查看连线。');
-  assert.deepEqual(edge.labelTitleParams, { name: '铁矿石', amount: '2', rate: '30' });
+  assert.equal(edge.color, edgeMod.itemColor('铁矿石'));
+  assert.equal(edge.labelText, '×2');
+  assert.equal(edge.connectorText, '×2');
+  assert.equal(edge.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
+  assert.deepEqual(edge.labelTitleParams, { name: '铁矿石', amount: '2' });
+  assert.ok(!('rate' in edge) && !('duration' in edge) && !('building' in edge));
 });
 
-check('describeEdge：通用引用不误判为物料，颜色按被引用元素名', () => {
+check('describeEdge：通用引用不误判为数值引用，颜色按被引用元素名', () => {
   const edge = edgeMod.describeEdge(baseState.doc, genericArrow);
-  assert.equal(edge.material, false);
-  assert.equal(edge.produce, false);
-  assert.equal(edge.consume, false);
+  assert.equal(edge.quantity, false);
   assert.equal(edge.amount, undefined);
-  assert.equal(edge.rate, undefined);
+  assert.equal('rate' in edge, false);
   assert.equal(edge.color, edgeMod.itemColor(edge.referenced.name));
   assert.equal(edge.labelText, genericArrow.field);
   assert.equal(edge.connectorText, genericArrow.field);
@@ -178,7 +190,7 @@ check('describeEdge：通用引用不误判为物料，颜色按被引用元素�
   assert.ok(edge.kindLabel.length > 0);
 });
 
-check('describeEdge：数值字典键以外（dict-key 缺值 / 非数字）不当作物料', () => {
+check('describeEdge：数值字典键以外（dict-key 缺值 / 非数字）不当成数值引用', () => {
   const makeDoc = (fieldValue, kind = 'dict-key') => {
     const doc = structuredClone(baseState.doc);
     const type = doc.types.find((entry) => entry.name === '配方');
@@ -191,7 +203,7 @@ check('describeEdge：数值字典键以外（dict-key 缺值 / 非数字）不�
     };
   };
   const nonNumeric = makeDoc({ 铁矿石: '2' });
-  assert.equal(edgeMod.describeEdge(nonNumeric.doc, nonNumeric.arrow).material, false);
+  assert.equal(edgeMod.describeEdge(nonNumeric.doc, nonNumeric.arrow).quantity, false);
   const missingKey = makeDoc({ 铁矿石: 2 });
   missingKey.arrow = { ...missingKey.arrow, to: { type: '物品', name: '铁矿石' } };
   const edgeNoAmount = edgeMod.describeEdge(
@@ -199,28 +211,34 @@ check('describeEdge：数值字典键以外（dict-key 缺值 / 非数字）不�
     makeDoc({ 铜矿石: 2 }, 'dict-key').arrow,
   );
   assert.equal(edgeNoAmount.amount, undefined);
-  assert.equal(edgeNoAmount.material, false);
+  assert.equal(edgeNoAmount.quantity, false);
   const listValue = makeDoc([2]);
-  assert.equal(edgeMod.describeEdge(listValue.doc, listValue.arrow).material, false);
+  assert.equal(edgeMod.describeEdge(listValue.doc, listValue.arrow).quantity, false);
   const otherKind = makeDoc({ 铁矿石: 2 }, 'enum');
   const edgeOther = edgeMod.describeEdge(otherKind.doc, otherKind.arrow);
-  assert.equal(edgeOther.material, false);
+  assert.equal(edgeOther.quantity, false);
   assert.equal(edgeOther.amount, undefined);
 });
 
-check('describeEdge：无有效每批耗时则不编造速率，仍保留每批数量', () => {
-  const doc = structuredClone(baseState.doc);
-  const type = doc.types.find((entry) => entry.name === '配方');
-  type.elements['铁矿开采'].values['每批耗时'] = 0;
-  const edge = edgeMod.describeEdge(doc, produceArrow);
-  assert.equal(edge.material, true);
-  assert.equal(edge.amount, 2);
-  assert.equal(edge.duration, undefined);
-  assert.equal(edge.rate, undefined);
-  assert.equal(edge.batchesPerMinute, undefined);
-  assert.equal(edge.labelText, '×2/批');
-  assert.equal(edge.connectorText, '×2/批', 'produce 无速率时连接器不能拼出 +×2/批');
-  assert.equal(edge.labelTitleKey, '{name} · 产出 ×{amount}/批。点击查看连线。');
+check('describeEdge：不读取耗时 / 建筑等配方专属字段，数值标签恒为 ×数量', () => {
+  for (const durationValue of [0, -4, 4, 0.001, 1e-308, 1e308, Number.NaN, '4', undefined]) {
+    const doc = structuredClone(baseState.doc);
+    const type = doc.types.find((entry) => entry.name === '配方');
+    const values = type.elements['铁矿开采'].values;
+    if (durationValue === undefined) delete values['每批耗时'];
+    else values['每批耗时'] = durationValue;
+    if (durationValue === 4) values['生产建筑'] = '不存在的建筑';
+    const edge = edgeMod.describeEdge(doc, produceArrow);
+    assert.equal(edge.quantity, true, `duration=${String(durationValue)} 仍识别数值引用`);
+    assert.equal(edge.amount, 2);
+    assert.equal(edge.labelText, '×2');
+    assert.equal(edge.connectorText, '×2');
+    assert.equal(edge.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
+    assert.deepEqual(edge.labelTitleParams, { name: '铁矿石', amount: '2' });
+    assert.ok(
+      !('duration' in edge) && !('rate' in edge) && !('batchesPerMinute' in edge) && !('building' in edge),
+    );
+  }
 });
 
 check('describeEdge：多语言字段值按字段定义 + 显示语言解析物料语义', () => {
@@ -229,48 +247,35 @@ check('describeEdge：多语言字段值按字段定义 + 显示语言解析物�
     doc.localization = { languages: ['zh', 'en'], displayLanguage };
     const type = doc.types.find((entry) => entry.name === '配方');
     const outputField = type.fields.find((field) => field.name === '产物');
-    const durationField = type.fields.find((field) => field.name === '每批耗时');
     const buildingField = type.fields.find((field) => field.name === '生产建筑');
     outputField.localized = true;
-    durationField.localized = true;
     buildingField.localized = true;
     const element = type.elements['铁矿开采'];
     element.values['产物'] = { zh: { 铁矿石: 2 }, en: { 铁矿石: 3 } };
-    element.values['每批耗时'] = { zh: 4, en: 6 };
-    element.values['生产建筑'] = { zh: '采矿机', en: '采矿机' };
     return doc;
   };
   const zhEdge = edgeMod.describeEdge(makeLocalizedDoc('zh'), produceArrow);
-  assert.equal(zhEdge.material, true);
-  assert.equal(zhEdge.produce, true);
+  assert.equal(zhEdge.quantity, true);
   assert.equal(zhEdge.amount, 2);
-  assert.equal(zhEdge.duration, 4);
-  assert.equal(zhEdge.rate, 30);
-  assert.equal(zhEdge.building, '采矿机');
-  assert.equal(zhEdge.labelText, '30/分');
-  assert.equal(zhEdge.labelTitleParams.rate, '30');
+  assert.equal(zhEdge.labelText, '×2');
+  assert.equal(zhEdge.connectorText, '×2');
+  assert.deepEqual(zhEdge.labelTitleParams, { name: '铁矿石', amount: '2' });
   const enEdge = edgeMod.describeEdge(makeLocalizedDoc('en'), produceArrow);
-  assert.equal(enEdge.material, true);
+  assert.equal(enEdge.quantity, true);
   assert.equal(enEdge.amount, 3);
-  assert.equal(enEdge.duration, 6);
-  assert.equal(enEdge.rate, 30);
-  assert.equal(enEdge.building, '采矿机');
-  assert.equal(enEdge.labelText, '30/分');
+  assert.equal(enEdge.labelText, '×3');
+  assert.equal(enEdge.connectorText, '×3');
+  assert.deepEqual(enEdge.labelTitleParams, { name: '铁矿石', amount: '3' });
   // 消耗方向的本地化字典值同样识别。
   const doc = makeLocalizedDoc('zh');
   const targetType = doc.types.find((entry) => entry.name === '配方');
   const element = targetType.elements['铁板熔炼'];
   element.values['原料'] = { zh: { 铁矿石: 2 }, en: { 铁矿石: 2 } };
-  element.values['每批耗时'] = { zh: 4, en: 4 };
-  element.values['生产建筑'] = { zh: '熔炼炉', en: '熔炼炉' };
   const consume = edgeMod.describeEdge(doc, consumeArrow);
-  assert.equal(consume.material, true);
-  assert.equal(consume.consume, true);
+  assert.equal(consume.quantity, true);
   assert.equal(consume.amount, 2);
-  assert.equal(consume.rate, 30);
-  assert.equal(consume.building, '熔炼炉');
-  assert.equal(consume.labelText, '×2/批');
-  assert.equal(consume.connectorText, '×2/批');
+  assert.equal(consume.labelText, '×2');
+  assert.equal(consume.connectorText, '×2');
 });
 
 check('describeEdge：raw 不可解析时回退 arrow.label 的 ×N 作为数量', () => {
@@ -278,19 +283,18 @@ check('describeEdge：raw 不可解析时回退 arrow.label 的 ×N 作为数量
   // 字段未声明 localized，但 raw 仍是语言映射：无法按字段解析 → 回退标签数量。
   const type = doc.types.find((entry) => entry.name === '配方');
   type.elements['铁矿开采'].values['产物'] = { zh: { 铁矿石: 3 }, en: { 铁矿石: 3 } };
-  type.elements['铁矿开采'].values['每批耗时'] = 0;
   const fallbackArrow = { ...produceArrow, label: '×3' };
   const edge = edgeMod.describeEdge(doc, fallbackArrow);
-  assert.equal(edge.material, true);
+  assert.equal(edge.quantity, true);
   assert.equal(edge.amount, 3);
-  assert.equal(edge.duration, undefined);
-  assert.equal(edge.rate, undefined);
-  assert.equal(edge.labelText, '×3/批');
-  assert.equal(edge.connectorText, '×3/批');
-  assert.equal(edge.labelTitleKey, '{name} · 产出 ×{amount}/批。点击查看连线。');
+  assert.equal('rate' in edge, false);
+  assert.equal(edge.labelText, '×3');
+  assert.equal(edge.connectorText, '×3');
+  assert.equal(edge.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
+  assert.deepEqual(edge.labelTitleParams, { name: '铁矿石', amount: '3' });
 });
 
-check('describeEdge：amount 为 0 / 负数 / 非有限值时走通用引用；极端速率不溢出', () => {
+check('describeEdge：amount 为 0 / 负数 / 非有限值时走通用引用；极端大数不溢出', () => {
   const docWith = (rawValue, label, durationValue = 4) => {
     const doc = structuredClone(baseState.doc);
     const type = doc.types.find((entry) => entry.name === '配方');
@@ -307,33 +311,161 @@ check('describeEdge：amount 为 0 / 负数 / 非有限值时走通用引用；�
   ]) {
     const { doc, arrow } = docWith(value, label);
     const edge = edgeMod.describeEdge(doc, arrow);
-    assert.equal(edge.material, false, `amount=${String(value)} 不应被当作物料`);
+    assert.equal(edge.quantity, false, `amount=${String(value)} 不应被当成数值引用`);
     assert.equal(edge.amount, undefined);
-    assert.equal(edge.rate, undefined);
+    assert.equal('rate' in edge, false);
     assert.equal(edge.labelText, '产物');
     assert.equal(edge.connectorText, '产物', `amount=${String(value)} 的通用连接器不能再显示 ${label}`);
     assert.ok(!edge.connectorText.includes('×'), '通用连接器不得残留 ×0 / ×-2 等数字标签');
     assert.equal(edge.labelTitleKey, '{name} · 字段「{field}」引用。点击查看连线。');
   }
-  // 溢出：amount 有限正数、duration 有限正数，但 rate = Infinity → undefined，
-  // produce 标签 / 连接器 / hero 均回退每批数量且不出现 Infinity。
   const { doc, arrow } = docWith(1e308, '', 1e-4);
   const edge = edgeMod.describeEdge(doc, arrow);
-  assert.equal(edge.material, true);
+  assert.equal(edge.quantity, true);
   assert.equal(edge.amount, 1e308);
-  assert.equal(edge.rate, undefined, '溢出的 rate 必须置 undefined');
-  assert.equal(edge.labelText, '×1e+308/批');
-  assert.equal(edge.connectorText, '×1e+308/批');
-  assert.equal(edge.labelTitleKey, '{name} · 产出 ×{amount}/批。点击查看连线。');
+  assert.equal(edge.labelText, '×1e+308');
+  assert.equal(edge.connectorText, '×1e+308');
+  assert.equal(edge.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
   assert.equal(edge.labelTitleParams.amount, '1e+308');
   assert.ok(!edge.labelText.includes('Infinity') && !edge.labelText.includes('—'));
-  // 极小耗时导致 batchesPerMinute 溢出时也不产生 Infinity/— 速率。
+  // 极端耗时值不再参与任何计算，不改变标签。
   const extreme = docWith(1, '', 1e-308);
   const extremeEdge = edgeMod.describeEdge(extreme.doc, extreme.arrow);
-  assert.equal(extremeEdge.rate, undefined);
-  assert.equal(extremeEdge.batchesPerMinute, undefined);
-  assert.equal(extremeEdge.labelText, '×1/批');
-  assert.equal(extremeEdge.connectorText, '×1/批');
+  assert.equal(extremeEdge.quantity, true);
+  assert.equal(extremeEdge.amount, 1);
+  assert.equal('rate' in extremeEdge, false);
+  assert.equal(extremeEdge.labelText, '×1');
+  assert.equal(extremeEdge.connectorText, '×1');
+
+  // 正小数与极大 / 极小数：标签走统一的 formatEdgeNumber，不出现 ×0 或展开的长整数。
+  for (const [value, expected] of [
+    [0.004, '×0.004'],
+    [0.0049, '×0.0049'],
+    [0.001, '×0.001'],
+    [0.01, '×0.01'],
+    [1e21, '×1e+21'],
+    [1.23e22, '×1.23e+22'],
+    [1e-7, '×1e-7'],
+    [123456789.126, '×123456789.13'],
+  ]) {
+    const sample = docWith(value, '');
+    const result = edgeMod.describeEdge(sample.doc, sample.arrow);
+    assert.equal(result.quantity, true, `amount=${String(value)} 仍为数值字典键引用`);
+    assert.equal(result.amount, value);
+    assert.equal(result.labelText, expected, `amount=${String(value)} 标签`);
+    assert.equal(result.connectorText, expected, `amount=${String(value)} 连接器一致`);
+    assert.notEqual(result.labelText, '×0');
+    assert.notEqual(result.connectorText, '×0');
+    assert.equal(result.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
+    assert.deepEqual(result.labelTitleParams, { name: '铁矿石', amount: expected.slice(1) });
+    assert.deepEqual(result.labelAriaParams, { name: '铁矿石', label: expected });
+  }
+});
+
+check('describeEdge：任意自定义卡片类型的数值字典键引用统一显示 ×N（不依赖内置类型/字段名）', () => {
+  const referenceEnumSpec = (enumType, multiple = false) => ({
+    type: 'enum',
+    source: 'reference',
+    enumType,
+    options: [],
+    autoExtend: false,
+    allowCycle: true,
+    direction: 'out',
+    multiple,
+    default: multiple ? [] : '',
+  });
+  let state = documentMod.createEnumType(baseState, {
+    name: '设备乙',
+    primary: false,
+    cardFields: ['等级'],
+    fields: [{ name: '等级', type: 'integer', step: 1, default: 1 }],
+  }).state;
+  state = documentMod.addElement(state, '设备乙', 'B1').state;
+  state = documentMod.addElement(state, '设备乙', 'B2').state;
+  state = documentMod.createEnumType(state, {
+    name: '蓝图甲',
+    primary: false,
+    cardFields: ['槽位', '主设备'],
+    fields: [
+      {
+        name: '槽位',
+        type: 'dict',
+        key: {
+          kind: 'enum',
+          source: 'reference',
+          enumType: '设备乙',
+          options: [],
+          autoExtend: false,
+          allowCycle: true,
+          direction: 'out',
+        },
+        value: { type: 'integer', min: 0, max: 999999, step: 1, default: 1 },
+        valueByKey: {},
+        default: {},
+      },
+      { name: '主设备', ...referenceEnumSpec('设备乙') },
+    ],
+  }).state;
+  state = documentMod.addElement(state, '蓝图甲', 'A1').state;
+  state = documentMod.setFieldValue(state, { type: '设备乙', name: 'B1' }, '等级', 7).state;
+  state = documentMod.setFieldValue(state, { type: '设备乙', name: 'B2' }, '等级', 9).state;
+  state = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '槽位', { B1: 3 }).state;
+  state = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '主设备', 'B2').state;
+  const sheetId = state.layout.sheets[0].id;
+  state = documentMod.setElementVisible(state, sheetId, { type: '设备乙', name: 'B1' }, true, { x: 520, y: 120 }).state;
+  state = documentMod.setElementVisible(state, sheetId, { type: '设备乙', name: 'B2' }, true, { x: 520, y: 300 }).state;
+  state = documentMod.setElementVisible(state, sheetId, { type: '蓝图甲', name: 'A1' }, true, { x: 120, y: 180 }).state;
+  const customSheet = state.layout.sheets.find((sheet) => sheet.id === sheetId);
+  const customArrows = geometryMod.sheetArrows(state.doc, customSheet);
+  const dictArrow = customArrows.find((arrow) => arrow.field === '槽位');
+  const enumArrow = customArrows.find((arrow) => arrow.field === '主设备');
+  assert.ok(dictArrow, '自定义字典键字段应生成引用箭头');
+  assert.ok(enumArrow, '自定义单选引用字段应生成引用箭头');
+  assert.equal(dictArrow.kind, 'dict-key');
+
+  const edge = edgeMod.describeEdge(state.doc, dictArrow);
+  assert.deepEqual(edge.holder, { type: '蓝图甲', name: 'A1' });
+  assert.deepEqual(edge.referenced, { type: '设备乙', name: 'B1' });
+  assert.equal(edge.quantity, true);
+  assert.equal(edge.amount, 3);
+  assert.equal(edge.labelText, '×3');
+  assert.equal(edge.connectorText, '×3');
+  assert.equal(edge.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
+  assert.deepEqual(edge.labelTitleParams, { name: 'B1', amount: '3' });
+  assert.deepEqual(edge.labelAriaParams, { name: 'B1', label: '×3' });
+  assert.equal(edge.color, edgeMod.itemColor('B1'));
+  assert.equal(edge.kindLabel, '字典键引用');
+  for (const removed of ['duration', 'rate', 'batchesPerMinute', 'building', 'produce', 'consume', 'material']) {
+    assert.equal(removed in edge, false, `自定义类型也不应带配方专属字段 ${removed}`);
+  }
+
+  // 同一自定义类型上的普通单选引用仍走通用字段标签，不误判为数值。
+  const generic = edgeMod.describeEdge(state.doc, enumArrow);
+  assert.equal(generic.quantity, false);
+  assert.equal(generic.amount, undefined);
+  assert.equal(generic.labelText, '主设备');
+  assert.equal(generic.connectorText, '主设备');
+  assert.equal(generic.labelTitleKey, '{name} · 字段「{field}」引用。点击查看连线。');
+  assert.equal(generic.color, edgeMod.itemColor('B2'));
+
+  // 改自定义字典的数值：标签只随对应键的值变化；0 不得显示 ×0。
+  const changed = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '槽位', { B1: 5 }).state;
+  const changedArrow = geometryMod
+    .sheetArrows(changed.doc, changed.layout.sheets[0])
+    .find((arrow) => arrow.field === '槽位');
+  assert.ok(changedArrow);
+  assert.equal(edgeMod.describeEdge(changed.doc, changedArrow).labelText, '×5');
+  const zero = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '槽位', { B1: 0 }).state;
+  const zeroArrow = geometryMod
+    .sheetArrows(zero.doc, zero.layout.sheets[0])
+    .find((arrow) => arrow.field === '槽位' && arrow.to.name === 'B1');
+  assert.ok(zeroArrow, '值为 0 的键仍是字典键引用');
+  const zeroEdge = edgeMod.describeEdge(zero.doc, zeroArrow);
+  assert.equal(zeroEdge.quantity, false);
+  assert.equal(zeroEdge.amount, undefined);
+  assert.equal(zeroEdge.labelText, '槽位');
+  assert.equal(zeroEdge.connectorText, '槽位');
+  assert.ok(!zeroEdge.labelText.includes('×0'));
 });
 
 /* ── 2. 自由出入点几何 ─────────────────────────────────────── */
@@ -513,6 +645,128 @@ check('EditorController：锚点拖动 transient 松手合并一步撤销 / 重�
   assert.deepEqual(controller.getSnapshot().layout.sheets[0].arrowAnchors, {
     [produceArrow.id]: { source: sourceAnchor },
   });
+});
+
+check('resetArrowAnchor：只清指定端、保留另一端；清空后移除箭头键与空属性；不存在为 no-op', () => {
+  const consumeAnchor = { x: 0, y: 20, side: 'left' };
+  let state = documentMod.moveArrowAnchor(baseState, baseSheet.id, produceArrow.id, 'source', sourceAnchor);
+  state = documentMod.moveArrowAnchor(state, baseSheet.id, produceArrow.id, 'target', targetAnchor);
+  state = documentMod.moveArrowAnchor(state, baseSheet.id, consumeArrow.id, 'source', consumeAnchor);
+  assert.deepEqual(state.layout.sheets[0].arrowAnchors, {
+    [produceArrow.id]: { source: sourceAnchor, target: targetAnchor },
+    [consumeArrow.id]: { source: consumeAnchor },
+  });
+  const docBefore = state.doc;
+  const visibleBefore = state.layout.sheets[0].visible;
+  const resetSource = documentMod.resetArrowAnchor(state, baseSheet.id, produceArrow.id, 'source');
+  assert.notEqual(resetSource, state);
+  assert.equal(resetSource.doc, docBefore, '重置锚点只改视图元数据，不触碰业务 doc');
+  assert.equal(resetSource.layout.sheets[0].visible, visibleBefore, '不触碰可见性等业务视图数据');
+  assert.deepEqual(resetSource.layout.sheets[0].arrowAnchors, {
+    [produceArrow.id]: { target: targetAnchor },
+    [consumeArrow.id]: { source: consumeAnchor },
+  });
+  assert.ok(state.layout.sheets[0].arrowAnchors[produceArrow.id].source, '原 state 不应被原地修改');
+
+  // 清同一箭头的另一端：两端都没了 → 删除箭头键；其他箭头锚点保留。
+  const resetTarget = documentMod.resetArrowAnchor(resetSource, baseSheet.id, produceArrow.id, 'target');
+  assert.deepEqual(resetTarget.layout.sheets[0].arrowAnchors, {
+    [consumeArrow.id]: { source: consumeAnchor },
+  });
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(resetTarget.layout.sheets[0].arrowAnchors, produceArrow.id),
+    false,
+  );
+  assert.equal(resetTarget.doc, docBefore);
+  // 清最后一个锚点：移除 sheet.arrowAnchors 属性，其他标签页不受影响。
+  const resetLast = documentMod.resetArrowAnchor(resetTarget, baseSheet.id, consumeArrow.id, 'source');
+  assert.equal(Object.prototype.hasOwnProperty.call(resetLast.layout.sheets[0], 'arrowAnchors'), false);
+  assert.equal(resetLast.layout.sheets[1].arrowAnchors, undefined);
+  assert.equal(resetLast.doc, docBefore);
+
+  // no-op：不存在 / 该端不存在 / 空箭头 id / 非法端 / 重复清除均返回原 state 引用。
+  assert.equal(documentMod.resetArrowAnchor(baseState, baseSheet.id, produceArrow.id, 'source'), baseState);
+  assert.equal(documentMod.resetArrowAnchor(resetSource, baseSheet.id, produceArrow.id, 'source'), resetSource);
+  assert.equal(documentMod.resetArrowAnchor(resetTarget, baseSheet.id, produceArrow.id, 'target'), resetTarget);
+  assert.equal(documentMod.resetArrowAnchor(resetTarget, baseSheet.id, produceArrow.id, 'source'), resetTarget);
+  assert.equal(documentMod.resetArrowAnchor(state, baseSheet.id, '', 'source'), state);
+  assert.equal(documentMod.resetArrowAnchor(state, baseSheet.id, 'missing-arrow', 'target'), state);
+  assert.equal(documentMod.resetArrowAnchor(state, baseSheet.id, produceArrow.id, 'middle'), state);
+  assert.equal(documentMod.resetArrowAnchor(resetLast, baseSheet.id, produceArrow.id, 'target'), resetLast);
+  assert.equal(documentMod.resetArrowAnchor(state, baseState.layout.sheets[0].id, consumeArrow.id, 'target'), state);
+
+  // serialize / parse 往返：被清端不再输出，另一端保留；清空后不导出 arrowAnchors 属性。
+  const resetSourceText = serializeMod.serializeProject(resetSource, baseView, true);
+  const resetSourceRaw = JSON.parse(resetSourceText);
+  assert.deepEqual(resetSourceRaw.editor.sheets[0].arrowAnchors, {
+    [produceArrow.id]: { target: targetAnchor },
+    [consumeArrow.id]: { source: consumeAnchor },
+  });
+  const resetSourceParsed = serializeMod.parseProjectText(resetSourceText);
+  assert.deepEqual(
+    resetSourceParsed.snapshot.layout.sheets[0].arrowAnchors,
+    resetSource.layout.sheets[0].arrowAnchors,
+  );
+  const cleanText = serializeMod.serializeProject(resetLast, baseView, true);
+  const cleanRaw = JSON.parse(cleanText);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanRaw.editor.sheets[0], 'arrowAnchors'), false);
+  const cleanParsed = serializeMod.parseProjectText(cleanText);
+  assert.equal(cleanParsed.snapshot.layout.sheets[0].arrowAnchors, undefined);
+});
+
+check('EditorController：点击圆点复位经 runMutation 记录独立撤销 / 重做，no-op 不记历史', () => {
+  const controller = new EditorController(baseState);
+  let moved = documentMod.moveArrowAnchor(controller.getSnapshot(), baseSheet.id, produceArrow.id, 'source', sourceAnchor);
+  moved = documentMod.moveArrowAnchor(moved, baseSheet.id, produceArrow.id, 'target', targetAnchor);
+  // 拖动落定：瞬态手势合并为一步。
+  controller.beginTransient();
+  controller.setTransient(moved);
+  controller.endTransient();
+  assert.equal(controller.historyLength, 1);
+  // 点击复位：与 App.handleResetArrowAnchor 相同的 runMutation 路径。
+  const changed = controller.runMutation((prev) =>
+    documentMod.resetArrowAnchor(prev, baseSheet.id, produceArrow.id, 'source'),
+  );
+  assert.equal(changed, true);
+  assert.equal(controller.historyLength, 2);
+  assert.deepEqual(controller.getSnapshot().layout.sheets[0].arrowAnchors, {
+    [produceArrow.id]: { target: targetAnchor },
+  });
+  assert.equal(controller.getSnapshot().doc, baseState.doc);
+  controller.undo();
+  assert.deepEqual(controller.getSnapshot().layout.sheets[0].arrowAnchors, {
+    [produceArrow.id]: { source: sourceAnchor, target: targetAnchor },
+  });
+  controller.redo();
+  assert.deepEqual(controller.getSnapshot().layout.sheets[0].arrowAnchors, {
+    [produceArrow.id]: { target: targetAnchor },
+  });
+  // 复位最后一端并撤销 / 重做：删除属性与恢复锚点一致。
+  assert.equal(
+    controller.runMutation((prev) =>
+      documentMod.resetArrowAnchor(prev, baseSheet.id, produceArrow.id, 'target'),
+    ),
+    true,
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(controller.getSnapshot().layout.sheets[0], 'arrowAnchors'),
+    false,
+  );
+  controller.undo();
+  assert.deepEqual(controller.getSnapshot().layout.sheets[0].arrowAnchors, {
+    [produceArrow.id]: { target: targetAnchor },
+  });
+  controller.redo();
+  assert.equal(controller.getSnapshot().layout.sheets[0].arrowAnchors, undefined);
+  // no-op 复位不产生空历史。
+  const history = controller.historyLength;
+  assert.equal(
+    controller.runMutation((prev) =>
+      documentMod.resetArrowAnchor(prev, baseSheet.id, produceArrow.id, 'target'),
+    ),
+    false,
+  );
+  assert.equal(controller.historyLength, history);
 });
 
 check('serialize / parse：arrowAnchors 仅非空时写回对应标签页，往返保持', () => {
@@ -861,6 +1115,39 @@ check('renameElement：锚点 arrow id 随元素改名迁移，跨页保留且�
   });
 });
 
+check('renameElement：改名迁移箭头 id 后再点击复位仍生效，旧 id 为 no-op', () => {
+  let state = documentMod.moveArrowAnchor(baseState, baseSheet.id, produceArrow.id, 'source', sourceAnchor);
+  state = documentMod.moveArrowAnchor(state, baseSheet.id, produceArrow.id, 'target', targetAnchor);
+  const { state: renamed } = documentMod.renameElement(state, '物品', '铁矿石', '铁矿石改');
+  const sheet = renamed.layout.sheets[0];
+  const newArrow = geometryMod
+    .sheetArrows(renamed.doc, sheet)
+    .find(
+      (arrow) =>
+        arrow.from.type === '配方' &&
+        arrow.from.name === '铁矿开采' &&
+        arrow.to.type === '物品' &&
+        arrow.to.name === '铁矿石改' &&
+        arrow.field === '产物',
+    );
+  assert.ok(newArrow, '改名后应存在新的逻辑箭头 id');
+  assert.notEqual(newArrow.id, produceArrow.id);
+  assert.equal(documentMod.resetArrowAnchor(renamed, baseSheet.id, produceArrow.id, 'source'), renamed, '旧 id 无锚点 → no-op');
+  // 按新 id 先清 source：只保留迁移后的 target，另一页不受影响。
+  const resetSource = documentMod.resetArrowAnchor(renamed, baseSheet.id, newArrow.id, 'source');
+  assert.deepEqual(resetSource.layout.sheets[0].arrowAnchors, {
+    [newArrow.id]: { target: targetAnchor },
+  });
+  assert.equal(resetSource.doc, renamed.doc, '复位不改业务文档（改名后的文档保持同一引用）');
+  // 再清 target：该页 arrowAnchors 属性整体消失，不导出空对象。
+  const resetAll = documentMod.resetArrowAnchor(resetSource, baseSheet.id, newArrow.id, 'target');
+  assert.equal(Object.prototype.hasOwnProperty.call(resetAll.layout.sheets[0], 'arrowAnchors'), false);
+  const raw = JSON.parse(serializeMod.serializeProject(resetAll, baseView, true));
+  assert.equal(Object.prototype.hasOwnProperty.call(raw.editor.sheets[0], 'arrowAnchors'), false);
+  const parsed = serializeMod.parseProjectText(serializeMod.serializeProject(resetAll, baseView, true));
+  assert.equal(parsed.snapshot.layout.sheets[0].arrowAnchors, undefined);
+});
+
 check('updateEnumType：类型改名迁移 arrow id 中的类型名并保留锚点；方向变化剪掉旧 key', () => {
   const buildingType = baseState.doc.types.find((type) => type.name === '建筑');
   const recipeType = baseState.doc.types.find((type) => type.name === '配方');
@@ -974,6 +1261,53 @@ check('样式唯一来源：styles.css 无旧 selected 残留，edge.css 使用 
   assert.ok(selectedBlock.includes('var(--gc-surface-2)'));
   assert.ok(selectedBlock.includes('var(--gc-text-1)'));
   assert.ok(selectedBlock.includes('color-mix'));
+  // 自由出入点圆点：外观全部走专用主题 token，不再引用旧灰圈端口 token。
+  const tokensCss = readFileSync(new URL('../src/styles/tokens.css', import.meta.url), 'utf8');
+  assert.equal(tokensCss.includes('--gc-port-ring'), false, '旧端口灰圈 token 已从 tokens.css 删除');
+  assert.equal(tokensCss.includes('--gc-port-surface'), false, '旧端口表面 token 已从 tokens.css 删除');
+  assert.equal(tokensCss.includes('--gc-port-'), false, 'tokens.css 不保留无消费者的旧 port token');
+  assert.equal(edgeCss.includes('--gc-port-'), false, 'edge.css 只消费 --gc-edge-handle-* 专用 token');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(edgeCss), false, 'edge.css 不写颜色字面量');
+  assert.equal(/data-theme=['"]light['"]/.test(edgeCss), false, 'edge.css 不写浅色覆盖选择器');
+  const handleSourceBlock = /\.edge-handle-source \.edge-handle-dot\s*\{([^}]*)\}/.exec(edgeCss)?.[1] ?? '';
+  assert.ok(handleSourceBlock.includes('var(--gc-edge-handle-ring)'));
+  assert.ok(handleSourceBlock.includes('var(--gc-edge-handle-source-strength)'));
+  assert.ok(handleSourceBlock.includes('var(--gc-edge-handle-source-ink)'));
+  assert.ok(handleSourceBlock.includes('var(--gc-edge-handle-glow-strength)'));
+  const handleTargetBlock = /\.edge-handle-target \.edge-handle-dot\s*\{([^}]*)\}/.exec(edgeCss)?.[1] ?? '';
+  assert.ok(handleTargetBlock.includes('var(--gc-edge-handle-target-surface)'));
+  assert.ok(handleTargetBlock.includes('var(--gc-edge-handle-ring)'));
+  const handleHoverBlock = /\.edge-handle:hover \.edge-handle-dot\s*\{([^}]*)\}/.exec(edgeCss)?.[1] ?? '';
+  assert.ok(handleHoverBlock.includes('var(--gc-edge-handle-hover-strength)'));
+  assert.ok(/\.edge-handle:focus[\s\S]*?outline:\s*none/.test(edgeCss), '手柄聚焦不出现浏览器默认焦点框');
+  assert.ok(/\.edge-handle:focus[\s\S]*?box-shadow:\s*none/.test(edgeCss), '手柄聚焦不出现额外阴影圈');
+  // 深浅主题专用值分别存在：深色=item 原色 / 深色 ring / #0f141c，浅色=旧版混色比例 / 白 ring / #fffdf9。
+  const darkBlock = /:root\s*\{([\s\S]*?)\n\}/.exec(tokensCss)?.[1] ?? '';
+  const lightBlock = /:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/.exec(tokensCss)?.[1] ?? '';
+  assert.ok(darkBlock.includes('--gc-edge-handle-source-strength: 100%'));
+  assert.ok(darkBlock.includes('--gc-edge-handle-target-surface: #0f141c'));
+  assert.ok(darkBlock.includes('--gc-edge-handle-ring: rgba(10, 13, 18, 0.8)'));
+  assert.ok(darkBlock.includes('--gc-edge-handle-glow-strength: 36%'));
+  assert.ok(darkBlock.includes('--gc-edge-handle-hover-strength: 26%'));
+  assert.ok(lightBlock.includes('--gc-edge-handle-source-strength: 74%'));
+  assert.ok(lightBlock.includes('--gc-edge-handle-source-ink: #223346'));
+  assert.ok(lightBlock.includes('--gc-edge-handle-target-strength: 72%'));
+  assert.ok(lightBlock.includes('--gc-edge-handle-target-ink: #233447'));
+  assert.ok(lightBlock.includes('--gc-edge-handle-target-surface: #fffdf9'));
+  assert.ok(lightBlock.includes('--gc-edge-handle-ring: rgba(255, 255, 255, 0.95)'));
+  assert.ok(lightBlock.includes('--gc-edge-handle-glow-strength: 34%'));
+  assert.ok(lightBlock.includes('--gc-edge-handle-hover-strength: 28%'));
+  // 兼容别名：hero / connector 同时带新旧类名，CSS 同时覆盖新旧选择器，旧外部测试仍可命中。
+  const inspectorTsx = readFileSync(
+    new URL('../src/loom/components/EdgeInspector.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.ok(inspectorTsx.includes('className="edge-hero material-hero"'));
+  assert.ok(inspectorTsx.includes('className="edge-hero-dot material-hero-dot"'));
+  assert.ok(inspectorTsx.includes('className="flow-connector-value flow-connector-rate"'));
+  assert.ok(/\.edge-panel \.edge-hero,\s*\.edge-panel \.material-hero\s*\{/.test(edgeCss), 'hero 新类名与旧兼容别名均由样式覆盖');
+  assert.ok(/\.edge-panel \.edge-hero-dot,\s*\.edge-panel \.material-hero-dot\s*\{/.test(edgeCss));
+  assert.ok(/\.edge-panel \.flow-connector-value,\s*\.edge-panel \.flow-connector-rate\s*\{/.test(edgeCss));
 });
 
 check('H1：Canvas 键盘监听在模态与设置面板打开时整体让位', () => {
@@ -993,55 +1327,35 @@ check('H1：Canvas 键盘监听在模态与设置面板打开时整体让位', (
 
 check('新增连线文案在英 / 日 / 西翻译表全部存在且非空', () => {
   const keys = [
-    '产出连线 · 满速 {rate} / 分',
-    '产出连线 · 每批 ×{amount}',
-    '消耗连线 · 满速 {rate} / 分',
-    '消耗连线 · 每批 ×{amount}',
+    '引用连线 · 字段「{field}」 · ×{amount}',
     '{kind} · 字段「{field}」',
     '字典键引用',
     '字典值引用',
     '数组元素引用',
     '字段引用',
-    '上游 · 产出配方',
-    '上游 · 物品卡片',
-    '下游 · 物品卡片',
-    '下游 · 使用配方',
     '上游 · 引用方卡片',
     '上游 · 被引用卡片',
     '下游 · 被引用卡片',
     '下游 · 引用方卡片',
-    '{building} · {name} ×{amount} / 批',
-    '产出物料',
-    '消耗物料',
-    '{type} · {role}',
+    '{type} · 持有字段「{field}」 ×{amount}',
     '{type} · 持有字段「{field}」',
     '{type} · 被字段「{field}」引用',
-    '所属配方',
-    '生产建筑',
-    '每批产出',
-    '每批消耗',
-    '配方满速节拍',
     '引用方',
     '被引用方',
     '引用字段',
     '引用方式',
-    '{amount} {name} / 批',
-    '{rate} 批/分',
+    '引用值',
     '连线详情',
     '关闭连线详情',
-    '连线根据配方里的原料与产物自动生成；修改对应字段里的引用值就会同步增删。拖动连线两端的圆点，可以沿卡片的四边自由调整出入点。',
-    '连线根据卡片字段里的引用自动生成；修改字段里的引用值就会同步增删。拖动连线两端的圆点，可以沿卡片的四边自由调整出入点。',
+    '连线根据卡片字段里的引用自动生成；修改字段里的引用值就会同步增删。拖动圆点可沿卡片四边调整出入点；点击已固定的圆点可恢复自动位置。',
     '删除连线只会移除对应字段里的引用值，不会删除卡片。',
-    '{name} · 产出 {rate}/分。点击查看连线。',
-    '{name} · 产出 ×{amount}/批。点击查看连线。',
-    '{name} · 消耗 ×{amount}/批（满速 {rate}/分）。点击查看连线。',
-    '{name} · 消耗 ×{amount}/批。点击查看连线。',
+    '{name} · ×{amount}。点击查看连线。',
     '{name} · 字段「{field}」引用。点击查看连线。',
     '{name}：{label}',
     '连线起点：{name}，拖动可移动出入点',
     '连线入点：{name}，拖动可移动出入点',
     '拖动这个出入点，可沿卡片四边自由移动',
-    'MATERIAL LINK',
+    '选择「{name}」',
     'REFERENCE LINK',
   ];
   for (const [locale, dict] of [
@@ -1053,7 +1367,62 @@ check('新增连线文案在英 / 日 / 西翻译表全部存在且非空', () =
       assert.equal(typeof dict[key], 'string', `${locale} 缺少翻译：${key}`);
       assert.ok(dict[key].trim().length > 0, `${locale} 翻译为空：${key}`);
     }
+    for (const removed of [
+      '产出连线 · 满速 {rate} / 分',
+      '消耗连线 · 满速 {rate} / 分',
+      '产出连线 · 每批 ×{amount}',
+      '消耗连线 · 每批 ×{amount}',
+      '配方满速节拍',
+      '{rate} 批/分',
+      '{name} · 产出 {rate}/分。点击查看连线。',
+      '{name} · 消耗 ×{amount}/批（满速 {rate}/分）。点击查看连线。',
+      '所属配方',
+      '生产建筑',
+      '每批产出',
+      '每批消耗',
+      '产出物料',
+      '消耗物料',
+      'MATERIAL LINK',
+    ]) {
+      assert.equal(removed in dict, false, `${locale} 仍残留已移除的速率 / 配方专属文案：${removed}`);
+    }
   }
+});
+
+check('连线展示与右栏泛化且无速度 / 配方专属文案残留', () => {
+  const edgeTs = readFileSync(new URL('../src/loom/edgePresentation.ts', import.meta.url), 'utf8');
+  const inspectorTsx = readFileSync(
+    new URL('../src/loom/components/EdgeInspector.tsx', import.meta.url),
+    'utf8',
+  );
+  const canvasTsx = readFileSync(
+    new URL('../src/loom/components/Canvas.tsx', import.meta.url),
+    'utf8',
+  );
+  for (const [name, text] of [
+    ['edgePresentation.ts', edgeTs],
+    ['EdgeInspector.tsx', inspectorTsx],
+    ['Canvas.tsx', canvasTsx],
+  ]) {
+    assert.equal(/满速|\/分|批\/分|每批耗时|生产建筑|配方满速节拍|batchesPerMinute/.test(text), false, `${name} 不应再出现速度 / 配方专属读取或文案`);
+  }
+  // 纯函数不得读取任何字段名：数值只来自 dict-key + holder 字段值字典 + 有限正数。
+  assert.equal(/resolveHolderValue\([^)]*['"]/.test(edgeTs), false, 'describeEdge 不应按字段名读取值');
+  assert.ok(!/rate\s*[:=]|duration\s*[:=]|building\s*[:=]|batchesPerMinute\s*[:=]/.test(edgeTs));
+  assert.equal(/\.type\s*===\s*['"]|\.name\s*===\s*['"](配方|物品|建筑|产物|原料)/.test(edgeTs), false, '不应按内置类型名或字段名分支');
+  // 右栏不再按数值 / 配方身份切换两套皮肤，只保留通用连线详情文案。
+  assert.equal(inspectorTsx.includes('MATERIAL LINK'), false);
+  assert.ok(inspectorTsx.includes("t('引用值')"));
+  assert.ok(inspectorTsx.includes("t('引用方式')"));
+  assert.ok(inspectorTsx.includes('flow-connector-value'));
+  // 点击复位链路：文档纯函数 + App 的 runMutation + Canvas 无拖动 pointerup 分支。
+  const appTsx = readFileSync(new URL('../src/loom/App.tsx', import.meta.url), 'utf8');
+  assert.ok(appTsx.includes('resetArrowAnchor'));
+  assert.ok(appTsx.includes('onResetArrowAnchor={handleResetArrowAnchor}'));
+  assert.ok(appTsx.includes('runMutation((prev) => resetArrowAnchor(prev, sheetId, arrowId, end))'));
+  assert.ok(canvasTsx.includes('hadCustomAnchor'));
+  assert.ok(canvasTsx.includes('handlersRef.current.onResetArrowAnchor?.(arrowId, end)'));
+  assert.ok(canvasTsx.includes('hasCustomAnchor'));
 });
 
 check('locale 文件无重复键（新增翻译未覆盖既有键）', () => {

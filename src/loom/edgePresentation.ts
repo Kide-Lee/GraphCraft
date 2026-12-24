@@ -1,12 +1,14 @@
 /**
- * 连线展示语义（纯函数）：把 v3 的通用引用箭头解析成旧版「物料连线」皮肤
+ * 连线展示语义（纯函数）：把 v3 的通用引用箭头解析成旧版「连线」皮肤
  * 与只读连线详情共用的展示数据。
  *
- * 规则：
+ * 规则（按引用结构识别，不依赖内置类型名或字段名）：
  * - 颜色始终按被引用元素名的旧哈希调色板取色（itemColor）。
- * - 仅当 holder 的字段值是普通字典对象、`raw[referenced.name]` 为有限数字，
- *   且箭头来自 dict-key（键即引用目标）时，才把它看作物料用量。
- * - 速率 / 节拍只在 holder 存在大于 0 的「每批耗时」时计算，不编造数据。
+ * - 仅当箭头来自 dict-key（键即引用目标），holder 的对应字段值是普通字典、
+ *   `raw[referenced.name]` 为有限正数时，才把它看成数值字典键引用（quantity），
+ *   标签统一为 `×数量`；其余引用回退字段名 / 引用方式标签。
+ * - 不读取任何配方专属字段，不做速率 / 节拍计算；箭头只标对应字段里
+ *   对应被引用键的数值。
  */
 
 import type {
@@ -62,11 +64,26 @@ export function edgeStringHash(value: string): number {
   return Math.abs(hash);
 }
 
-/** 数值显示：最多两位小数、去掉尾零（30 / 2.5 / 0.33）。 */
+/**
+ * 数值显示：
+ * - 非有限值回退 `—`，零（含 -0）统一为 `0`；
+ * - 整数直接输出（1e21 等按 JS String 的可读指数形式 `1e+21`，不展开成长串）；
+ * - 小数用十进制移位舍入到最多两位（避免 `*100` 溢出与二进制误差），
+ *   若舍入后为 0 则保留原值的有效数字（0.004 → `0.004`，绝不输出 `×0`）；
+ * - 绝对值超出 JS 常规小数区间（< 1e-6 或 >= 1e21）直接沿用 `String(value)` 的指数形式。
+ */
 export function formatEdgeNumber(value: number): string {
   if (!Number.isFinite(value)) return '—';
-  const computed = Math.round((value + Number.EPSILON) * 100) / 100;
-  const rounded = Number.isFinite(computed) ? computed : value;
+  if (value === 0) return '0';
+  if (Number.isInteger(value)) return String(value);
+  const abs = Math.abs(value);
+  if (abs < 1e-6 || abs >= 1e21) return String(value);
+  // 十进制移位舍入：Number("2.675e2") = 267.5，避免二进制乘法放大误差；
+  // 2.675 → 2.68、10/3 → 3.33、1.005 → 1.01。
+  const shifted = Number(`${value}e2`);
+  const rounded = Number.isFinite(shifted) ? Number(`${Math.round(shifted)}e-2`) : NaN;
+  if (!Number.isFinite(rounded)) return String(value);
+  if (rounded === 0) return String(value);
   return String(Object.is(rounded, -0) ? 0 : rounded);
 }
 
@@ -99,19 +116,14 @@ export interface EdgePresentation {
   fieldDef: FieldDef | undefined;
   kindLabel: string;
   direction: ReferenceArrow['direction'];
-  /** 按被引用元素名哈希取色，旧版物料连线调色板。 */
+  /** 按被引用元素名哈希取色，旧版连线调色板。 */
   color: string;
-  /** 是否能识别为物料用量（dict-key + holder 字段值为字典 + 数值有限）。 */
-  material: boolean;
-  produce: boolean;
-  consume: boolean;
+  /** 是否为数值字典键引用（dict-key + 普通字典 + 有限正数，或正数量标签回退）。 */
+  quantity: boolean;
   amount: number | undefined;
-  duration: number | undefined;
-  rate: number | undefined;
-  batchesPerMinute: number | undefined;
-  building: string;
+  /** 画布箭头标签：数值字典键引用为 `×N`，其余为字段名 / 引用方式。 */
   labelText: string;
-  /** 连线详情中间连接器的速率 / 字段文案（产出无速率时不加 +）。 */
+  /** 连线详情中间连接器文案：与 labelText 同源（数值同样为 `×N`，无加号）。 */
   connectorText: string;
   /** 标签 title 的 i18n key 与插值参数（中文源）。 */
   labelTitleKey: string;
@@ -143,7 +155,7 @@ function resolveLocalizedFieldValue(
   doc: LoomDoc,
 ): unknown {
   if (!field) return raw;
-  // 纯值保持原样（不经过默认值回填，避免把 0 / 空值改写成默认耗时等）；
+  // 纯值保持原样（不经过默认值回填，避免把 0 / 空值改写成默认值）；
   // 只有真正的多语言映射才按显示语言解析。
   if (
     isLocalizedField(field) &&
@@ -172,7 +184,7 @@ function resolveHolderValue(
   return resolveLocalizedFieldValue(field, values[fieldName], doc);
 }
 
-/** raw 无法解析时从 `arrow.label`（×N）回退正数用量；0 / 负数 / 非有限值不算物料。 */
+/** raw 无法解析时从 `arrow.label`（×N）回退正数用量；0 / 负数 / 非有限值不算数值引用。 */
 function parseLabelQuantity(label: string): number | undefined {
   const match = /^[×xX]\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)/.exec((label ?? '').trim());
   if (!match) return undefined;
@@ -209,63 +221,20 @@ export function describeEdge(doc: LoomDoc, arrow: ReferenceArrow): EdgePresentat
     }
   }
 
-  let duration: number | undefined;
-  const rawDuration = resolveHolderValue(holderType, holderElement, '每批耗时', doc);
-  if (typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0) {
-    duration = rawDuration;
-  }
+  const quantity = amount !== undefined;
+  const amountText = amount !== undefined ? formatEdgeNumber(amount) : '';
+  const labelText = quantity ? `×${amountText}` : arrow.field || kindLabel;
+  const connectorText = labelText;
 
-  const rawBatchesPerMinute = duration !== undefined ? 60 / duration : undefined;
-  const batchesPerMinute =
-    rawBatchesPerMinute !== undefined && Number.isFinite(rawBatchesPerMinute)
-      ? rawBatchesPerMinute
-      : undefined;
-  const rawRate =
-    amount !== undefined && duration !== undefined ? (amount * 60) / duration : undefined;
-  const rate = rawRate !== undefined && Number.isFinite(rawRate) ? rawRate : undefined;
-
-  let building = '';
-  const rawBuilding = resolveHolderValue(holderType, holderElement, '生产建筑', doc);
-  if (typeof rawBuilding === 'string' && rawBuilding.trim()) building = rawBuilding.trim();
-
-  const material = amount !== undefined;
-  const produce = material && arrow.direction === 'out';
-  const consume = material && arrow.direction === 'in';
-  const amountText = amount !== undefined ? formatEdgeNumber(amount) : '0';
-  const rateText = rate !== undefined ? formatEdgeNumber(rate) : '';
-
-  let labelText: string;
   let labelTitleKey: string;
   let labelTitleParams: Record<string, string>;
-  if (produce) {
-    if (rate !== undefined) {
-      labelText = `${rateText}/分`;
-      labelTitleKey = '{name} · 产出 {rate}/分。点击查看连线。';
-      labelTitleParams = { name: referenced.name, rate: rateText };
-    } else {
-      labelText = `×${amountText}/批`;
-      labelTitleKey = '{name} · 产出 ×{amount}/批。点击查看连线。';
-      labelTitleParams = { name: referenced.name, amount: amountText };
-    }
-  } else if (consume) {
-    labelText = `×${amountText}/批`;
-    if (rate !== undefined) {
-      labelTitleKey = '{name} · 消耗 ×{amount}/批（满速 {rate}/分）。点击查看连线。';
-      labelTitleParams = { name: referenced.name, amount: amountText, rate: rateText };
-    } else {
-      labelTitleKey = '{name} · 消耗 ×{amount}/批。点击查看连线。';
-      labelTitleParams = { name: referenced.name, amount: amountText };
-    }
+  if (quantity) {
+    labelTitleKey = '{name} · ×{amount}。点击查看连线。';
+    labelTitleParams = { name: referenced.name, amount: amountText };
   } else {
-    labelText = arrow.field || kindLabel;
     labelTitleKey = '{name} · 字段「{field}」引用。点击查看连线。';
     labelTitleParams = { name: referenced.name, field: arrow.field };
   }
-
-  let connectorText: string;
-  if (produce) connectorText = rate !== undefined ? `+${labelText}` : labelText;
-  else if (consume) connectorText = labelText;
-  else connectorText = labelText;
 
   return {
     arrow,
@@ -280,14 +249,8 @@ export function describeEdge(doc: LoomDoc, arrow: ReferenceArrow): EdgePresentat
     kindLabel,
     direction: arrow.direction,
     color,
-    material,
-    produce,
-    consume,
+    quantity,
     amount,
-    duration,
-    rate,
-    batchesPerMinute,
-    building,
     labelText,
     connectorText,
     labelTitleKey,
