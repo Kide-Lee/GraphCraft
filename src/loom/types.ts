@@ -269,7 +269,7 @@ export interface CardStyle {
   height?: number;
   /** 圆角（px），默认 12。 */
   radius?: number;
-  /** 卡片主色；不填使用类型颜色。 */
+  /** 卡片主色；不填（或空）为自动：按元素名称哈希调色板取色；填写合法颜色则整个类型统一使用。 */
   color?: string;
 }
 

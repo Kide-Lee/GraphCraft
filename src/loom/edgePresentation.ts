@@ -3,7 +3,8 @@
  * 与只读连线详情共用的展示数据。
  *
  * 规则（按引用结构识别，不依赖内置类型名或字段名）：
- * - 颜色始终按被引用元素名的旧哈希调色板取色（itemColor）。
+ * - 颜色取箭头出发处卡片（`arrow.from`）的主色：来源类型设置了自定义主色则用该色，
+ *   否则按来源元素名称走自动哈希调色板（与画布卡片主色同一规则）。
  * - 仅当箭头来自 dict-key（键即引用目标），holder 的对应字段值是普通字典、
  *   `raw[referenced.name]` 为有限正数时，才把它看成数值字典键引用（quantity），
  *   标签统一为 `×数量`；其余引用回退字段名 / 引用方式标签。
@@ -21,6 +22,9 @@ import type {
   ReferenceKind,
 } from './types';
 import {
+  AUTO_CARD_COLORS,
+  autoElementColor,
+  cardElementColor,
   fieldLanguageCodes,
   getType,
   isLocalizedField,
@@ -28,32 +32,11 @@ import {
   localizedValueFor,
 } from './schema';
 
-export const ITEM_COLORS = [
-  '#7dd3fc',
-  '#ffc66d',
-  '#f5a3c7',
-  '#b7a4ff',
-  '#72e0bd',
-  '#ffa184',
-  '#e3e27c',
-  '#8fb2ff',
-  '#ff9bd2',
-  '#75d6d0',
-] as const;
+/** 旧导出名：与 schema 的 AUTO_CARD_COLORS 是同一个数组，避免两套调色板漂移。 */
+export const ITEM_COLORS = AUTO_CARD_COLORS;
 
-const EMPTY_ITEM_COLOR = '#7b8496';
-
-/** 与旧版一致的 FNV-1a 32 位哈希；空名回退中性灰蓝。 */
-export function itemColor(name: string): string {
-  const key = (name ?? '').trim();
-  if (!key) return EMPTY_ITEM_COLOR;
-  let hash = 2166136261;
-  for (let i = 0; i < key.length; i += 1) {
-    hash ^= key.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return ITEM_COLORS[Math.abs(hash) % ITEM_COLORS.length];
-}
+/** 旧导出名：与 schema.autoElementColor 完全同一实现与语义。 */
+export const itemColor = autoElementColor;
 
 /** 旧 Canvas 用于流光时长 / 相位偏移的字符串哈希。 */
 export function edgeStringHash(value: string): number {
@@ -116,7 +99,7 @@ export interface EdgePresentation {
   fieldDef: FieldDef | undefined;
   kindLabel: string;
   direction: ReferenceArrow['direction'];
-  /** 按被引用元素名哈希取色，旧版连线调色板。 */
+  /** 箭头出发处卡片的主色（自定义主色优先，否则按来源元素名自动取色）。 */
   color: string;
   /** 是否为数值字典键引用（dict-key + 普通字典 + 有限正数，或正数量标签回退）。 */
   quantity: boolean;
@@ -201,7 +184,9 @@ export function describeEdge(doc: LoomDoc, arrow: ReferenceArrow): EdgePresentat
   const referencedElement = findElement(referencedType, referenced.name);
   const fieldDef = holderType?.fields.find((field) => field.name === arrow.field);
   const kindLabel = referenceKindLabel(arrow.kind);
-  const color = itemColor(referenced.name);
+  // 箭头颜色跟随出发处卡片：类型缺失时 cardElementColor 自动回退到名称哈希色。
+  const fromType = getType(doc, arrow.from.type);
+  const color = cardElementColor(fromType, arrow.from.name);
   let amount: number | undefined;
   if (arrow.kind === 'dict-key') {
     const rawField = resolveHolderValue(holderType, holderElement, arrow.field, doc);

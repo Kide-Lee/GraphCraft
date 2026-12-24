@@ -5,9 +5,8 @@ import type {
 } from 'react';
 import type { EnumType, LoomDoc, Point } from '../types';
 import { cardSize, effectiveCardFields } from '../geometry';
-import { formatFieldValue, typeColor } from '../schema';
+import { cardElementColor, formatFieldValue } from '../schema';
 import { IconDisplay, defaultLibraryIconForType } from './IconChoice';
-import { normalizeColor } from '../color';
 
 export interface ElementCardProps {
   doc: LoomDoc;
@@ -53,9 +52,8 @@ export function ElementCard({
 
   const fields = effectiveCardFields(type);
   const size = cardSize(type);
-  const color = type.cardStyle?.color
-    ? normalizeColor(type.cardStyle.color, typeColor(type.name, type.builtin))
-    : typeColor(type.name, type.builtin);
+  // 自定义主色由整个类型共用；未设置时按本卡片元素名称自动取色。
+  const color = cardElementColor(type, name);
   const x = Number.isFinite(position.x) ? position.x : 0;
   const y = Number.isFinite(position.y) ? position.y : 0;
   const radius = type.cardStyle?.radius !== undefined ? Math.max(0, type.cardStyle.radius) : 12;

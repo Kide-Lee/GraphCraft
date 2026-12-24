@@ -355,6 +355,54 @@ export function typeColor(typeName: string, builtin = false): string {
   return TYPE_COLORS[hashString(typeName) % TYPE_COLORS.length];
 }
 
+/**
+ * 卡片自动主色调色板（旧版按元素名称哈希取色，顺序固定，不可重排）。
+ * 卡片「自动」模式与连线箭头（取来源卡片主色）共用这一套颜色。
+ */
+export const AUTO_CARD_COLORS: string[] = [
+  '#7dd3fc',
+  '#ffc66d',
+  '#f5a3c7',
+  '#b7a4ff',
+  '#72e0bd',
+  '#ffa184',
+  '#e3e27c',
+  '#8fb2ff',
+  '#ff9bd2',
+  '#75d6d0',
+];
+
+/** 空名称的中性灰蓝（与旧版 itemColor 一致）。 */
+const EMPTY_AUTO_CARD_COLOR = '#7b8496';
+
+/**
+ * 卡片「自动」模式主色：按元素名称（trim 后）的旧版 FNV-1a 32 位哈希取色。
+ * 空名称回退中性灰蓝；与旧版 itemColor 的 fixture 完全一致。
+ */
+export function autoElementColor(name: string): string {
+  const key = (name ?? '').trim();
+  if (!key) return EMPTY_AUTO_CARD_COLOR;
+  return AUTO_CARD_COLORS[hashString(key) % AUTO_CARD_COLORS.length];
+}
+
+/**
+ * 卡片实际主色：
+ * - 类型显式设置了非空自定义主色 → 规范化后由该类型所有卡片共用；
+ * - 未设置 / 空字符串 / 非法颜色 → 自动模式，按该卡片元素名称哈希取色。
+ *
+ * 类型缺失（undefined）时同样回退自动取色，调用方无需另行判断。
+ */
+export function cardElementColor(
+  type: Pick<EnumType, 'cardStyle'> | undefined,
+  elementName: string,
+): string {
+  const custom = type?.cardStyle?.color;
+  if (typeof custom === 'string' && custom.trim()) {
+    return normalizeColor(custom, autoElementColor(elementName));
+  }
+  return autoElementColor(elementName);
+}
+
 /* ── 默认字段配置 ─────────────────────────────────────────── */
 
 function defaultIntegerSpec(): IntegerSpec {

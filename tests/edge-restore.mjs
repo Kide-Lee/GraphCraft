@@ -21,6 +21,7 @@ const serializeMod = await jiti.import('../src/loom/serialize.ts');
 const geometryMod = await jiti.import('../src/loom/geometry.ts');
 const sampleMod = await jiti.import('../src/loom/sample.ts');
 const edgeMod = await jiti.import('../src/loom/edgePresentation.ts');
+const schemaMod = await jiti.import('../src/loom/schema.ts');
 const { EditorController } = await jiti.import('../src/application/editorController.ts');
 const { en } = await jiti.import('../src/loom/i18n/locales/en.ts');
 const { ja } = await jiti.import('../src/loom/i18n/locales/ja.ts');
@@ -114,6 +115,75 @@ check('itemColor：旧版 FNV 调色板、固定顺序、空名中性色', () =>
   assert.equal(edgeMod.itemColor(' 铁矿石 '), '#72e0bd', '取色前应 trim');
 });
 
+check('autoElementColor / cardElementColor：自动按元素名哈希，自定义主色覆盖整个类型，非法 / 空回退自动', () => {
+  // 共享常量与旧导出同源，不维护两套调色板
+  assert.equal(edgeMod.ITEM_COLORS, schemaMod.AUTO_CARD_COLORS);
+  assert.equal(edgeMod.itemColor, schemaMod.autoElementColor);
+  assert.deepEqual([...schemaMod.AUTO_CARD_COLORS], [...edgeMod.ITEM_COLORS]);
+  for (const name of ['铁矿石', '铁板', '铜线', 'A', 'Item With Space', ' 铁矿石 ', '', '   ']) {
+    assert.equal(
+      schemaMod.autoElementColor(name),
+      edgeMod.itemColor(name),
+      `自动取色应与旧 itemColor 一致：${name}`,
+    );
+  }
+  assert.equal(schemaMod.autoElementColor(''), '#7b8496');
+  assert.equal(schemaMod.autoElementColor('   '), '#7b8496');
+  assert.equal(schemaMod.autoElementColor(' 铁矿石 '), '#72e0bd', '取色前 trim');
+  assert.equal(schemaMod.autoElementColor(' A '), schemaMod.autoElementColor('A'));
+
+  // 类型缺失 / 无样式 / 空色 / 空白 → 自动（按该卡片元素名）
+  for (const type of [
+    undefined,
+    {},
+    { cardStyle: {} },
+    { cardStyle: { color: '' } },
+    { cardStyle: { color: '   ' } },
+  ]) {
+    assert.equal(schemaMod.cardElementColor(type, '铁矿石'), '#72e0bd');
+    assert.equal(schemaMod.cardElementColor(type, ' 铜线 '), '#7dd3fc');
+  }
+
+  // 自定义合法颜色：规范化后类型内所有卡片共用（与元素名无关）
+  for (const raw of ['#FF8800', ' #ff8800 ', '#f80', 'rgb(255, 136, 0)']) {
+    for (const elementName of ['铁矿石', 'A1', '任意卡片', '']) {
+      assert.equal(
+        schemaMod.cardElementColor({ cardStyle: { color: raw } }, elementName),
+        '#ff8800',
+        `自定义主色 ${raw} 应覆盖「${elementName}」`,
+      );
+    }
+  }
+  assert.equal(
+    schemaMod.cardElementColor({ cardStyle: { color: '#ff8800cc' } }, '铁矿石'),
+    '#ff8800cc',
+    '保留透明度',
+  );
+  assert.equal(schemaMod.cardElementColor({ cardStyle: { color: '#112233' } }, 'A1'), '#112233');
+
+  // 非法颜色：回退到该卡片元素名的自动色
+  assert.equal(schemaMod.cardElementColor({ cardStyle: { color: 'not-a-color' } }, '铁矿石'), '#72e0bd');
+  assert.equal(schemaMod.cardElementColor({ cardStyle: { color: '#12' } }, '铁矿石'), '#72e0bd');
+  assert.equal(schemaMod.cardElementColor({ cardStyle: { color: 'not-a-color' } }, '铜线'), '#7dd3fc');
+
+  // 同一类型自动模式：不同名称的卡片主色不同
+  assert.equal(schemaMod.autoElementColor('A1'), '#75d6d0');
+  assert.equal(schemaMod.autoElementColor('A2'), '#7dd3fc');
+  assert.notEqual(schemaMod.autoElementColor('A1'), schemaMod.autoElementColor('A2'));
+  assert.equal(schemaMod.cardElementColor({}, 'A1'), '#75d6d0');
+  assert.equal(schemaMod.cardElementColor({}, 'A2'), '#7dd3fc');
+
+  // normalizeCardStyle 不新增字段：自动仍以省略 / 丢弃空色表示；自定义色规范化保留
+  assert.deepEqual(schemaMod.normalizeCardStyle({ width: 300, color: '' }), { width: 300 });
+  assert.deepEqual(schemaMod.normalizeCardStyle({ width: 300, color: 'not-a-color' }), {
+    width: 300,
+  });
+  assert.deepEqual(schemaMod.normalizeCardStyle({ width: 300, color: '#FF8800' }), {
+    width: 300,
+    color: '#ff8800',
+  });
+});
+
 check('formatEdgeNumber：最多两位小数并去尾零；正小数不舍成 0；大数用可读指数', () => {
   assert.equal(edgeMod.formatEdgeNumber(30), '30');
   assert.equal(edgeMod.formatEdgeNumber(2.5), '2.5');
@@ -146,7 +216,8 @@ check('describeEdge：产物数值字典键引用只标对应键的数值（铁�
   const edge = edgeMod.describeEdge(baseState.doc, produceArrow);
   assert.deepEqual(edge.holder, { type: '配方', name: '铁矿开采' });
   assert.deepEqual(edge.referenced, { type: '物品', name: '铁矿石' });
-  assert.equal(edge.color, edgeMod.itemColor('铁矿石'));
+  assert.equal(edge.color, edgeMod.itemColor('铁矿开采'), '产物箭头取来源配方卡「铁矿开采」的自动主色');
+  assert.notEqual(edge.color, edgeMod.itemColor('铁矿石'), '不再按被引用物品「铁矿石」取色');
   assert.equal(edge.quantity, true);
   assert.equal(edge.amount, 2);
   for (const removed of ['duration', 'rate', 'batchesPerMinute', 'building', 'produce', 'consume', 'material']) {
@@ -166,7 +237,7 @@ check('describeEdge：消耗方向同一规则（铁矿石 → 铁板熔炼）',
   assert.deepEqual(edge.referenced, { type: '物品', name: '铁矿石' });
   assert.equal(edge.quantity, true);
   assert.equal(edge.amount, 2);
-  assert.equal(edge.color, edgeMod.itemColor('铁矿石'));
+  assert.equal(edge.color, edgeMod.itemColor('铁矿石'), '消耗箭头取出发处物品卡「铁矿石」的自动主色');
   assert.equal(edge.labelText, '×2');
   assert.equal(edge.connectorText, '×2');
   assert.equal(edge.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
@@ -174,12 +245,14 @@ check('describeEdge：消耗方向同一规则（铁矿石 → 铁板熔炼）',
   assert.ok(!('rate' in edge) && !('duration' in edge) && !('building' in edge));
 });
 
-check('describeEdge：通用引用不误判为数值引用，颜色按被引用元素名', () => {
+check('describeEdge：通用引用不误判为数值引用，颜色按出发处卡片主色', () => {
   const edge = edgeMod.describeEdge(baseState.doc, genericArrow);
   assert.equal(edge.quantity, false);
   assert.equal(edge.amount, undefined);
   assert.equal('rate' in edge, false);
-  assert.equal(edge.color, edgeMod.itemColor(edge.referenced.name));
+  assert.equal(edge.color, edgeMod.itemColor(genericArrow.from.name));
+  assert.equal(edge.color, schemaMod.autoElementColor(genericArrow.from.name));
+  assert.notEqual(edge.color, edgeMod.itemColor(edge.referenced.name));
   assert.equal(edge.labelText, genericArrow.field);
   assert.equal(edge.connectorText, genericArrow.field);
   assert.equal(edge.labelTitleKey, '{name} · 字段「{field}」引用。点击查看连线。');
@@ -433,7 +506,7 @@ check('describeEdge：任意自定义卡片类型的数值字典键引用统一�
   assert.equal(edge.labelTitleKey, '{name} · ×{amount}。点击查看连线。');
   assert.deepEqual(edge.labelTitleParams, { name: 'B1', amount: '3' });
   assert.deepEqual(edge.labelAriaParams, { name: 'B1', label: '×3' });
-  assert.equal(edge.color, edgeMod.itemColor('B1'));
+  assert.equal(edge.color, edgeMod.itemColor('A1'), '箭头颜色取来源卡片 蓝图甲 A1 的自动主色');
   assert.equal(edge.kindLabel, '字典键引用');
   for (const removed of ['duration', 'rate', 'batchesPerMinute', 'building', 'produce', 'consume', 'material']) {
     assert.equal(removed in edge, false, `自定义类型也不应带配方专属字段 ${removed}`);
@@ -446,7 +519,7 @@ check('describeEdge：任意自定义卡片类型的数值字典键引用统一�
   assert.equal(generic.labelText, '主设备');
   assert.equal(generic.connectorText, '主设备');
   assert.equal(generic.labelTitleKey, '{name} · 字段「{field}」引用。点击查看连线。');
-  assert.equal(generic.color, edgeMod.itemColor('B2'));
+  assert.equal(generic.color, edgeMod.itemColor('A1'), '同一来源卡片 A1 发出的通用引用同色');
 
   // 改自定义字典的数值：标签只随对应键的值变化；0 不得显示 ×0。
   const changed = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '槽位', { B1: 5 }).state;
@@ -466,6 +539,196 @@ check('describeEdge：任意自定义卡片类型的数值字典键引用统一�
   assert.equal(zeroEdge.labelText, '槽位');
   assert.equal(zeroEdge.connectorText, '槽位');
   assert.ok(!zeroEdge.labelText.includes('×0'));
+});
+
+check('describeEdge：示例工程箭头按出发处卡片自动取色（产物 / 消耗 / 同源同色）', () => {
+  // 全部箭头：颜色 = 来源类型的 cardElementColor（示例工程均无自定义主色 → 来源元素名自动色）
+  for (const arrow of arrows) {
+    const edge = edgeMod.describeEdge(baseState.doc, arrow);
+    assert.equal(
+      edge.color,
+      schemaMod.cardElementColor(schemaMod.getType(baseState.doc, arrow.from.type), arrow.from.name),
+      `箭头 ${arrow.from.type}/${arrow.from.name} → ${arrow.to.type}/${arrow.to.name} 应取来源主色`,
+    );
+    assert.equal(edge.color, schemaMod.autoElementColor(arrow.from.name));
+  }
+  // 产物箭头 铁矿开采 → 铁矿石：取配方卡「铁矿开采」的自动色，不再取被引用物品「铁矿石」的色。
+  assert.equal(edgeMod.describeEdge(baseState.doc, produceArrow).color, '#e3e27c');
+  assert.notEqual(edgeMod.describeEdge(baseState.doc, produceArrow).color, edgeMod.itemColor('铁矿石'));
+  // 消耗箭头 铁矿石 → 铁板熔炼：取出发处物品卡「铁矿石」的自动色；目标「铁板熔炼」的自动色不参与。
+  assert.equal(edgeMod.describeEdge(baseState.doc, consumeArrow).color, '#72e0bd');
+  assert.notEqual(edgeMod.describeEdge(baseState.doc, consumeArrow).color, edgeMod.itemColor('铁板熔炼'));
+  // 同一来源卡片「铁矿开采」发出的生产建筑 / 产物箭头同色；不同来源卡片「铜矿开采」不同色。
+  assert.equal(edgeMod.describeEdge(baseState.doc, buildArrow).color, '#e3e27c');
+  const copperArrow = arrows.find(
+    (arrow) =>
+      arrow.from.type === '配方' && arrow.from.name === '铜矿开采' && arrow.to.name === '铜矿石',
+  );
+  assert.ok(copperArrow, '示例工程应存在 铜矿开采 → 铜矿石 的产物连线');
+  assert.equal(edgeMod.describeEdge(baseState.doc, copperArrow).color, '#ffa184');
+  assert.notEqual(edgeMod.describeEdge(baseState.doc, copperArrow).color, '#e3e27c');
+});
+
+check('describeEdge：箭头取来源卡片主色（自定义主色 / 反向各自取来源 / 目标色不影响进入箭头 / 自动模式随来源名）', () => {
+  const referenceEnumSpec = (enumType, direction = 'out') => ({
+    type: 'enum',
+    source: 'reference',
+    enumType,
+    options: [],
+    autoExtend: false,
+    allowCycle: true,
+    direction,
+    multiple: false,
+    default: '',
+  });
+  let state = documentMod.createEnumType(baseState, {
+    name: '设备乙',
+    primary: false,
+    cardFields: ['等级'],
+    fields: [{ name: '等级', type: 'integer', step: 1, default: 1 }],
+  }).state;
+  state = documentMod.addElement(state, '设备乙', 'B1').state;
+  state = documentMod.addElement(state, '设备乙', 'B2').state;
+  state = documentMod.createEnumType(state, {
+    name: '蓝图甲',
+    primary: false,
+    cardFields: [],
+    fields: [
+      {
+        name: '槽位',
+        type: 'dict',
+        key: {
+          kind: 'enum',
+          source: 'reference',
+          enumType: '设备乙',
+          options: [],
+          autoExtend: false,
+          allowCycle: true,
+          direction: 'out',
+        },
+        value: { type: 'integer', min: 0, max: 999999, step: 1, default: 1 },
+        valueByKey: {},
+        default: {},
+      },
+      { name: '主设备', ...referenceEnumSpec('设备乙') },
+      { name: '反向引用', ...referenceEnumSpec('设备乙', 'in') },
+      { name: '同级', ...referenceEnumSpec('蓝图甲') },
+    ],
+  }).state;
+  state = documentMod.addElement(state, '蓝图甲', 'A1').state;
+  state = documentMod.addElement(state, '蓝图甲', 'A2').state;
+  state = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '槽位', { B1: 3 }).state;
+  state = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '主设备', 'B2').state;
+  state = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '反向引用', 'B1').state;
+  state = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A1' }, '同级', 'A2').state;
+  state = documentMod.setFieldValue(state, { type: '蓝图甲', name: 'A2' }, '同级', 'A1').state;
+  const sheetId = state.layout.sheets[0].id;
+  const positions = [
+    ['蓝图甲', 'A1', 120, 120],
+    ['蓝图甲', 'A2', 120, 320],
+    ['设备乙', 'B1', 520, 120],
+    ['设备乙', 'B2', 520, 320],
+  ];
+  for (const [type, name, x, y] of positions) {
+    state = documentMod.setElementVisible(state, sheetId, { type, name }, true, { x, y }).state;
+  }
+
+  const findArrow = (snapshot, fromName, toName, field) => {
+    const arrow = geometryMod
+      .sheetArrows(snapshot.doc, snapshot.layout.sheets[0])
+      .find(
+        (item) => item.from.name === fromName && item.to.name === toName && item.field === field,
+      );
+    assert.ok(arrow, `应存在箭头 ${fromName} → ${toName}（${field}）`);
+    return arrow;
+  };
+  const colorOf = (snapshot, fromName, toName, field) =>
+    edgeMod.describeEdge(snapshot.doc, findArrow(snapshot, fromName, toName, field)).color;
+  const setCardStyle = (snapshot, typeName, cardStyle) => {
+    const type = schemaMod.getType(snapshot.doc, typeName);
+    assert.ok(type, `类型 ${typeName} 应存在`);
+    return documentMod.updateEnumType(snapshot, typeName, {
+      name: type.name,
+      primary: type.primary,
+      fields: type.fields,
+      cardFields: type.cardFields,
+      ...(type.icon ? { icon: type.icon } : {}),
+      ...(cardStyle ? { cardStyle } : {}),
+    }).state;
+  };
+
+  // 1) 自动模式（无 cardStyle.color）：每条箭头按自己来源元素名称取色。
+  const A1 = schemaMod.autoElementColor('A1');
+  const A2 = schemaMod.autoElementColor('A2');
+  const B1 = schemaMod.autoElementColor('B1');
+  assert.equal(A1, '#75d6d0');
+  assert.equal(A2, '#7dd3fc');
+  assert.equal(B1, '#72e0bd');
+  // 同一来源卡片 A1 发出的多条箭头同色（不同字段 / 不同目标类型）
+  assert.equal(colorOf(state, 'A1', 'B1', '槽位'), A1);
+  assert.equal(colorOf(state, 'A1', 'B2', '主设备'), A1);
+  assert.equal(colorOf(state, 'A1', 'A2', '同级'), A1);
+  // 反向与双向：B1 → A1 取来源 B1；A2 → A1 取来源 A2（与 A1 → A2 不同）
+  assert.equal(colorOf(state, 'B1', 'A1', '反向引用'), B1);
+  assert.equal(colorOf(state, 'A2', 'A1', '同级'), A2);
+  assert.notEqual(A2, A1);
+  // 同类型自动模式：不同名称的卡片各取各的色
+  assert.notEqual(
+    schemaMod.cardElementColor(schemaMod.getType(state.doc, '蓝图甲'), 'A1'),
+    schemaMod.cardElementColor(schemaMod.getType(state.doc, '蓝图甲'), 'A2'),
+  );
+
+  // 2) 来源类型「蓝图甲」设为自定义主色 #FF8800：从它出发的所有箭头（A1 / A2）统一用该色。
+  const blueCustom = setCardStyle(state, '蓝图甲', { color: '#FF8800' });
+  assert.equal(schemaMod.getType(blueCustom.doc, '蓝图甲')?.cardStyle?.color, '#ff8800');
+  assert.equal(colorOf(blueCustom, 'A1', 'B1', '槽位'), '#ff8800');
+  assert.equal(colorOf(blueCustom, 'A1', 'B2', '主设备'), '#ff8800');
+  assert.equal(colorOf(blueCustom, 'A1', 'A2', '同级'), '#ff8800');
+  assert.equal(colorOf(blueCustom, 'A2', 'A1', '同级'), '#ff8800');
+  // 目标类型自定义色不影响进入它的箭头：设备乙仍是自动，B1 → A1 取 B1 自动色（不是 #ff8800）
+  assert.equal(colorOf(blueCustom, 'B1', 'A1', '反向引用'), B1);
+  assert.notEqual(colorOf(blueCustom, 'B1', 'A1', '反向引用'), '#ff8800');
+
+  // 3) 来源类型「设备乙」也设为自定义主色 #00aa88：它的出箭头用 #00aa88；蓝图甲出箭头不变。
+  const bothCustom = setCardStyle(blueCustom, '设备乙', { color: '#00aa88' });
+  assert.equal(colorOf(bothCustom, 'B1', 'A1', '反向引用'), '#00aa88');
+  assert.equal(colorOf(bothCustom, 'A1', 'B1', '槽位'), '#ff8800', '目标 设备乙 的自定义色不影响进入它的箭头');
+  assert.equal(colorOf(bothCustom, 'A1', 'B2', '主设备'), '#ff8800');
+  // 画布卡片主色 helper 与箭头一致：来源卡片自定义色
+  assert.equal(
+    schemaMod.cardElementColor(schemaMod.getType(bothCustom.doc, '设备乙'), 'B1'),
+    '#00aa88',
+  );
+
+  // 4) 序列化：自定义模式写入 cardStyle.color，自动模式不写 color。
+  const customRaw = JSON.parse(serializeMod.serializeProject(bothCustom, baseView, true));
+  assert.equal(customRaw.editor.schema['蓝图甲'].cardStyle.color, '#ff8800');
+  assert.equal(customRaw.editor.schema['设备乙'].cardStyle.color, '#00aa88');
+  const customParsed = serializeMod.parseProjectText(JSON.stringify(customRaw));
+  assert.equal(schemaMod.getType(customParsed.snapshot.doc, '蓝图甲')?.cardStyle?.color, '#ff8800');
+  assert.equal(schemaMod.getType(customParsed.snapshot.doc, '设备乙')?.cardStyle?.color, '#00aa88');
+  assert.equal(
+    edgeMod.describeEdge(
+      customParsed.snapshot.doc,
+      findArrow(customParsed.snapshot, 'B1', 'A1', '反向引用'),
+    ).color,
+    '#00aa88',
+  );
+  // 切回自动（不传 cardStyle）：类型上不再保留 cardStyle，箭头恢复自动取色
+  const autoAgain = setCardStyle(bothCustom, '蓝图甲', undefined);
+  assert.equal(schemaMod.getType(autoAgain.doc, '蓝图甲')?.cardStyle, undefined);
+  assert.equal(colorOf(autoAgain, 'A1', 'B2', '主设备'), A1);
+  const autoRaw = JSON.parse(serializeMod.serializeProject(autoAgain, baseView, true));
+  assert.equal(Object.prototype.hasOwnProperty.call(autoRaw.editor.schema['蓝图甲'], 'cardStyle'), false);
+  const autoParsed = serializeMod.parseProjectText(JSON.stringify(autoRaw));
+  assert.equal(schemaMod.getType(autoParsed.snapshot.doc, '蓝图甲')?.cardStyle, undefined);
+  assert.equal(
+    edgeMod.describeEdge(
+      autoParsed.snapshot.doc,
+      findArrow(autoParsed.snapshot, 'A1', 'B2', '主设备'),
+    ).color,
+    A1,
+  );
 });
 
 /* ── 2. 自由出入点几何 ─────────────────────────────────────── */
@@ -1357,6 +1620,11 @@ check('新增连线文案在英 / 日 / 西翻译表全部存在且非空', () =
     '拖动这个出入点，可沿卡片四边自由移动',
     '选择「{name}」',
     'REFERENCE LINK',
+    '自动',
+    '自定义',
+    '卡片主色模式',
+    '按卡片名称自动取色',
+    '该类型所有卡片统一使用',
   ];
   for (const [locale, dict] of [
     ['en', en],
@@ -1423,6 +1691,39 @@ check('连线展示与右栏泛化且无速度 / 配方专属文案残留', () =
   assert.ok(canvasTsx.includes('hadCustomAnchor'));
   assert.ok(canvasTsx.includes('handlersRef.current.onResetArrowAnchor?.(arrowId, end)'));
   assert.ok(canvasTsx.includes('hasCustomAnchor'));
+});
+
+check('卡片主色自动选项：设置面板提供自动 / 自定义分段，颜色输入始终可用，画布 / PNG / 箭头共用来源卡片主色', () => {
+  const panel = readFileSync(
+    new URL('../src/loom/components/EnumSettingsPanel.tsx', import.meta.url),
+    'utf8',
+  );
+  const card = readFileSync(new URL('../src/loom/components/ElementCard.tsx', import.meta.url), 'utf8');
+  const png = readFileSync(new URL('../src/loom/png.ts', import.meta.url), 'utf8');
+  const edgeTs = readFileSync(new URL('../src/loom/edgePresentation.ts', import.meta.url), 'utf8');
+  // 设置面板：自动 / 自定义分段 + 始终渲染的 ColorInput
+  assert.ok(panel.includes('testId="config-card-color-mode"'));
+  assert.ok(panel.includes("testId: 'config-card-color-mode-auto'"));
+  assert.ok(panel.includes("testId: 'config-card-color-mode-custom'"));
+  assert.ok(panel.includes('testId="config-card-color"'));
+  assert.ok(panel.includes("label: t('自动')"));
+  assert.ok(panel.includes("t('自定义')"));
+  assert.ok(panel.includes("t('按卡片名称自动取色')"));
+  assert.ok(panel.includes('updateCardStyle({ color: undefined })'), '清除 / 自动应省略 color');
+  assert.ok(panel.includes('updateCardStyle({ color: next })'), '直接输入颜色即视为自定义');
+  assert.equal(panel.includes('disabled={cardColorMode'), false, '自动模式下颜色输入不可被禁用');
+  // 卡片主色跟随共享 helper
+  assert.ok(card.includes('cardElementColor(type, name)'));
+  assert.equal(card.includes('typeColor('), false, 'ElementCard 不再使用类型色');
+  // PNG 卡片与箭头同步
+  assert.ok(png.includes('cardElementColor(type, elementName)'));
+  assert.ok(png.includes('color: describeEdge(doc, arrow).color'));
+  assert.ok(png.includes('drawArrow(ctx, arrow.geometry, arrow.color)'));
+  assert.equal(png.includes('palette.arrow'), false, 'PNG 箭头不再使用固定的灰蓝调色板');
+  // 箭头展示层：取 arrow.from 的类型 + 名称，不再取 referenced
+  assert.ok(edgeTs.includes('cardElementColor(fromType, arrow.from.name)'));
+  assert.ok(edgeTs.includes('getType(doc, arrow.from.type)'));
+  assert.equal(/itemColor\(referenced/.test(edgeTs), false);
 });
 
 check('locale 文件无重复键（新增翻译未覆盖既有键）', () => {

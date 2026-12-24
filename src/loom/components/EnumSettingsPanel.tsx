@@ -56,7 +56,7 @@ import {
   type DraftField,
   type SettingsContextValue,
 } from './field-settings/SettingsContext';
-import { Button, NumberField, SettingsField, Switch } from '../ui';
+import { Button, NumberField, Segmented, SettingsField, Switch } from '../ui';
 import {
   ColorInput,
   isValidColorText,
@@ -872,6 +872,26 @@ export function EnumSettingsPanel({
     });
   };
 
+  /**
+   * 卡片主色模式：
+   * - auto：草稿里不保留 color（保存 / 导出不写该字段），画布按每张卡片的元素名称自动取色；
+   * - custom：草稿里有非空 color，该类型所有卡片统一使用。
+   */
+  const setCardColorMode = (mode: 'auto' | 'custom') => {
+    if (mode === 'auto') {
+      updateDraft((prev) => {
+        if (!prev.cardStyle || prev.cardStyle.color === undefined) return prev;
+        const { color: _removed, ...rest } = prev.cardStyle;
+        return { ...prev, cardStyle: Object.keys(rest).length > 0 ? rest : undefined };
+      });
+      return;
+    }
+    // 切到自定义：保留已有颜色；没有颜色时用当前类型颜色作为起点，之后可继续调整。
+    if (!draftRef.current.cardStyle?.color || !draftRef.current.cardStyle.color.trim()) {
+      updateCardStyle({ color: defaultCardColor });
+    }
+  };
+
   const toggleCardField = (key: string, checked: boolean) => {
     updateDraft((prev) => ({
       ...prev,
@@ -1277,6 +1297,8 @@ export function EnumSettingsPanel({
   const uncheckedCardFields = draft.fields.filter((field) => !checkedCardKeySet.has(field.key));
   const orderedCardFields = [...checkedCardFields, ...uncheckedCardFields];
   const defaultCardColor = typeColor(draft.name.trim(), draft.builtin);
+  const hasCustomCardColor = Boolean(draft.cardStyle?.color && draft.cardStyle.color.trim());
+  const cardColorMode: 'auto' | 'custom' = hasCustomCardColor ? 'custom' : 'auto';
   const draftTypeName = draft.name.trim() || editingTypeName || '';
 
   return (
@@ -1509,6 +1531,24 @@ export function EnumSettingsPanel({
                       ) : null}
                     </SettingsField>
                     <SettingsField label={t('主色')}>
+                      <Segmented<'auto' | 'custom'>
+                        value={cardColorMode}
+                        options={[
+                          {
+                            value: 'auto',
+                            label: t('自动'),
+                            testId: 'config-card-color-mode-auto',
+                          },
+                          {
+                            value: 'custom',
+                            label: t('自定义'),
+                            testId: 'config-card-color-mode-custom',
+                          },
+                        ]}
+                        onChange={setCardColorMode}
+                        ariaLabel={t('卡片主色模式')}
+                        testId="config-card-color-mode"
+                      />
                       <ColorInput
                         value={draft.cardStyle?.color ?? ''}
                         onChange={(next) => updateCardStyle({ color: next })}
@@ -1516,27 +1556,52 @@ export function EnumSettingsPanel({
                         pickerTestId="config-card-color-picker"
                         clearTestId="config-card-color-clear"
                         onClear={
-                          draft.cardStyle?.color
+                          hasCustomCardColor
                             ? () => updateCardStyle({ color: undefined })
                             : undefined
                         }
                         clearLabel={t('清除卡片主色')}
                         ariaLabel={t('卡片主色')}
-                        placeholder={t('默认 {default}', { default: defaultCardColor })}
-                        fallbackColor={defaultCardColor}
+                        placeholder={
+                          cardColorMode === 'auto' ? t('自动') : t('例如 #ff6b6b')
+                        }
+                        fallbackColor={
+                          cardColorMode === 'auto'
+                            ? defaultCardColor
+                            : normalizeColorText(
+                                draft.cardStyle?.color?.trim() || defaultCardColor,
+                                defaultCardColor,
+                              )
+                        }
                         errorTestId="config-card-color-error"
                       />
-                      <span className="loom-settings-color-default-hint">
+                      {cardColorMode === 'auto' ? (
                         <span
-                          className="loom-settings-color-chip"
-                          style={{ background: defaultCardColor }}
-                          aria-hidden="true"
-                        />
-                        <span className="loom-settings-hint">
-                          {t('类型颜色：')}
-                          {defaultCardColor}
+                          className="loom-settings-hint"
+                          data-testid="config-card-color-auto-hint"
+                        >
+                          {t('按卡片名称自动取色')}
                         </span>
-                      </span>
+                      ) : (
+                        <span
+                          className="loom-settings-color-default-hint"
+                          data-testid="config-card-color-custom-hint"
+                        >
+                          <span
+                            className="loom-settings-color-chip"
+                            style={{
+                              background: normalizeColorText(
+                                draft.cardStyle?.color?.trim() || defaultCardColor,
+                                defaultCardColor,
+                              ),
+                            }}
+                            aria-hidden="true"
+                          />
+                          <span className="loom-settings-hint">
+                            {t('该类型所有卡片统一使用')}
+                          </span>
+                        </span>
+                      )}
                     </SettingsField>
                   </div>
               </div>

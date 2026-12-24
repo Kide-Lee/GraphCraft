@@ -21,6 +21,7 @@ import type {
 import { describeEdge } from './edgePresentation';
 import { elementRefKey, isTypeVisibleOnSheet } from './types';
 import {
+  cardElementColor,
   formatScalarValue,
   localizedValueFor,
   typeColor,
@@ -79,7 +80,6 @@ interface PngPalette {
   tableHeadText: string;
   tableRowText: string;
   tableCellText: string;
-  arrow: string;
   labelBg: string;
   labelBorder: string;
   labelText: string;
@@ -110,7 +110,6 @@ const DARK_PALETTE: PngPalette = {
   tableHeadText: 'rgba(255,255,255,.62)',
   tableRowText: '#e9eef6',
   tableCellText: 'rgba(255,255,255,.72)',
-  arrow: 'rgba(186,201,219,.72)',
   labelBg: 'rgba(13,18,26,.94)',
   labelBorder: 'rgba(255,255,255,.17)',
   labelText: '#e7edf5',
@@ -141,7 +140,6 @@ const LIGHT_PALETTE: PngPalette = {
   tableHeadText: '#5b6879',
   tableRowText: '#1f2b39',
   tableCellText: '#3e4b5b',
-  arrow: 'rgba(65,86,111,.66)',
   labelBg: 'rgba(255,253,248,.96)',
   labelBorder: 'rgba(24,35,52,.2)',
   labelText: '#25303f',
@@ -293,10 +291,8 @@ function drawCard(
   const size = cardSize(type);
   const fields = effectiveCardFields(type);
   const style = type.cardStyle;
-  const accent =
-    style && typeof style.color === 'string' && /^#?[0-9a-f]{6,8}$/i.test(style.color.trim())
-      ? (style.color.trim().startsWith('#') ? style.color.trim() : `#${style.color.trim()}`)
-      : typeColor(type.name);
+  // 与画布 ElementCard 完全一致：显式自定义主色优先，否则按卡片元素名自动取色。
+  const accent = cardElementColor(type, elementName);
   const barColor = accentBar(accent, theme);
   const rawRadius = style ? Number(style.radius) : NaN;
   const radius = Number.isFinite(rawRadius) ? Math.max(0, Math.min(64, rawRadius)) : 12;
@@ -524,6 +520,8 @@ function drawTable(
 interface RenderArrow {
   geometry: ArrowGeometry;
   label: string;
+  /** 与画布一致的连线主色：来源卡片主色（自定义优先，否则来源元素名自动取色）。 */
+  color: string;
 }
 
 /**
@@ -535,10 +533,10 @@ export function pngArrowLabel(doc: LoomDoc, arrow: ReferenceArrow): string {
   return describeEdge(doc, arrow).labelText;
 }
 
-function drawArrow(ctx: CanvasRenderingContext2D, geometry: ArrowGeometry, palette: PngPalette): void {
+function drawArrow(ctx: CanvasRenderingContext2D, geometry: ArrowGeometry, color: string): void {
   ctx.save();
-  ctx.strokeStyle = palette.arrow;
-  ctx.fillStyle = palette.arrow;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
   ctx.lineWidth = 1.8;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -617,6 +615,7 @@ function renderSheetCanvas(doc: LoomDoc, sheet: SheetMeta, theme: 'light' | 'dar
     renderArrows.push({
       geometry: computeArrowGeometry(fromRect, toRect, routingOffset),
       label: pngArrowLabel(doc, arrow),
+      color: describeEdge(doc, arrow).color,
     });
   }
 
@@ -707,7 +706,7 @@ function renderSheetCanvas(doc: LoomDoc, sheet: SheetMeta, theme: 'light' | 'dar
   ctx.fillRect(originX, originY, worldWidth, worldHeight);
 
   // 先画箭头，卡片/表格会自然盖住端点附近偶尔溢出的部分。
-  for (const arrow of renderArrows) drawArrow(ctx, arrow.geometry, palette);
+  for (const arrow of renderArrows) drawArrow(ctx, arrow.geometry, arrow.color);
   for (const arrow of renderArrows) drawArrowLabel(ctx, arrow.label, arrow.geometry.label, palette);
 
   // 卡片按 doc.types 顺序、visible 顺序绘制。
