@@ -1,9 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../Icon';
-import { orderedElementNames, typeColor } from '../schema';
+import { orderedElementNames } from '../schema';
 import {
-  RESOURCE_ALL_KEY,
   isResourceBigType,
   resourceBigTypes,
   resourceSubcategories,
@@ -27,17 +26,17 @@ export interface RailProps {
   mode: RailMode;
   /** 当前选中的选择类型；resource 模式下是某个 primary 类型，enum 模式下是自定义选择类型。 */
   activeType: string | null;
-  /** resource 模式下当前选中的小类 key（全部/某个小类/未分类）。 */
+  /** resource 模式下当前选中的小类 key（某个真实小类 / 配置入口）。 */
   activeSubcategory: string | null;
   /** 工程目录（用于解析 file 来源的类型图标 / 元素图标）；缺省 ''。 */
   projectDir?: string;
-  /** 打开某个资源库大类的全部元素。 */
+  /** 打开某个资源库大类（小类默认选中「配置」）。 */
   onOpenPrimary(typeName: string): void;
   /** 选择按钮：打开选择类型列表。 */
   onOpenEnums(): void;
   /** enum 模式点选自定义选择类型。 */
   onSelectType(typeName: string): void;
-  /** resource 模式点选小类（全部 / 小类 / 未分类）。 */
+  /** resource 模式点选小类（真实小类 / 配置入口）。 */
   onSelectSubcategory(key: string): void;
   /** resource 模式新建一个分类选项（小类）。 */
   onCreateSubcategory(): void;
@@ -56,7 +55,7 @@ export interface RailProps {
    * Rail 自己不再触发它。
    */
   onRemovePrimary(typeName: string): void;
-  /** 小类拖拽排序（仅真实小类选项名，按新顺序；全部/未分类不参与）。 */
+  /** 小类拖拽排序（仅真实小类选项名，按新顺序；配置入口固定在最后、不参与）。 */
   onReorderSubcategories(orderedNames: string[]): void;
   /** 收起左栏 / 返回常驻按钮。 */
   onCollapse(): void;
@@ -74,7 +73,7 @@ function typeIconRef(type: EnumType): IconRef {
 /**
  * 左侧按钮列（收起态与展开态是两个同构的导航条：行高、字号、角标与「新增」入口一致）。
  * - 收起：资源库大类（doc.types 中 primary 的类型，可拖拽排序）+ 选择 + 新增。
- * - 资源库大类展开：顶部返回 + 该大类的小类列表（全部、分类字段的自定义选项、未分类；真实小类可拖拽排序）+ 新增。
+ * - 资源库大类展开：顶部返回 + 该大类的小类列表（分类字段的自定义选项、末尾固定「配置」；真实小类可拖拽排序）+ 新增。
  * - 选择展开：顶部返回 + 仅非内置且非 primary 的自定义选择类型 + 新建类型。
  * 大类的显隐只在设置面板里切换，导航条上不再有移除角标。
  */
@@ -378,9 +377,8 @@ export function Rail({
 
   const backLabel = resourceMode ? (activeType as string) : t('选择');
 
-  // 小类显示顺序：全部固定在最前、未分类固定在最后，真实小类按拖拽预览顺序。
-  const allCategory = subcategories.find((category) => category.kind === 'all');
-  const noneCategory = subcategories.find((category) => category.kind === 'none');
+  // 小类显示顺序：真实小类按拖拽预览顺序，「配置」入口固定在最后。
+  const configCategory = subcategories.find((category) => category.kind === 'config');
   const subByKey = new Map(
     subcategories
       .filter((category) => category.kind === 'sub')
@@ -390,9 +388,8 @@ export function Rail({
     .map((key) => subByKey.get(key))
     .filter((category): category is ResourceSubcategory => Boolean(category));
   const orderedCategories: ResourceSubcategory[] = [
-    ...(allCategory ? [allCategory] : []),
     ...orderedRealSubs,
-    ...(noneCategory ? [noneCategory] : []),
+    ...(configCategory ? [configCategory] : []),
   ];
 
   return (
@@ -422,13 +419,15 @@ export function Rail({
               // null = 未选中任何小类（例如取消选中后），此时整列都不高亮。
               const active = activeSubcategory === category.key;
               const isReal = category.kind === 'sub';
+              const isConfig = category.kind === 'config';
+              const label = isConfig ? t(category.label) : category.label;
               const lifted = isReal && subDrag?.id === category.key;
               return (
                 <button
                   key={category.key}
                   type="button"
                   className={`library-rail-btn library-rail-category${active ? ' is-active' : ''}${
-                    category.kind === 'none' ? ' is-uncategorized' : ''
+                    isConfig ? ' is-uncategorized' : ''
                   }${lifted ? ' is-dragging' : ''}`}
                   data-testid="rail-subcategory"
                   data-subcategory-key={category.key}
@@ -437,10 +436,10 @@ export function Rail({
                   data-dragging={lifted ? 'true' : undefined}
                   aria-pressed={active}
                   aria-label={t('{label}（{count} 个）', {
-                    label: category.label,
+                    label,
                     count: category.count,
                   })}
-                  title={category.label}
+                  title={label}
                   onPointerDown={
                     isReal ? (event) => startSubDrag(category.key, event) : undefined
                   }
@@ -450,20 +449,10 @@ export function Rail({
                   }}
                 >
                   <span className="library-rail-icon">
-                    {category.kind === 'all' ? (
-                      <span
-                        className="nav-type-dot"
-                        style={{ background: typeColor(activeType as string, true) }}
-                      />
-                    ) : (
-                      <Icon
-                        name={category.kind === 'none' ? 'layers' : 'folder'}
-                        size={15}
-                      />
-                    )}
+                    <Icon name={isConfig ? 'layers' : 'folder'} size={15} />
                   </span>
                   <span className="library-rail-label library-rail-category-name">
-                    {category.label}
+                    {label}
                   </span>
                   <span className="library-rail-count">{category.count}</span>
                 </button>

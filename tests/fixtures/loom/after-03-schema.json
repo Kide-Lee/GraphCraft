@@ -1,0 +1,342 @@
+{
+  "name": "未命名工程",
+  "types": {
+    "物品": {
+      "铁矿石": {
+        "类型": ""
+      },
+      "铜矿石": {
+        "类型": ""
+      },
+      "木材": {
+        "类型": ""
+      }
+    },
+    "配方": {},
+    "建筑": {},
+    "测试枚举": {}
+  },
+  "editor": {
+    "format": "recipe-loom",
+    "version": 3,
+    "schema": {
+      "物品": {
+        "builtin": true,
+        "primary": true,
+        "cardFields": [
+          "类型"
+        ],
+        "fields": [
+          {
+            "name": "类型",
+            "type": "enum",
+            "source": "inline",
+            "enumType": "",
+            "multiple": false,
+            "options": [],
+            "autoExtend": false,
+            "allowCycle": true,
+            "direction": "out",
+            "default": ""
+          }
+        ],
+        "icon": {
+          "source": "library",
+          "value": "box"
+        }
+      },
+      "配方": {
+        "builtin": true,
+        "primary": true,
+        "cardFields": [
+          "类型",
+          "生产建筑",
+          "每批耗时"
+        ],
+        "fields": [
+          {
+            "name": "类型",
+            "type": "enum",
+            "source": "inline",
+            "enumType": "",
+            "multiple": false,
+            "options": [],
+            "autoExtend": false,
+            "allowCycle": true,
+            "direction": "out",
+            "default": ""
+          },
+          {
+            "name": "生产建筑",
+            "type": "enum",
+            "source": "reference",
+            "enumType": "建筑",
+            "multiple": false,
+            "options": [],
+            "autoExtend": true,
+            "allowCycle": true,
+            "direction": "out",
+            "default": ""
+          },
+          {
+            "name": "每批耗时",
+            "type": "decimal",
+            "min": 0.1,
+            "max": 100000,
+            "default": 4,
+            "sliderLeft": 0,
+            "sliderRight": 120,
+            "ticks": [
+              15,
+              45,
+              75,
+              105
+            ],
+            "snapToTicks": true
+          },
+          {
+            "name": "原料",
+            "type": "dict",
+            "key": {
+              "kind": "enum",
+              "source": "reference",
+              "enumType": "物品",
+              "options": [],
+              "autoExtend": true,
+              "allowCycle": true,
+              "direction": "in"
+            },
+            "value": {
+              "type": "integer",
+              "min": 0,
+              "max": 999999,
+              "step": 1,
+              "default": 1
+            },
+            "valueByKey": {},
+            "default": {}
+          },
+          {
+            "name": "产物",
+            "type": "dict",
+            "key": {
+              "kind": "enum",
+              "source": "reference",
+              "enumType": "物品",
+              "options": [],
+              "autoExtend": true,
+              "allowCycle": true,
+              "direction": "out"
+            },
+            "value": {
+              "type": "integer",
+              "min": 0,
+              "max": 999999,
+              "step": 1,
+              "default": 1
+            },
+            "valueByKey": {},
+            "default": {}
+          }
+        ],
+        "icon": {
+          "source": "library",
+          "value": "book"
+        }
+      },
+      "建筑": {
+        "builtin": true,
+        "primary": true,
+        "cardFields": [
+          "类型"
+        ],
+        "fields": [
+          {
+            "name": "类型",
+            "type": "enum",
+            "source": "inline",
+            "enumType": "",
+            "multiple": false,
+            "options": [],
+            "autoExtend": false,
+            "allowCycle": true,
+            "direction": "out",
+            "default": ""
+          }
+        ],
+        "icon": {
+          "source": "library",
+          "value": "factory"
+        }
+      },
+      "测试枚举": {
+        "builtin": false,
+        "primary": false,
+        "cardFields": [
+          "整数",
+          "开关",
+          "目标"
+        ],
+        "fields": [
+          {
+            "name": "整数",
+            "type": "integer",
+            "min": 0,
+            "max": 20,
+            "step": 1,
+            "default": 3
+          },
+          {
+            "name": "小数",
+            "type": "decimal",
+            "min": 0,
+            "max": 100,
+            "default": 10,
+            "sliderLeft": 0,
+            "sliderRight": 20,
+            "ticks": [
+              5,
+              10,
+              15
+            ],
+            "snapToTicks": true
+          },
+          {
+            "name": "长文本",
+            "type": "string",
+            "multiline": true,
+            "maxLength": 80,
+            "default": "",
+            "localized": true
+          },
+          {
+            "name": "开关",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "name": "目标",
+            "type": "enum",
+            "source": "reference",
+            "enumType": "物品",
+            "multiple": false,
+            "options": [],
+            "autoExtend": true,
+            "allowCycle": true,
+            "direction": "out",
+            "default": "铁矿石"
+          },
+          {
+            "name": "文件",
+            "type": "file",
+            "rootMode": "custom",
+            "rootPath": "__LOOM_ASSETS_DIR__",
+            "allowedExtensions": [
+              ".png"
+            ],
+            "default": "art/icon.png"
+          },
+          {
+            "name": "数组",
+            "type": "array",
+            "element": {
+              "type": "integer",
+              "min": 0,
+              "max": 999,
+              "step": 1,
+              "default": 0
+            },
+            "default": []
+          },
+          {
+            "name": "字典",
+            "type": "dict",
+            "key": {
+              "kind": "enum",
+              "source": "reference",
+              "enumType": "物品",
+              "options": [],
+              "autoExtend": true,
+              "allowCycle": true,
+              "direction": "out"
+            },
+            "value": {
+              "type": "integer",
+              "min": 0,
+              "max": 999,
+              "step": 1,
+              "default": 0
+            },
+            "valueByKey": {
+              "铁矿石": {
+                "type": "string",
+                "multiline": false,
+                "maxLength": 60,
+                "default": ""
+              }
+            },
+            "default": {}
+          }
+        ]
+      }
+    },
+    "order": {
+      "types": [
+        "物品",
+        "配方",
+        "建筑",
+        "测试枚举"
+      ],
+      "elements": [
+        {
+          "type": "物品",
+          "names": [
+            "铁矿石",
+            "铜矿石",
+            "木材"
+          ]
+        },
+        {
+          "type": "配方",
+          "names": []
+        },
+        {
+          "type": "建筑",
+          "names": []
+        },
+        {
+          "type": "测试枚举",
+          "names": []
+        }
+      ]
+    },
+    "localization": {
+      "languages": [
+        "zh-CN",
+        "en-US"
+      ],
+      "displayLanguage": "zh-CN"
+    },
+    "sheets": [
+      {
+        "id": "s_0853752406",
+        "name": "画布页 1",
+        "hiddenTypes": [],
+        "viewport": {
+          "x": 0,
+          "y": 0,
+          "zoom": 1
+        },
+        "visible": {},
+        "positions": {},
+        "tables": []
+      }
+    ],
+    "activeSheetId": "s_0853752406",
+    "ui": {
+      "sidebarOpen": true,
+      "railOpen": true,
+      "activeType": "测试枚举"
+    }
+  }
+}

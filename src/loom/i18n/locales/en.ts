@@ -268,6 +268,7 @@ export const en: Record<string, string> = {
   '当前语言：{language}，点击切换': 'Current language: {language}. Click to switch',
   '当前语言：{language}（切换不可用）': 'Current language: {language} (switching unavailable)',
   '当前分类设置': 'Current category settings',
+  '配置': 'Config',
   '当前分类设置（字段与卡片）': 'Current category settings (fields & cards)',
   '当前环境不支持 Canvas 2D，无法导出 PNG。': 'Canvas 2D is not supported in this environment, so PNG cannot be exported.',
   '当前环境不支持打开文件位置': 'Opening the file location is not supported in this environment',

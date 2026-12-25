@@ -25,7 +25,10 @@ npm run test:cli         # CLI 自包含产物 / 文件模式 / 并发 / 锁 / h
 npm run test:cli-sync    # 构建后运行真实 Electron ↔ CLI 同步测试
 npm run test:cli-safety  # 构建后运行真实 Electron 保存安全（关闭/切工程 flush、CAS、外部冲突）
 npm run test:choices     # 纯模型回归（无需构建 / Electron）
-npm run test:electron    # 构建后启动真实 Electron 窗口跑 v2 端到端冒烟测试
+npm run test:e2e -- --list                       # 只列 E2E 套件 / 段落 / 种子（不构建、不启动 Electron）
+npm run test:e2e -- --changed src/loom/theme.ts  # 构建后只跑改动相关的真实 Electron 套件
+npm run test:e2e -- --all                        # 构建后全量回归（canonical 82；默认套件级并发）
+npm run test:electron    # 兼容入口：构建后等价于 test:e2e -- --all --no-build
 npm run electron:build   # 生成当前平台安装包到 release/
 ```
 
@@ -353,7 +356,9 @@ tests/
 ├─ cli-file.mjs              # CLI 自包含 / 文件模式 / 并发 / 锁 / 原子写 / help / validate 测试
 ├─ cli-sync.mjs              # 真实 Electron ↔ CLI 同步端到端测试
 ├─ cli-safety.mjs            # 真实 Electron 保存安全（关闭/切工程前 flush、CAS、外部冲突恢复）
-├─ loom-smoke.mjs            # 真实 Electron + Playwright 的 v2 冒烟测试
+├─ loom-smoke.mjs            # 薄兼容入口：转发到 e2e/loom runner（--all --no-build）
+├─ e2e/loom/                 # 按功能拆分的 10 个真实 Electron 套件、harness、runner、manifest、README
+├─ fixtures/loom/            # 四份真实流程种子 fixture（占位符）与 seeds.meta.json（dragSheetName）
 ├─ loom-v3.mjs               # v3 功能端到端测试
 ├─ choices-model.mjs         # 选择字段 / 内联分类纯模型回归测试
 ├─ choices-ui.mjs            # 选择字段 / 内联分类隔离 Electron UI 回归测试
@@ -389,7 +394,7 @@ npm run test:v3
 
 - `test:choices`（`tests/choices-model.mjs`）不启动 Electron，覆盖：保留内部 `type: 'enum'` 与 `EnumSpec` 的 `source` / `multiple` / `options` / `default` 契约；单选 / 多选 × 引用资源 / 自定义选项的规范化、默认值、格式化、写入、自动扩展与环检测；引用保护、引用图、改名、删除、复制（含多语言、数组、字典与按键覆盖）；内联选项与资源分类字段的新增 / 改名 / 删除保护 / 排序，不再生成独立分类类型；设置保存（`updateEnumType`）的选项改名迁移、多选 → 单选保护与来源互转；序列化往返与旧版本（version 2）拒绝；示例工程数据与引用图；geometry 引用边及 PNG 文本格式化。实测 **54/54 通过**。
 - `test:choices-ui`（`tests/choices-ui.mjs`，27 项检查）通过隔离的 `GRAPHCRAFT_USER_DATA_DIR`（`.tmp/choices-ui/user-data`）启动真实 Electron 窗口，覆盖：旧 localStorage v1 / v2 存档不被读取、覆盖或删除，只写 `recipe-loom:project:v3`；设置面板新建引用单选 / 引用多选 / 内联单选 / 内联多选 / 内联字典键并核对 v3 存档；检查器与表格中的单选 / 多选编辑、查看卡片按钮仅引用资源显示、未知内联选项不提交；连续选项改名与字段改名同步迁移元素值；多选 → 单选保护与被使用选项删除保护；示例工程与 Rail 小类新增 / 改名同步 / 删除保护 / 排序写回 `options`。实测 **27/27 通过**。
-- `test:electron`（`tests/loom-smoke.mjs`，82 项）用 Playwright 的 Electron 驱动启动真实主进程与窗口，覆盖 v2 核心回归：表格列宽与拖拽、左栏大类 / 小类层级、齿轮打开左栏字段面板、卡片 / 表格 / 引用 / 复制 / 删除保护 / 自动扩展、JSON 导出与重开、标签页、撤销重做、主题与重启恢复、CSS 层叠 / 检查器布局 / 左栏弹层的 UI 回归守卫等。本轮 CLI 改动后实测 **72/82 通过**（10 项既有测试期望与现行示例 / UI 不一致：列名已统一为「类型」、hover 才显示的表头按钮、关闭 autoExtend 后键输入只读、再次点选小类清除高亮等；导出即绑定文件后的重新打开用例已同步更新并通过）；复现：`npm run test:electron`。
+- `test:e2e`（入口 `tests/e2e/loom/run.mjs`，真实 Electron + Playwright）把原先 3265 行的 v2 端到端冒烟按功能域拆成 **10 个可独立运行的套件**，canonical **82 = 81 个显式检查 + 1 个共享渲染守卫**（每套末尾都跑一次守卫，汇总按 canonical 去重）。旧 `test:electron` / `tests/loom-smoke.mjs` 保留为薄兼容入口（假定 dist 已构建，等价于 `--all --no-build`；外层 `test:electron` 先 `npm run build`）。不带参数只打印用法并退出 2；`--all` / 多套件默认启用套件级并发 worker pool（每套独立子进程、独立 userData/temp，默认并发 `min(4, max(2, 核数-1))`，`--jobs N` 可调，`--jobs 1` 完全串行回退；`--update-fixtures` 生产者链强制串行）；`--changed <paths...>` 按 manifest 源码/fixture 映射自动选套件（未知或公共源码保守全量），`--only <sectionId...>` 做段落级 + requires 闭包，`--list [--json]` 只读 manifest 不构建不启动 Electron，`--no-docs` 让 docs-css 把终稿写套件 temp 仍校验截图。**提交前与发布必须全量**：`npm run test:e2e -- --all`（若刚构建过可 `--all --no-build`）。完整套件表、命令、源码→套件映射、fixtures 刷新、AI 增量选测流程、何时必须 `--all`、并行风险与截图规则见 [tests/e2e/loom/README.md](tests/e2e/loom/README.md)。
 - `test:v3`（`tests/loom-v3.mjs`，29 项）覆盖 v3 新功能：语言设置与 UI 语言回退、多语言字段与双栏翻译检查器、颜色字段、三维向量、新字段同步已有元素、元素图标、卡片样式、表格字段设置入口 / 数值排序 / 列宽拖拽 / 加号恢复隐藏列、数字模样字符串名称（类型 / 字段 / 元素）以及导入时拒绝数字值充当名称；原资源库自定义大类 / 字典选择键相关用例已按「资源分类为字段内联单选、不再生成独立分类类型、示例表格为 7 列」的新行为更新。测试通过 `dialog.showSaveDialog` / `showOpenDialog` 的 stub 验证真实本地文件流程与导出文件内容。本轮复测 **23/29 通过**；其中 5 项为稳定存在的既有测试期望漂移（数值列排序、列头设置、隐藏列恢复、大类设置开关、小类拖拽排序），另有 1 项时序敏感（「选择编辑语言后两栏等宽」偶发通过）；复现：`npm run test:v3`。
 
 - `test:agent-commands`（`tests/agent-commands.mjs`）覆盖共享命令层的纯 JS sha256 / rev 稳定性、命令目录与主进程白名单一致性、批量原子性、参数错误类型、示例工程校验、原工程 JSON 严格校验、文件模式 CAS 原子写、打包配置（rolldown / prepare / prepack / .npmignore），以及 skill / `graphcraft guide` / `docs/agent-cli.md` 同步。实测 **11/11 通过**。
@@ -399,7 +404,7 @@ npm run test:v3
 - `test:cli`（`tests/cli-file.mjs`）把 `dist-cli/graphcraft.mjs` 复制到仓库外的临时目录运行：自包含初始化与读写、type / field / option / element / value / reference / sheet / table / layout / apply 全命令覆盖、`commands` 包含 init/apply 与 `help init|apply` / `--help` 不执行命令或读 stdin、`validate` 严格原始 JSON 校验（损坏文件退出 3 且不改字节）、陈旧 `--if-rev` 返回 4 且字节不变、校验失败不落盘、两个 CLI 进程并发修改不丢更新、过期锁清理与活跃锁 `LOCKED`、`normalize` rev 稳定、缺参 / 未知命令用法错误。实测 **18/18 通过**。
 - `test:cli-sync`（`tests/cli-sync.mjs`，真实 Electron + Playwright）覆盖：端点目录 0700 / 文件 0600、无 TCP 监听、token / 过大请求 / 非白名单命令 / 未授权路径拒绝、CLI 写元素 / 字段 / 值实时出现在 UI 且返回前已落盘、UI 改动与未落盘修改 CLI 立即读到、CLI 写入进入 Ctrl+Z 撤销历史、拖拽 transient 与 CLI 写入并发不丢数据、交错操作不丢改动、应用打开别的文件时 CLI 回退文件模式、外部合法修改同步并提示、外部非法修改忽略且不覆盖并可恢复、关闭后 CLI 文件模式修改 → 重启加载最新内容、启动时绑定文件不合法 → 回退 localStorage 并提示且不覆盖原文件、历史授权路径无令牌不可重绑（BIND_TOKEN）、应用绑定文件时 `init --force` 拒绝（FILE_IN_USE）。实测 **16/16 通过**。
 
-`npm run build` 已实测成功。模型 / 静态回归 9 组共 **254 项全部实测通过**：`test:choices`（54/54）、`vector3-model`（39/39）、`vector3-field`（15/15）、`inspector-write`（17/17）、`field-ui`（22/22）、`field-layout`（12/12）、`slider-ticks`（12/12）、`font-sizes`（58/58）、`inspector-header`（25/25）；新增 `test:agent-commands` **11/11**、`test:cli-host` **9/9**、`test:project-file` **8/8**、`test:cli` **18/18**、`test:cli-sync` **16/16**、`test:cli-safety` **5/5** 全部实测通过，`npm run test:unit` 全链通过。既有真实 Electron UI 回归中 `test:choices-ui`（27/27）通过；`test:electron`（72/82，10 项既有测试期望漂移，导出绑定用例已按新语义同步）与 `test:v3`（23/29：5 项稳定漂移 + 1 项时序敏感）按上述基线保留如实记录；复现命令：`npm run test:electron`、`npm run test:v3`。设计契约见 `docs/plan-v2.md`、`docs/plan-v3.md`、`docs/plan-agent-cli.md` 与 `docs/plan-ui-system.md`。
+`npm run build` 已实测成功。模型 / 静态回归 9 组共 **254 项全部实测通过**：`test:choices`（54/54）、`vector3-model`（39/39）、`vector3-field`（15/15）、`inspector-write`（17/17）、`field-ui`（22/22）、`field-layout`（12/12）、`slider-ticks`（12/12）、`font-sizes`（58/58）、`inspector-header`（25/25）；新增 `test:agent-commands` **11/11**、`test:cli-host` **9/9**、`test:project-file` **8/8**、`test:cli` **18/18**、`test:cli-sync` **16/16**、`test:cli-safety` **5/5** 全部实测通过，`npm run test:unit` 全链通过。既有真实 Electron UI 回归中 `test:choices-ui`（27/27）通过、`test:v3`（23/29：5 项稳定漂移 + 1 项时序敏感）按上述基线如实记录；复现命令：`npm run test:v3`。拆分后的 `test:e2e` 用法、与旧 `test:electron` 的兼容关系及实测状态见上文和 [tests/e2e/loom/README.md](tests/e2e/loom/README.md)。设计契约见 `docs/plan-v2.md`、`docs/plan-v3.md`、`docs/plan-agent-cli.md` 与 `docs/plan-ui-system.md`。
 
 ## 许可证
 

@@ -262,6 +262,7 @@ export const es: Record<string, string> = {
   '当前语言：{language}，点击切换': 'Idioma actual: {language}. Haz clic para cambiar',
   '当前语言：{language}（切换不可用）': 'Idioma actual: {language} (cambio no disponible)',
   '当前分类设置': 'Ajustes de la categoría actual',
+  '配置': 'Configuración',
   '当前分类设置（字段与卡片）': 'Ajustes de la categoría actual (campos y tarjetas)',
   '当前环境不支持 Canvas 2D，无法导出 PNG。': 'Canvas 2D no es compatible con este entorno, así que no se puede exportar el PNG.',
   '当前环境不支持打开文件位置': 'Abrir la ubicación del archivo no es compatible con este entorno',

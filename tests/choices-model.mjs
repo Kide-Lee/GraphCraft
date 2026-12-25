@@ -1693,23 +1693,38 @@ check('9b 分类新增：addResourceCategory 写入分类字段 options 末尾�
   assert.deepEqual(added.state.doc.types.map((type) => type.name), ['物品', '配方', '建筑']);
 });
 
-check('9c 分类计数/筛选：未分类与各小类计数来自字段值；未启用 primary 的类型无分类字段', () => {
+check('9c 分类计数/筛选：真实小类 → 末尾固定「配置」（只计未分类，含 0）；无「全部」且未知 key 不匹配', () => {
+  assert.equal(resourceMod.RESOURCE_CONFIG_KEY, '__none__');
+  assert.equal(resourceMod.RESOURCE_ALL_KEY, undefined, '不再导出「全部」伪小类常量');
+  assert.equal(resourceMod.RESOURCE_NONE_KEY, undefined, '旧「未分类」常量已由 RESOURCE_CONFIG_KEY 取代');
   let state = makeCategoryState();
   for (const name of ['矿物', '金属', '零件']) state = resourceMod.addResourceCategory(state, '资源', name).state;
-  // 初始全未分类：全部 3 + 未分类 3（0 个的小类仍列出）。
+  // 初始全未分类：没有「全部」；配置在最后且计数为 3（0 个的小类仍列出）。
   let subs = resourceMod.resourceSubcategories(state.doc, '资源');
   assert.deepEqual(
     subs.map((entry) => [entry.key, entry.kind, entry.count]),
-    [['__all__', 'all', 3], ['矿物', 'sub', 0], ['金属', 'sub', 0], ['零件', 'sub', 0], ['__none__', 'none', 3]],
+    [['矿物', 'sub', 0], ['金属', 'sub', 0], ['零件', 'sub', 0], ['__none__', 'config', 3]],
   );
+  assert.equal(subs.at(-1).label, '配置');
+  assert.equal(resourceMod.configHasNoElements(state.doc, '资源'), false);
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '__none__'), ['甲', '乙', '丙']);
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '矿物'), []);
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '__all__'), []);
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '不存在'), []);
+  assert.equal(resourceMod.isResourceElementInSubcategory(state.doc, '资源', '甲', '__all__'), false);
+  assert.equal(resourceMod.isResourceElementInSubcategory(state.doc, '资源', '甲', '不存在'), false);
+  assert.equal(resourceMod.isResourceElementInSubcategory(state.doc, '资源', '不存在元素', '__none__'), false, '不存在的元素也不匹配配置');
   state = setVal(state, '资源', '甲', '类型', '矿物');
   state = setVal(state, '资源', '乙', '类型', '金属');
   state = setVal(state, '资源', '丙', '类型', '矿物');
   subs = resourceMod.resourceSubcategories(state.doc, '资源');
   assert.deepEqual(
     subs.map((entry) => [entry.key, entry.kind, entry.count]),
-    [['__all__', 'all', 3], ['矿物', 'sub', 2], ['金属', 'sub', 1], ['零件', 'sub', 0]],
+    [['矿物', 'sub', 2], ['金属', 'sub', 1], ['零件', 'sub', 0], ['__none__', 'config', 0]],
   );
+  assert.equal(resourceMod.configHasNoElements(state.doc, '资源'), true, '全部已分类时配置仍固定存在且为空');
+  assert.equal(subs.at(-1).label, '配置');
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '__none__'), []);
   assert.equal(resourceMod.resourceElementCategory(state.doc, '资源', '甲'), '矿物');
   assert.equal(resourceMod.resourceElementCategory(state.doc, '资源', '乙'), '金属');
   assert.equal(resourceMod.resourceElementCategory(state.doc, '资源', '丙'), '矿物');
@@ -1717,11 +1732,74 @@ check('9c 分类计数/筛选：未分类与各小类计数来自字段值；未
   assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '金属'), ['乙']);
   assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '零件'), []);
   assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '__none__'), []);
-  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '__all__'), ['甲', '乙', '丙']);
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '__all__'), [], '旧的「全部」key 是未知 key，不匹配任何元素');
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '未知小类'), []);
   // 非 primary 自定义类型没有分类字段/分类器。
   let plain = createType(state, '普通', []);
   assert.equal(resourceMod.resourceClassifierFor(plain.doc, '普通'), null);
+  assert.deepEqual(
+    resourceMod.resourceSubcategories(plain.doc, '普通').map((entry) => [entry.key, entry.kind, entry.count]),
+    [['__none__', 'config', 0]],
+    '没有真实小类（也没有元素）时配置是唯一项',
+  );
+  const plainWithElement = addEl(plain, '普通', '无分类元素');
+  assert.deepEqual(
+    resourceMod.resourceSubcategories(plainWithElement.doc, '普通').map((entry) => [entry.key, entry.kind, entry.count]),
+    [['__none__', 'config', 1]],
+    '没有分类字段时所有元素都归入配置且非空',
+  );
+  assert.equal(resourceMod.configHasNoElements(plainWithElement.doc, '普通'), false);
+  assert.equal(resourceMod.resourceElementCategory(plainWithElement.doc, '普通', '无分类元素'), null);
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(plainWithElement.doc, '普通', '__none__'), ['无分类元素']);
+  assert.equal(resourceMod.configHasNoElements(state.doc, '不存在的类型'), true);
+  assert.deepEqual(
+    resourceMod.resourceSubcategories(state.doc, '不存在的类型').map((entry) => [entry.key, entry.kind, entry.count]),
+    [['__none__', 'config', 0]],
+  );
+  // 空类型（没有任何元素）也是配置唯一项。
+  const emptyResource = createType(state, '空资源', [], { primary: true, card: true });
+  assert.deepEqual(
+    resourceMod.resourceSubcategories(emptyResource.doc, '空资源').map((entry) => [entry.key, entry.kind, entry.count]),
+    [['__none__', 'config', 0]],
+  );
+  assert.equal(resourceMod.configHasNoElements(emptyResource.doc, '空资源'), true);
   assert.deepEqual(resourceMod.resourceBigTypes(state.doc).map((type) => type.name), ['物品', '配方', '建筑', '资源']);
+});
+
+check('9c2 配置匹配含值已失效/空值/非字符串：失效分类值不再计入旧小类，而计入配置并可被取出', () => {
+  let state = makeCategoryState();
+  for (const name of ['矿物', '金属']) state = resourceMod.addResourceCategory(state, '资源', name).state;
+  state = setVal(state, '资源', '甲', '类型', '矿物');
+  state = setVal(state, '资源', '乙', '类型', '金属');
+  // 模拟旧存档 / 选项被设置保存删改后残留的失效值、空值与非字符串值。
+  state = {
+    ...state,
+    doc: {
+      ...state.doc,
+      types: state.doc.types.map((type) => {
+        if (type.name !== '资源') return type;
+        return {
+          ...type,
+          elements: {
+            ...type.elements,
+            甲: { ...type.elements['甲'], values: { ...type.elements['甲'].values, 类型: '已失效的小类' } },
+            丙: { ...type.elements['丙'], values: { ...type.elements['丙'].values, 类型: 42 } },
+          },
+        };
+      }),
+    },
+  };
+  assert.equal(resourceMod.resourceElementCategory(state.doc, '资源', '甲'), null);
+  assert.equal(resourceMod.resourceElementCategory(state.doc, '资源', '丙'), null);
+  assert.deepEqual(
+    resourceMod.resourceSubcategories(state.doc, '资源').map((entry) => [entry.key, entry.kind, entry.count]),
+    [['矿物', 'sub', 0], ['金属', 'sub', 1], ['__none__', 'config', 2]],
+  );
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '__none__'), ['甲', '丙']);
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '矿物'), []);
+  assert.deepEqual(resourceMod.resourceElementsInSubcategory(state.doc, '资源', '已失效的小类'), [], '失效值不是真实小类 key');
+  assert.equal(resourceMod.isResourceElementInSubcategory(state.doc, '资源', '甲', '__none__'), true);
+  assert.equal(resourceMod.configHasNoElements(state.doc, '资源'), false);
 });
 
 check('9d 分类改名：同步分类字段 options、所有元素值（多选不适用因为恒单选）、默认值；其它内联字段同名选项不受影响；重名/空名拒绝', () => {
@@ -1767,7 +1845,7 @@ check('9d 分类改名：同步分类字段 options、所有元素值（多选�
   assert.equal(resourceMod.renameResourceCategory(state, '资源', '矿物', '矿物').state, state);
 });
 
-check('9e 分类删除保护：仍被元素或默认值使用时拒绝并保留全部数据；空小类可删，删后回到全部；内置与自定义同样规则', () => {
+check('9e 分类删除保护：仍被元素或默认值使用时拒绝并保留全部数据；空小类可删，入口仍为末尾配置；内置与自定义同样规则', () => {
   let state = makeCategoryState();
   for (const name of ['矿物', '金属', '零件']) state = resourceMod.addResourceCategory(state, '资源', name).state;
   state = setVal(state, '资源', '甲', '类型', '矿物');
@@ -1796,7 +1874,7 @@ check('9e 分类删除保护：仍被元素或默认值使用时拒绝并保留�
   assert.equal(valOf(state, '资源', '甲', '类型'), '');
   assert.equal(resourceMod.resourceElementCategory(state.doc, '资源', '甲'), null);
   const subs = resourceMod.resourceSubcategories(state.doc, '资源');
-  assert.deepEqual(subs.map((entry) => [entry.key, entry.count]), [['__all__', 3], ['金属', 1], ['__none__', 2]]);
+  assert.deepEqual(subs.map((entry) => [entry.key, entry.kind, entry.count]), [['金属', 'sub', 1], ['__none__', 'config', 2]]);
 
   // 仅被默认值使用也算引用，删除保护计数含默认值。
   let defaulted = makeCategoryState();
@@ -1838,8 +1916,8 @@ check('9f 分类排序：reorderResourceCategories 仅重排 options（保持值
   assert.equal(valOf(reordered, '资源', '甲', '类型'), '矿物', '排序不改元素值');
   assert.equal(categoryField(reordered).default, '金属', '排序不改默认值');
   assert.deepEqual(
-    resourceMod.resourceSubcategories(reordered.doc, '资源').map((entry) => [entry.key, entry.count]),
-    [['__all__', 3], ['零件', 0], ['矿物', 1], ['金属', 0], ['__none__', 2]],
+    resourceMod.resourceSubcategories(reordered.doc, '资源').map((entry) => [entry.key, entry.kind, entry.count]),
+    [['零件', 'sub', 0], ['矿物', 'sub', 1], ['金属', 'sub', 0], ['__none__', 'config', 2]],
   );
   expectThrows(() => resourceMod.reorderResourceCategories(state, '资源', ['矿物', '金属']), /小类顺序无效：必须是现有小类的完整排列/);
   expectThrows(() => resourceMod.reorderResourceCategories(state, '资源', ['矿物', '金属', '矿物']), /小类顺序无效：必须是现有小类的完整排列/);
@@ -2699,24 +2777,27 @@ check('12b 示例工程数据：27 个元素与分类/特性/多选引用值正�
   const subSummary = (bigType) =>
     resourceMod.resourceSubcategories(doc, bigType).map((entry) => [entry.key, entry.kind, entry.count]);
   assert.deepEqual(subSummary('物品'), [
-    ['__all__', 'all', 9],
     ['矿物', 'sub', 3],
     ['金属', 'sub', 3],
     ['零件', 'sub', 2],
     ['产品', 'sub', 1],
+    ['__none__', 'config', 0],
   ]);
   assert.deepEqual(subSummary('配方'), [
-    ['__all__', 'all', 9],
     ['采集', 'sub', 3],
     ['冶炼', 'sub', 2],
     ['加工', 'sub', 3],
     ['装配', 'sub', 1],
+    ['__none__', 'config', 0],
   ]);
   assert.deepEqual(subSummary('建筑'), [
-    ['__all__', 'all', 7],
     ['采集设施', 'sub', 1],
     ['生产设施', 'sub', 6],
+    ['__none__', 'config', 0],
   ]);
+  for (const bigType of ['物品', '配方', '建筑']) {
+    assert.equal(resourceMod.configHasNoElements(doc, bigType), true, `示例的 ${bigType} 已全部分类，配置为空`);
+  }
 });
 
 check('12c 示例工程引用图：只有 reference 字段产生箭头（含多选逐目标）；内联分类/特性不产生任何引用；多选引用计入引用保护', () => {

@@ -9,7 +9,7 @@ import {
   orderedElementNames,
   typeColor,
 } from '../schema';
-import { isResourceElementInSubcategory } from '../resource';
+import { RESOURCE_CONFIG_KEY, isResourceElementInSubcategory } from '../resource';
 import type { CommitResult, ElementRef, IconRef, LoomDoc } from '../types';
 import { useT } from '../i18n';
 import { IconDisplay, defaultLibraryIconForType } from './IconChoice';
@@ -18,7 +18,7 @@ import { Button } from '../ui';
 export interface SidebarSubcategory {
   key: string;
   label: string;
-  /** 真实小类（不是「全部」/「未分类」）才可重命名和删除。 */
+  /** 仅真实小类可重命名和删除；「配置」入口固定只读。 */
   editable: boolean;
 }
 
@@ -40,7 +40,7 @@ export interface SidebarProps {
   onOpenSettings(): void;
   /** 切换当前类型在当前页的卡片显隐（不影响其它标签页与元素级显隐）。 */
   onToggleTypeVisible(): void;
-  /** 资源库大类模式下的当前小类；enum 模式或未启用资源库层级时为空。 */
+  /** 资源库大类模式下的当前小类（真实小类或「配置」入口）；enum 模式或未启用资源库层级时为空。 */
   subcategory?: SidebarSubcategory | null;
   /** 重命名真实小类；返回 CommitResult 以显示行内错误。 */
   onRenameSubcategory?: (next: string) => CommitResult;
@@ -181,6 +181,9 @@ export function Sidebar({
     ? rows.filter((row) => row.searchText.includes(normalizedQuery))
     : rows;
   const total = rows.length;
+  // 「配置」只列未分类元素：为空不代表该类型没有元素（可能全部已归类），无搜索时保留图标即可，
+  // 不再显示会误导的「还没有元素」（头部「配置 N 个」已说明数量）。搜索无匹配仍给出原提示。
+  const configEmptyQuiet = subcategory?.key === RESOURCE_CONFIG_KEY && !normalizedQuery;
 
   // 隐藏引用目标导航：清空本地搜索，等目标行真正出现在列表里再滚入视口。
   useEffect(() => {
@@ -492,13 +495,15 @@ export function Sidebar({
           {filteredRows.length === 0 && (
             <div className="sidebar-empty">
               <Icon name={normalizedQuery ? 'search' : icon} size={22} />
-              <strong>
-                {!type
-                  ? t('选择类型不存在')
-                  : normalizedQuery
-                    ? t('没有找到匹配的元素')
-                    : t('还没有元素')}
-              </strong>
+              {(!configEmptyQuiet || !type) && (
+                <strong>
+                  {!type
+                    ? t('选择类型不存在')
+                    : normalizedQuery
+                      ? t('没有找到匹配的元素')
+                      : t('还没有元素')}
+                </strong>
+              )}
               {!type && <span>{t('请从左侧重新选择选择类型。')}</span>}
             </div>
           )}

@@ -556,6 +556,8 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
     await check('数值列排序按钮正序 / 倒序排列显示行', async () => {
       const table = page.locator('[data-testid="loom-table"]').first();
       const sortButton = table.locator('[data-testid="table-sort-btn"][data-col="每批耗时"]');
+      // 列头操作图标常态隐藏，悬停列头后按钮组才展开并可点。
+      await table.locator('[data-testid="table-col-header"][data-col="每批耗时"]').hover();
       await sortButton.click();
       await waitForFile(
         (file) => {
@@ -582,6 +584,7 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
 
     await check('列头设置按钮打开字段设置面板并定位字段', async () => {
       const table = page.locator('[data-testid="loom-table"]').first();
+      await table.locator('[data-testid="table-col-header"][data-col="每批耗时"]').hover();
       await table.locator('[data-testid="table-col-settings"][data-col="每批耗时"]').click();
       await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
       const expanded = page.locator('[data-testid="field-expand"][aria-expanded="true"]');
@@ -612,6 +615,7 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
     await check('隐藏列后可经带圈加号恢复', async () => {
       const table = page.locator('[data-testid="loom-table"]').first();
       const before = await table.locator('[data-testid="table-col-header"]').count();
+      await table.locator('[data-testid="table-col-header"][data-col="每批耗时"]').hover();
       await table.locator('[data-testid="table-col-hide"][data-col="每批耗时"]').click();
       await waitFor(
         async () => (await table.locator('[data-testid="table-col-header"]').count()) === before - 1,
@@ -716,21 +720,30 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
         '展开态末项 aria-label 应为「新增」',
       );
 
-      // 显隐改由设置面板的「在一级菜单中显示（资源库大类）」开关控制：
-      // 关掉 = 从左侧导航隐藏；再通过末项「新增」菜单的「加回已有类型」恢复。
-      await openSettingsForCurrentType();
-      // 侧栏齿轮默认停在「字段」页签，显隐开关在「类型」页签下。
-      await page.locator('[data-testid="settings-tab-type"]').click();
-      const primarySwitch = page.locator('[data-testid="config-primary"]');
-      await primarySwitch.waitFor({ timeout: 5000 });
-      assert.equal(await primarySwitch.getAttribute('aria-checked'), 'true', '资源大类初始应为显示');
-      await primarySwitch.click();
+      // 点空的资源大类默认进入「配置」设置；Rail 仍展开并高亮配置，设置已打开时无需再点 Sidebar 齿轮。
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('[data-testid="settings-name"]').inputValue(), '资源');
+      assert.equal(await page.locator('[data-testid="settings-panel"]').getAttribute('data-settings-tab'), 'fields');
+      assert.equal(
+        await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="config"]').getAttribute('aria-pressed'),
+        'true',
+        '空配置自动设置时 Rail 保持展开且高亮配置',
+      );
+      assert.equal(await page.locator('[data-testid="sidebar"]').count(), 0, '设置占左栏时不渲染空 Sidebar');
+      // 当前资源模型的归属唯一由合法的「类型」内联单选字段决定（不再有独立大类开关）：
+      // 字段页删除该字段并保存 = 从左侧导航移除；再通过末项「新增」菜单的「加回已有类型」恢复。
+      assert.equal(await page.locator('[data-testid="config-primary"]').count(), 0, '旧独立大类开关已移除');
+      const categoryRow = settingsFieldRow('类型');
+      await categoryRow.waitFor({ timeout: 5000 });
+      const categoryExpand = categoryRow.locator('[data-testid="field-expand"]');
+      if ((await categoryExpand.getAttribute('aria-expanded')) !== 'true') await categoryExpand.click();
+      await categoryRow.locator('[data-testid="field-delete"]').click();
       await page.locator('[data-testid="settings-save"]').click();
       await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
       await collapseSidebar();
       await waitFor(
         async () => (await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').count()) === 0,
-        '关闭显隐开关后资源大类从左侧导航消失',
+        '删除「类型」分类字段后资源大类从左侧导航消失',
       );
 
       await page.locator('[data-testid="rail-new-primary"]').click();
@@ -762,11 +775,33 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
 
     await check('资源小类可拖拽调整顺序', async () => {
       await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').click();
-      await waitFor(
-        async () => (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '资源',
-        '打开资源大类',
-      );
+      // 资源仍没有任何元素，配置为空 → 默认打开资源字段设置（Rail 保持展开）。
+      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('[data-testid="settings-name"]').inputValue(), '资源');
+      assert.equal(await page.locator('[data-testid="settings-panel"]').getAttribute('data-settings-tab'), 'fields');
+      // 在配置设置打开时点 Rail 的新增：关闭设置、新建并选中真实小类，随后可拖拽排序。
       await page.locator('[data-testid="rail-new-subcategory"]').click();
+      // 上面经真实字段删除再“加回已有类型”恢复后，旧的分类 options 随字段删除而清空；按当前模型
+      // 重新逐个新建到至少两个真实小类，再验证拖拽排序。
+      await waitFor(
+        async () =>
+          (await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]').count()) >= 1,
+        '资源大类至少新建出一个小类',
+      );
+      while (
+        (await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]').count()) < 2
+      ) {
+        const beforeCount = await page
+          .locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]')
+          .count();
+        await page.locator('[data-testid="rail-new-subcategory"]').click();
+        await waitFor(
+          async () =>
+            (await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]').count()) >
+            beforeCount,
+          '资源大类新建第二个真实小类',
+        );
+      }
       await waitFor(
         async () =>
           (await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]').count()) >= 2,
@@ -774,32 +809,62 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
       );
       await page.waitForTimeout(300);
       const subs = page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="sub"]');
-      const keys = await subs.evaluateAll((elements) =>
-        elements.map((element) => element.getAttribute('data-subcategory-key') || ''),
-      );
+      const railKeys = () =>
+        subs.evaluateAll((elements) =>
+          elements.map((element) => element.getAttribute('data-subcategory-key') || ''),
+        );
+      const categoryFieldOf = (file) =>
+        file.editor.schema['资源']?.fields?.find((field) => field.name === '类型');
+      const keys = await railKeys();
+      assert.ok(keys.length >= 2, '至少要有两个真实小类才能验证拖拽重排');
+      assert.ok(keys.every((key) => key.length > 0), '每个小类按钮都应有非空的 data-subcategory-key');
+      assert.equal(new Set(keys).size, keys.length, '每个小类 key 应唯一');
+      // 等新建的小类全部自动保存后再拖：拖动前 Rail 顺序必须与「类型」options 全量一致。
+      const beforeDrag = await waitForFile((file) => {
+        const order = categoryFieldOf(file)?.options ?? [];
+        return order.length === keys.length && order.every((name, index) => name === keys[index]);
+      }, '新建的小类先全部写入「类型」字段 options 并与 Rail 顺序一致');
+      assert.deepEqual(categoryFieldOf(beforeDrag).options, keys, '拖动前 Rail 顺序与「类型」字段 options 全量一致');
       const firstBox = await subs.nth(0).boundingBox();
       const lastBox = await subs.nth(keys.length - 1).boundingBox();
       assert.ok(firstBox && lastBox, '小类按钮应可见');
-      await page.mouse.move(lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2);
+      // 从第一项向下拖过最后一项底端（远离 Rail 顶部边缘的自动滚动区，落点仍在容器底端之上）。
+      // 结果顺序：除第一项外其余小类依次前移一位，第一项落到末尾；两项时即第二项升到首位。
+      const expectedOrder = [...keys.slice(1), keys[0]];
+      const startX = firstBox.x + firstBox.width / 2;
+      const startY = firstBox.y + firstBox.height / 2;
+      const dragX = lastBox.x + lastBox.width / 2;
+      const dragY = lastBox.y + lastBox.height - 6;
+      await page.mouse.move(startX, startY);
+      await page.waitForTimeout(80);
       await page.mouse.down();
-      await page.mouse.move(lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2 - 12, { steps: 3 });
-      await page.waitForTimeout(80);
-      await page.mouse.move(firstBox.x + firstBox.width / 2, firstBox.y + 6, { steps: 8 });
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(60);
+      // 越过拖动阈值（12px > threshold 5）让 useLiftReorder 进入拖动态。
+      await page.mouse.move(startX, startY + 12, { steps: 3 });
+      await page.waitForTimeout(100);
+      // 10 步移动到落点，随后停留 150ms 让预览换位 / 放置目标提交稳定后再松手。
+      await page.mouse.move(dragX, dragY, { steps: 10 });
+      await page.waitForTimeout(150);
       await page.mouse.up();
       await waitForFile(
         (file) => {
           const order = file.editor.schema['资源']?.fields?.find((field) => field.name === '类型')?.options ?? [];
-          return order[0] === keys[keys.length - 1];
+          return order.length === expectedOrder.length && order.every((name, index) => name === expectedOrder[index]);
         },
-        '最后一个小类拖到最前并写回「类型」字段 options',
+        '第一个小类向下拖到末尾并写回「类型」字段 options',
       );
       const afterDrag = await storedFile();
-      const draggedOptions = afterDrag.editor.schema['资源'].fields.find((field) => field.name === '类型').options;
+      const afterField = categoryFieldOf(afterDrag);
+      const draggedOptions = afterField.options;
       assert.equal(draggedOptions.length, keys.length, '重排只调整 options 顺序');
-      assert.equal(draggedOptions[0], keys[keys.length - 1]);
-      assert.deepEqual(draggedOptions.slice(1), keys.slice(0, -1));
+      assert.deepEqual(draggedOptions, expectedOrder, '第一项落到末尾，其余小类依次前移');
+      assert.deepEqual(await railKeys(), expectedOrder, '拖拽提交后 Rail 显示顺序同步为新顺序');
+      assert.equal(afterField.type, 'enum', '「类型」仍为枚举字段');
+      assert.equal(afterField.source, 'inline', '「类型」仍为内联分类字段');
+      assert.equal(afterField.multiple, false, '「类型」仍为单选');
+      assert.equal(afterField.enumType, '', '「类型」不引用独立分类枚举类型');
       assert.equal(Object.prototype.hasOwnProperty.call(afterDrag.types, '资源类型'), false);
+      assert.equal(Object.prototype.hasOwnProperty.call(afterDrag.editor.schema, '资源类型'), false);
       await collapseSidebar();
     });
   });

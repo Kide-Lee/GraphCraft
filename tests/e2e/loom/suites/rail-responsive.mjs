@@ -1,0 +1,365 @@
+// 由原 tests/loom-smoke.mjs 的真实段落迁移；只允许改 harness 接线 / 种子 / docs 截图目标，不改断言。
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { isMain, runSuiteModule } from '../harness.mjs';
+
+export const meta = { id: 'rail-responsive' };
+
+export async function run(ctx) {
+  const { check, runSection, waitFor, storedRecord, storedFile, waitForFile, fieldValue, launchEnv, installDialogStub, setDialogPaths, getDialogCalls, logProcess, launchApp, closeApp, card, sidebarItem, inspectorField, settingsFieldRow, sheetTab, currentSheetName, sheetTabLocator, switchSheet, sheetFromFile, tableFromFile, waitToast, loadExampleProject, waitForAppReady, railIsExpanded, currentRailMode, waitForRailCollapsed, waitForSidebarType, openEnumRail, openTypeFromRail, collapseSidebar, selectedElementName, addElementFromSidebar, createNamedElement, renameSelectedElement, selectSidebarElement, toggleSidebarVisibility, clickCanvasBlank, dragBox, moveDecimalSlider, rightDrag, takeScreenshot, openEnumTypeFromRail, railTypeNames, railSubcategories, selectSubcategory, sidebarHeaderText, selectRailTypeByKind, findBlankPoint, closeCreateMenuIfOpen, openCreateMenuAtBlank, rightClickCreateCard, rightClickCreateTable, clickTableCorner, shiftClickCard, dragTableCorner, sidebarNames, openProjectFromDialog, readTableMetrics, addFieldInSettings, fillSettingsNumber, sleep } = ctx;
+  ctx.vars.customElementName = '';
+  ctx.vars.dragSheetName = '';
+  ctx.vars.round3 = {};
+  await ctx.launchApp('示例启动');
+  await ctx.waitForAppReady();
+  await ctx.loadExampleProject();
+  await runSection(14, '900px 窄窗口基础检查', async () => {
+    await check('左栏 + 检查器不遮 Rail，底栏标签与缩放读数仍可见', async () => {
+      await ctx.app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows()[0].setContentSize(900, 700);
+      });
+      await ctx.page.waitForTimeout(500);
+      const viewport = await ctx.page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+      assert.deepEqual([viewport.w, viewport.h], [900, 700]);
+
+      await openTypeFromRail('配方');
+      await selectSubcategory('采集');
+      await ctx.page.waitForTimeout(150);
+      await sidebarItem('配方', '铁矿开采').locator('.sidebar-item-main').click();
+      await ctx.page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
+      await ctx.page.waitForTimeout(250);
+
+      const layout = await ctx.page.evaluate(() => {
+        const rectOf = (selector) => {
+          const element = document.querySelector(selector);
+          if (!element) return null;
+          const rect = element.getBoundingClientRect();
+          return { x: rect.x, y: rect.y, w: rect.width, h: rect.height };
+        };
+        const hit = (rect) => {
+          if (!rect) return null;
+          const element = document.elementFromPoint(rect.x + rect.w / 2, rect.y + rect.h / 2);
+          if (!element) return null;
+          return {
+            rail: Boolean(element.closest('.library-rail')),
+            inspector: Boolean(element.closest('[data-testid="inspector"]')),
+          };
+        };
+        const rail = rectOf('.library-rail');
+        const inspector = rectOf('[data-testid="inspector"]');
+        return {
+          appClass: document.querySelector('.app')?.className ?? '',
+          rail,
+          sidebar: rectOf('[data-testid="sidebar"]'),
+          inspector,
+          bottom: rectOf('.bottom-bar'),
+          zoom: rectOf('.zoom-readout'),
+          activeTab: rectOf('.sheet-tab.is-active'),
+          railHit: hit(rail),
+          inspectorHit: hit(inspector),
+        };
+      });
+      assert.ok(layout.appClass.includes('has-panel'), '选中卡片后应有 has-panel 布局');
+      for (const [name, rect] of [
+        ['Rail', layout.rail],
+        ['左栏', layout.sidebar],
+        ['检查器', layout.inspector],
+        ['底栏', layout.bottom],
+        ['缩放读数', layout.zoom],
+        ['当前标签页', layout.activeTab],
+      ]) {
+        assert.ok(rect && rect.w > 0 && rect.h > 0, `${name}应可见`);
+      }
+      assert.ok(
+        layout.rail.x + layout.rail.w <= layout.sidebar.x + 1,
+        `左栏应位于 Rail 右侧且不覆盖它（rail 右边=${layout.rail.x + layout.rail.w}，sidebar.x=${layout.sidebar.x}；` +
+          `rail=${JSON.stringify(layout.rail)}；sidebar=${JSON.stringify(layout.sidebar)}）`,
+      );
+      assert.ok(
+        layout.inspector.y + layout.inspector.h <= layout.bottom.y + 1,
+        `检查器 sheet 应在底栏上方（inspector 底部=${layout.inspector.y + layout.inspector.h}，` +
+          `bottom.y=${layout.bottom.y}；inspector=${JSON.stringify(layout.inspector)}；bottom=${JSON.stringify(layout.bottom)}）`,
+      );
+      assert.ok(
+        layout.bottom.y + layout.bottom.h <= viewport.h + 1,
+        '底栏应完整落在 900×700 窗口内',
+      );
+      assert.ok(
+        layout.zoom.y >= layout.bottom.y - 1 && layout.zoom.y + layout.zoom.h <= viewport.h + 1,
+        '缩放读数应可见且位于底栏内',
+      );
+      assert.ok(
+        layout.activeTab.y >= 0 && layout.activeTab.y + layout.activeTab.h <= viewport.h + 1,
+        '当前标签页应可见',
+      );
+      assert.equal(layout.railHit?.rail, true, 'Rail 中心应可被点击（未被检查器遮挡）');
+      assert.equal(layout.inspectorHit?.inspector, true, '检查器 sheet 中心应可见');
+
+      const zIndexes = await ctx.page.evaluate(() => ({
+        rail: Number.parseInt(getComputedStyle(document.querySelector('.library-rail')).zIndex, 10),
+        inspector: Number.parseInt(
+          getComputedStyle(document.querySelector('[data-testid="inspector"]')).zIndex,
+          10,
+        ),
+      }));
+      assert.ok(
+        Number.isFinite(zIndexes.rail) && Number.isFinite(zIndexes.inspector) && zIndexes.inspector < zIndexes.rail,
+        `窄窗口检查器 sheet 层级应低于 Rail（Rail z=${zIndexes.rail}，检查器 z=${zIndexes.inspector}）`,
+      );
+
+      await ctx.page.locator('[data-testid="rail-back"]').click();
+      await ctx.page.waitForTimeout(120);
+      await openTypeFromRail('物品');
+      assert.equal(
+        await ctx.page.locator('[data-testid="sidebar"]').getAttribute('data-current-type'),
+        '物品',
+        '窄窗口下点击 Rail 切换分类（空配置自动设置关闭后默认选中配置）',
+      );
+    });
+  });
+
+  await runSection(15, '左栏大类 / 小类与自定义枚举列表', async () => {
+    await check('恢复 1440×900 并重新载入干净示例工程', async () => {
+      await ctx.app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows()[0].setContentSize(1440, 900);
+      });
+      await ctx.page.waitForTimeout(500);
+      assert.deepEqual(await ctx.page.evaluate(() => [window.innerWidth, window.innerHeight]), [1440, 900]);
+      await loadExampleProject();
+      assert.equal(await ctx.page.locator('[data-testid="element-card"]').count(), 27);
+    });
+
+    await check('物品大类：真实小类在前、空「配置」固定在末尾（计数 0 仍存在）；点矿物后侧栏筛选且出现小类编辑按钮', async () => {
+      await openTypeFromRail('物品');
+      const subs = await railSubcategories();
+      assert.deepEqual(
+        subs.map((entry) => entry.key),
+        ['矿物', '金属', '零件', '产品', '__none__'],
+        '物品小类应为真实小类选项顺序 + 末尾配置（不再有「全部」）',
+      );
+      assert.deepEqual(subs.map((entry) => entry.label), ['矿物', '金属', '零件', '产品', '配置']);
+      assert.deepEqual(subs.map((entry) => entry.kind), ['sub', 'sub', 'sub', 'sub', 'config']);
+      assert.deepEqual(subs.map((entry) => entry.count), [3, 3, 2, 1, 0], '真实小类数量 + 配置未分类数 0');
+      assert.equal(subs.at(-1).key, '__none__', '配置沿用旧未分类 key 保持兼容');
+      assert.equal(
+        await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="all"]').count(),
+        0,
+        '不再渲染旧「全部」伪小类',
+      );
+      assert.equal(
+        await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').getAttribute('aria-pressed'),
+        'true',
+        '关闭自动设置后配置仍是选中项',
+      );
+      let header = await sidebarHeaderText();
+      assert.ok(header.includes('配置'), `头部应直接包含「配置」，实际：${header}`);
+      assert.ok(!header.includes('物品 / 配置'), `头部不应再重复「物品 / 配置」，实际：${header}`);
+      assert.ok(header.includes('0 个'), `空配置头部数量应为 0 个，实际：${header}`);
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-edit"]').count(), 0, '配置不可重命名');
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-delete"]').count(), 0, '配置不可删除');
+      assert.deepEqual(await sidebarNames(), [], '配置只显示未分类元素，示例全部已分类所以为空');
+
+      await selectSubcategory('矿物');
+      await waitFor(async () => (await sidebarHeaderText()).includes('矿物'), '侧栏头部直接显示矿物');
+      assert.deepEqual(await sidebarNames(), ['铁矿石', '铜矿石', '煤炭'], '矿物小类只显示矿物物品');
+      header = await sidebarHeaderText();
+      assert.ok(header.includes('3 个'), `筛选后数量应为 3 个，实际：${header}`);
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-edit"]').count(), 1);
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-delete"]').count(), 1);
+      assert.equal(
+        await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="矿物"]').getAttribute('aria-pressed'),
+        'true',
+      );
+    });
+
+    await check('再次点击已选中的矿物：只收起 Sidebar，Rail 保持物品分类菜单且矿物仍高亮；再点恢复列表', async () => {
+      // 承接上一用例：已选中「矿物」，Sidebar 正筛选矿物。
+      assert.equal(await ctx.page.locator('[data-testid="sidebar"]').count(), 1, '前置：Sidebar 应已打开');
+      await selectSubcategory('矿物');
+      await waitFor(
+        async () => (await ctx.page.locator('[data-testid="sidebar"]').count()) === 0,
+        '再次点击已选中的矿物收起 Sidebar',
+        5000,
+      );
+      assert.equal(await ctx.page.locator('[data-testid="rail-kind"]').count(), 0, '不应退回常驻资源库大类菜单');
+      assert.equal(await ctx.page.locator('[data-testid="rail-back"]').count(), 1, 'Rail 应仍保持展开的分类菜单');
+      assert.equal(await currentRailMode(), 'resource');
+      assert.deepEqual(
+        (await railSubcategories()).map((entry) => entry.key),
+        ['矿物', '金属', '零件', '产品', '__none__'],
+        '只露出 Rail 时分类列表保持不变',
+      );
+      assert.equal(
+        await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="矿物"]').getAttribute('aria-pressed'),
+        'false',
+        '再次点击已选中的真实小类会主动取消选中：清除高亮并收起 Sidebar（既有行为，非回退配置）',
+      );
+      // 再点一次已选中的矿物 → 重新展开 Sidebar，仍显示矿物筛选。
+      await selectSubcategory('矿物');
+      await waitFor(
+        async () => (await ctx.page.locator('[data-testid="sidebar"]').count()) === 1,
+        '再次点击矿物重新展开 Sidebar',
+        5000,
+      );
+      await waitFor(async () => (await sidebarHeaderText()).includes('矿物'), 'Sidebar 恢复显示矿物');
+      assert.deepEqual(await sidebarNames(), ['铁矿石', '铜矿石', '煤炭']);
+    });
+
+    await check('配方 / 建筑大类小类与数量正确', async () => {
+      await selectRailTypeByKind('配方');
+      const recipeSubs = await railSubcategories();
+      assert.deepEqual(recipeSubs.map((entry) => entry.key), ['采集', '冶炼', '加工', '装配', '__none__']);
+      assert.deepEqual(recipeSubs.map((entry) => entry.count), [3, 2, 3, 1, 0]);
+      assert.deepEqual(recipeSubs.map((entry) => entry.label), ['采集', '冶炼', '加工', '装配', '配置']);
+      await selectSubcategory('冶炼');
+      assert.deepEqual(await sidebarNames(), ['铁板熔炼', '钢锭冶炼']);
+      assert.ok((await sidebarHeaderText()).includes('冶炼'));
+      assert.ok(!(await sidebarHeaderText()).includes('配方 / 冶炼'));
+
+      await selectRailTypeByKind('建筑');
+      const buildingSubs = await railSubcategories();
+      assert.deepEqual(buildingSubs.map((entry) => entry.key), ['采集设施', '生产设施', '__none__']);
+      assert.deepEqual(buildingSubs.map((entry) => entry.count), [1, 6, 0]);
+      assert.deepEqual(buildingSubs.map((entry) => entry.label), ['采集设施', '生产设施', '配置']);
+      await selectSubcategory('采集设施');
+      assert.deepEqual(await sidebarNames(), ['采矿机'], '采集设施下只有采矿机');
+      assert.ok((await sidebarHeaderText()).includes('采集设施'));
+      assert.ok(!(await sidebarHeaderText()).includes('建筑 / 采集设施'));
+    });
+
+    await check('枚举模式只列自定义类型「科技」，三个内置类型全部排除', async () => {
+      await openEnumRail();
+      assert.equal(await ctx.page.locator('.library-rail-categories[data-rail-mode="enum"]').count(), 1);
+      assert.deepEqual(await railTypeNames(), ['科技']);
+      for (const name of ctx.BUILTIN_TYPE_NAMES) {
+        assert.ok(!(await railTypeNames()).includes(name), `枚举列表不应包含内置类型「${name}」`);
+      }
+      assert.equal(await ctx.page.locator('[data-testid="rail-enum-empty"]').count(), 0);
+      assert.equal(await ctx.page.locator('[data-testid="rail-new-subcategory"]').count(), 0, '枚举模式不应有新建小类');
+      assert.equal(await ctx.page.locator('[data-testid="rail-new-type"]').count(), 1);
+      // 从资源库大类进入枚举时回退到第一个自定义类型。
+      await waitForSidebarType('科技');
+
+      // 收起后再点枚举：activeType 是自定义类型时保留选择。
+      await ctx.page.locator('[data-testid="rail-back"]').click();
+      await waitForRailCollapsed();
+      await ctx.page.locator('[data-testid="rail-kind"][data-rail-kind="枚举"]').click();
+      await ctx.page.locator('[data-testid="rail-new-type"]').waitFor({ timeout: 5000 });
+      await waitForSidebarType('科技');
+      assert.equal(
+        await ctx.page.locator('[data-testid="rail-type"][data-enum-type="科技"]').getAttribute('aria-pressed'),
+        'true',
+        '重新打开枚举应保留之前选中的自定义类型',
+      );
+    });
+  });
+
+  await runSection(16, '小类新建、重命名、删除与添加预设', async () => {
+    await check('新建小类自动选中空小类，添加物品自动归入该小类', async () => {
+      await openTypeFromRail('物品');
+      await ctx.page.locator('[data-testid="rail-new-subcategory"]').click();
+      await waitFor(
+        async () => (await railSubcategories()).some((entry) => entry.key === '新小类'),
+        'Rail 出现新建的「新小类」',
+      );
+      await waitFor(async () => (await sidebarHeaderText()).includes('新小类'), '新建后自动选中空小类');
+      assert.deepEqual(await sidebarNames(), [], '新小类下应没有元素');
+      assert.ok((await ctx.page.locator('.sidebar-list-count').innerText()).includes('0 个'));
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-edit"]').count(), 1);
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-delete"]').count(), 1);
+
+      ctx.vars.round3.subItemName = await addElementFromSidebar();
+      assert.ok(ctx.vars.round3.subItemName.length > 0);
+      await waitForFile(
+        (file) => fieldValue(file, '物品', ctx.vars.round3.subItemName, '类型') === '新小类',
+        '新元素的大类分类字段预设为当前小类',
+      );
+      assert.deepEqual(await sidebarNames(), [ctx.vars.round3.subItemName], '新元素应出现在当前小类列表');
+      const created = (await railSubcategories()).find((entry) => entry.key === '新小类');
+      assert.equal(created?.count, 1, '小类计数应为 1');
+      const configSub = (await railSubcategories()).find((entry) => entry.kind === 'config');
+      assert.equal(configSub?.key, '__none__');
+      assert.equal(configSub?.count, 0, '自动归入真实小类的新元素不进入配置');
+      // 配置仍为空：点它不等于旧「全部」，而是默认进入物品字段设置。
+      await selectSubcategory('__none__');
+      await ctx.page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
+      assert.equal(await ctx.page.locator('[data-testid="settings-name"]').inputValue(), '物品');
+      assert.equal(await ctx.page.locator('[data-testid="settings-panel"]').getAttribute('data-settings-tab'), 'fields');
+      assert.equal(await ctx.page.locator('[data-testid="sidebar"]').count(), 0, '空配置设置打开时不渲染元素列表');
+    });
+
+    await check('重命名小类：头部 / Rail / 元素分类值同步迁移', async () => {
+      await selectSubcategory('新小类');
+      await ctx.page.locator('[data-testid="sidebar-subcategory-edit"]').click();
+      const input = ctx.page.locator('[data-testid="sidebar-subcategory-input"]');
+      await input.waitFor({ timeout: 5000 });
+      assert.equal(await input.inputValue(), '新小类');
+      await input.fill('测试小类');
+      await input.press('Enter');
+      await waitFor(async () => (await sidebarHeaderText()).includes('测试小类'), '头部显示重命名后的小类');
+      await waitFor(
+        async () => (await railSubcategories()).some((entry) => entry.key === '测试小类'),
+        'Rail 小类名更新',
+      );
+      await waitForFile(
+        (file) => {
+          const options = file.editor.schema['物品']?.fields?.find((field) => field.name === '类型')?.options ?? [];
+          return options.includes('测试小类') && !options.includes('新小类');
+        },
+        '物品类型分类字段 options 随小类改名（不再有独立分类枚举类型）',
+      );
+      await waitForFile(
+        (file) => fieldValue(file, '物品', ctx.vars.round3.subItemName, '类型') === '测试小类',
+        '元素分类值随小类改名迁移',
+      );
+      assert.deepEqual(await sidebarNames(), [ctx.vars.round3.subItemName]);
+    });
+
+    await check('删除被引用小类被拒绝并提示；删除元素后空小类可删并回到配置（空）自动进字段设置', async () => {
+      await ctx.page.locator('[data-testid="sidebar-subcategory-delete"]').click();
+      const toast = await waitToast('仍被', '被引用小类删除保护提示');
+      assert.ok(toast.includes('引用'), `提示应说明引用，实际：${toast}`);
+      assert.ok(
+        (await railSubcategories()).some((entry) => entry.key === '测试小类'),
+        '被引用的小类应保留',
+      );
+      await waitForFile(
+        (file) => (file.editor.schema['物品']?.fields?.find((field) => field.name === '类型')?.options ?? []).includes('测试小类'),
+        '被拒后小类仍存在',
+      );
+
+      await sidebarItem('物品', ctx.vars.round3.subItemName).locator('[data-testid="sidebar-delete"]').click();
+      await waitForFile((file) => !file.types['物品']?.[ctx.vars.round3.subItemName], '删除被小类引用的元素');
+      await ctx.page.locator('[data-testid="sidebar-subcategory-delete"]').click();
+      await waitFor(
+        async () => !(await railSubcategories()).some((entry) => entry.key === '测试小类'),
+        '空小类被删除',
+      );
+      await waitForFile(
+        (file) => !(file.editor.schema['物品']?.fields?.find((field) => field.name === '类型')?.options ?? []).includes('测试小类'),
+        '空小类从分类字段 options 删除',
+      );
+      await waitFor(
+        async () =>
+          (await ctx.page.locator('[data-testid="settings-panel"]').count()) === 1 &&
+          (await ctx.page.locator('[data-testid="settings-name"]').inputValue()) === '物品' &&
+          (await ctx.page.locator('[data-testid="settings-panel"]').getAttribute('data-settings-tab')) === 'fields',
+        '删除小类后选中配置（为空）并默认进入物品字段设置',
+      );
+      assert.equal(await ctx.page.locator('[data-testid="sidebar"]').count(), 0, '自动设置占左栏时不渲染 Sidebar');
+      assert.equal(
+        await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="config"]').getAttribute('aria-pressed'),
+        'true',
+        '删除当前小类后默认高亮配置而非旧全部',
+      );
+      assert.deepEqual(
+        (await railSubcategories()).map((entry) => entry.key),
+        ['矿物', '金属', '零件', '产品', '__none__'],
+      );
+    });
+  });
+
+}
+
+if (isMain(import.meta.url)) await runSuiteModule(meta, run);

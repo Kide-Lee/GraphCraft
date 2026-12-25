@@ -691,9 +691,32 @@ check('7 交互接线守卫：Inspector 显隐按钮按类型状态分流 reveal
   assert.ok(inspectorReveal.includes('handleRevealElement(ref)'), '可见目标沿用画布 reveal');
   assert.equal(inspectorReveal.includes('setTypeVisible'), false, '隐藏目标不得改类型显隐');
   assert.equal(inspectorReveal.includes('setElementVisible'), false, '隐藏目标不得改元素显隐');
-  assert.ok(inspectorReveal.includes('setActiveSubcategory(RESOURCE_ALL_KEY)'), '隐藏目标清空小类过滤');
   assert.ok(
-    inspectorReveal.includes("setRailMode(isResourceBigType(snap.doc, ref.type) ? 'resource' : 'enum')"),
+    inspectorReveal.includes('if (settingsRef.current !== null) setSettingsState(null)'),
+    '隐藏目标定位前关闭已打开的设置',
+  );
+  assert.ok(
+    inspectorReveal.includes('resourceElementCategory(snap.doc, ref.type, ref.name)'),
+    '隐藏资源目标按实际有效分类定位（已归类 → 真实小类，未分类 → 配置）',
+  );
+  assert.ok(
+    inspectorReveal.includes('setActiveSubcategory(targetCategory ?? RESOURCE_CONFIG_KEY)'),
+    '已归类目标进入真实小类，未分类目标才回到配置；enum 类型仍用配置占位',
+  );
+  // 旧实现把所有隐藏目标一律送去配置，空配置时自动设置会遮住左栏；现在定位到真实小类保留旧定位能力，
+  // 属于显式导航，不得触发空配置自动设置（只有手动进入大类等路径才默认弹设置）。
+  assert.equal(
+    inspectorReveal.includes('offerEmptyConfigSettings('),
+    false,
+    '隐藏目标定位不调用 offerEmptyConfigSettings（不自动打开设置）',
+  );
+  assert.ok(inspectorReveal.includes('resetConfigAutoOffer()'), '隐藏目标定位前重置本次空配置自动打开记录');
+  assert.ok(
+    inspectorReveal.includes('updateUI({ sidebarOpen: true, railOpen: true, activeType: ref.type })'),
+    '隐藏目标打开左栏并切到目标类型',
+  );
+  assert.ok(
+    inspectorReveal.includes("setRailMode(targetIsResource ? 'resource' : 'enum')"),
     '隐藏目标同步 Rail 层级模式',
   );
   assert.ok(inspectorReveal.includes('sidebarOpen: true'), '隐藏目标打开左栏定位');

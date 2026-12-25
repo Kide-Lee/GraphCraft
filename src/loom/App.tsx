@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   AnchorPoint,
   CommitResult,
@@ -25,9 +25,12 @@ import type {
 import { LoomError, elementRefKey, isElementVisibleOnSheet, isTypeVisibleOnSheet } from './types';
 import {
   CLASSIFIER_FIELD_NAME,
+  fieldLanguageCodes,
+  getField,
   getElement,
   getType,
   hasPrimaryCategoryField,
+  isLocalizedField,
   makeInlineEnumSpec,
   orderedElementNames,
 } from './schema';
@@ -84,14 +87,15 @@ import { createCliHost } from '../application/cliHost';
 import { validateSnapshot } from '../application/commands';
 import { projectRev } from '../application/commands/rev';
 import {
-  RESOURCE_NONE_KEY,
-  RESOURCE_ALL_KEY,
+  RESOURCE_CONFIG_KEY,
   addResourceCategory,
+  configHasNoElements,
   deleteResourceCategory,
   isResourceBigType,
   renameResourceCategory,
   resourceClassifierFor,
   reorderResourceCategories,
+  resourceElementCategory,
   resourceSubcategories,
 } from './resource';
 import { applyTheme, resolveInitialTheme, saveTheme, type Theme } from './theme';
@@ -144,6 +148,46 @@ interface SettingsState {
   fieldName?: string;
   defaultPrimary?: boolean;
   tab?: 'fields' | 'type';
+  /** 由空配置自动打开（而非用户手动打开）：左栏不可见时不得保留。 */
+  auto?: boolean;
+}
+
+/**
+ * 左栏（常驻 Rail / 分类 Rail / Sidebar / 空配置设置）当前是否实际可见。
+ * 收起状态的工程不得被自动设置展开：既不产生设置，也不改写 / 写回 layout.ui 的收起标记。
+ */
+function isLeftColumnVisible(ui: Pick<UIState, 'railOpen' | 'sidebarOpen'> | null | undefined): boolean {
+  return ui?.railOpen === true || ui?.sidebarOpen === true;
+}
+
+/**
+ * 「配置」为空时自动打开当前大类的设置（默认字段页签）。
+ * 类型必须存在且带有效的内联单选分类字段；没有元素但无法分类的类型同样不打开设置。
+ */
+function configAutoSettings(
+  doc: LoomDoc,
+  typeName: string | null,
+  subKey: string | null,
+  leftColumnVisible: boolean,
+): SettingsState | null {
+  if (!leftColumnVisible) return null;
+  if (subKey !== RESOURCE_CONFIG_KEY || !typeName) return null;
+  if (!isResourceBigType(doc, typeName) || !resourceClassifierFor(doc, typeName)) return null;
+  if (!configHasNoElements(doc, typeName)) return null;
+  return { mode: 'edit', typeName, tab: 'fields', auto: true };
+}
+
+/**
+ * 记录当前这次「配置」停留的自动打开状态：
+ * - key 为最近一次观察到的空/非空配置所属类型；离开配置视图时为 null。
+ * - empty 记录上次看到的配置是否为空，用来识别「非空 → 空」。
+ * - handled 表示这次空配置停留已经自动打开过设置（或已被用户关闭），
+ *   避免关闭设置后 effect 重放又立即弹回；重新进入配置时由事件助手显式清掉。
+ */
+interface ConfigAutoFlow {
+  key: string | null;
+  empty: boolean;
+  handled: boolean;
 }
 
 const EMPTY_VIEW: Viewport = { x: 0, y: 0, zoom: 1 };
@@ -316,11 +360,21 @@ export default function App({
   const [selectedArrowId, setSelectedArrowId] = useState<string | null>(null);
   const selectedArrowRef = useRef<string | null>(null);
   selectedArrowRef.current = selectedArrowId;
-  // null 表示当前没有选中的小类（取消选中后清除 Rail 高亮，但仍停留在分类菜单）。
-  const [activeSubcategory, setActiveSubcategory] = useState<string | null>(RESOURCE_ALL_KEY);
+  // 默认选中「配置」；null 表示用户主动取消选中（清除 Rail 高亮，但仍停留在分类菜单）。
+  const [activeSubcategory, setActiveSubcategory] = useState<string | null>(RESOURCE_CONFIG_KEY);
   /** 隐藏引用目标导航到左栏时递增；Sidebar 据此清搜索并把选中行滚入视口。 */
   const [sidebarFocusVersion, setSidebarFocusVersion] = useState(0);
-  const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
+  // 初次进入的空配置直接以设置界面作为初始状态，不能先画出一帧空 Sidebar 再打开设置。
+  // 只对左栏实际可见的工程生效；保存为收起的工程保持收起且不改写任何 UI 状态。
+  const [settingsState, setSettingsState] = useState<SettingsState | null>(() =>
+    configAutoSettings(
+      snapshot.doc,
+      snapshot.layout.ui.activeType ?? null,
+      RESOURCE_CONFIG_KEY,
+      isLeftColumnVisible(snapshot.layout.ui),
+    ),
+  );
+  const configAutoRef = useRef<ConfigAutoFlow>({ key: null, empty: false, handled: false });
   const [languageSettingsOpen, setLanguageSettingsOpen] = useState(false);
   const [editLanguage, setEditLanguage] = useState<string | null>(null);
   /** 双栏对照时左栏的语言；null = 跟随项目的 displayLanguage（不写回 doc）。 */
@@ -797,8 +851,11 @@ export default function App({
     setEditLanguage(null);
     setReferenceLanguage(null);
     setComparisonDismissed(false);
-    setActiveSubcategory(RESOURCE_ALL_KEY);
+    setActiveSubcategory(RESOURCE_CONFIG_KEY);
     setRailMode('resource');
+    resetConfigAutoOffer();
+    setSettingsState(null);
+    offerEmptyConfigSettings(nextSnap.doc, nextSnap.layout.ui.activeType ?? null);
     // 新载入的工程 / 导出结果已是磁盘或本机存档的真相：只写 localStorage 备份，不触发绑定文件重写。
     autosave.markClean({ persistLocal: true });
   }
@@ -1019,12 +1076,42 @@ export default function App({
   }
 
   /* ── 左侧栏 / 选择设置 ──────────────────────────────────── */
+  /** 重新进入配置 / 切换大类时清掉上次空配置停留的抑制，让 effect 把新一次进入当作首次。 */
+  function resetConfigAutoOffer(): void {
+    configAutoRef.current = { key: null, empty: false, handled: false };
+  }
+
+  /**
+   * 显式进入配置时的同步默认：配置为空且可设置时立即打开当前大类的设置（在布局 effect 前就生效），
+   * 并把这次空配置停留标记为已处理；否则返回 false，由 effect 观察真实文档状态。
+   * 只有左栏实际可见（已有 ui 标记为展开）才生效：收起状态的载入 / 重开保持收起、不写回。
+   */
+  function offerEmptyConfigSettings(doc: LoomDoc, typeName: string | null): boolean {
+    const auto = configAutoSettings(
+      doc,
+      typeName,
+      RESOURCE_CONFIG_KEY,
+      isLeftColumnVisible(snapshotRef.current.layout.ui),
+    );
+    if (!auto) return false;
+    configAutoRef.current = { key: typeName, empty: true, handled: true };
+    setSettingsState(auto);
+    return true;
+  }
+
+  /** 空配置的设置被用户关闭：保持选中配置与空 Sidebar，本次停留不再被 effect 弹回。 */
+  function holdEmptyConfigClosed(typeName: string): void {
+    configAutoRef.current = { key: typeName, empty: true, handled: true };
+  }
+
   function handleRailPrimary(typeName: string): void {
     if (!isResourceBigType(snapshotRef.current.doc, typeName)) return;
     setSettingsState(null);
     setRailMode('resource');
-    setActiveSubcategory(RESOURCE_ALL_KEY);
+    setActiveSubcategory(RESOURCE_CONFIG_KEY);
     updateUI({ sidebarOpen: true, railOpen: true, activeType: typeName });
+    resetConfigAutoOffer();
+    offerEmptyConfigSettings(snapshotRef.current.doc, typeName);
   }
 
   function handleRailEnums(): void {
@@ -1038,7 +1125,8 @@ export default function App({
       prev.doc.types.find((type) => !isResourceBigType(prev.doc, type.name))?.name ??
       null;
     setRailMode('enum');
-    setActiveSubcategory(RESOURCE_ALL_KEY);
+    setActiveSubcategory(RESOURCE_CONFIG_KEY);
+    resetConfigAutoOffer();
     updateUI({
       sidebarOpen: true,
       railOpen: true,
@@ -1050,19 +1138,56 @@ export default function App({
     if (isResourceBigType(snapshotRef.current.doc, typeName)) return;
     setSettingsState(null);
     setRailMode('enum');
-    setActiveSubcategory(RESOURCE_ALL_KEY);
+    setActiveSubcategory(RESOURCE_CONFIG_KEY);
+    resetConfigAutoOffer();
     updateUI({ sidebarOpen: true, railOpen: true, activeType: typeName });
   }
 
   function handleRailSelectSubcategory(key: string): void {
     const prev = snapshotRef.current;
     const activeType = prev.layout.ui.activeType;
-    if (!isResourceBigType(prev.doc, activeType)) return;
-    setSettingsState(null);
+    if (!activeType || !isResourceBigType(prev.doc, activeType)) return;
     setRailMode('resource');
-    // 再次点击当前已选中的小类 = 取消选中：清除高亮并收起右侧元素列表，
+    // 当前实际选中的小类（失效的非 null key 按渲染一致回退到配置）。
+    const selectedKey = activeSubKey;
+    if (key === RESOURCE_CONFIG_KEY) {
+      if (selectedKey === key) {
+        const emptyConfig = configHasNoElements(prev.doc, activeType);
+        if (emptyConfig) {
+          if (settingsRef.current !== null) {
+            // 空配置的设置打开时再点配置：只关闭设置，保持配置选中并露出空 Sidebar；
+            // 本次空配置停留已被用户关闭，不立即弹回。
+            setSettingsState(null);
+            holdEmptyConfigClosed(activeType);
+            updateUI({ sidebarOpen: true, railOpen: true, activeType });
+            return;
+          }
+          // 设置已关闭且配置仍空：再次点击配置（重新进入）才重新打开设置。
+          resetConfigAutoOffer();
+          updateUI({ sidebarOpen: true, railOpen: true, activeType });
+          offerEmptyConfigSettings(prev.doc, activeType);
+          return;
+        }
+      }
+      // 选中空配置（包括从真实小类 / 取消选中 / 失效回退重新进入）→ 默认打开设置；
+      // 非空配置保持原有行为：选中 / 再次点击取消选中。
+      setSettingsState(null);
+      resetConfigAutoOffer();
+      if (selectedKey === key) {
+        setActiveSubcategory(null);
+        updateUI({ sidebarOpen: false, railOpen: true, activeType });
+        return;
+      }
+      setActiveSubcategory(key);
+      updateUI({ sidebarOpen: true, railOpen: true, activeType });
+      offerEmptyConfigSettings(prev.doc, activeType);
+      return;
+    }
+    // 其他情况都是真实小类：切换 / 重复点击行为不变，只关闭设置并显示对应列表。
+    setSettingsState(null);
+    // 再次点击当前已选中的真实小类 = 取消选中：清除高亮并收起右侧元素列表，
     // 但 Rail 仍保持展开在当前大类的分类菜单（不退回一级资源库菜单）。
-    if (activeSubcategory === key) {
+    if (selectedKey === key) {
       setActiveSubcategory(null);
       updateUI({ sidebarOpen: false, railOpen: true, activeType });
       return;
@@ -1107,9 +1232,9 @@ export default function App({
     if (
       !activeType ||
       !classifier ||
-      !activeSubcategory ||
-      activeSubcategory === RESOURCE_ALL_KEY ||
-      activeSubcategory === RESOURCE_NONE_KEY
+      activeSubcategory === null ||
+      activeSubcategory === RESOURCE_CONFIG_KEY ||
+      !classifier.options.includes(activeSubcategory)
     ) {
       return { ok: false, error: t('当前没有可重命名的小类') };
     }
@@ -1133,9 +1258,9 @@ export default function App({
     if (
       !activeType ||
       !classifier ||
-      !activeSubcategory ||
-      activeSubcategory === RESOURCE_ALL_KEY ||
-      activeSubcategory === RESOURCE_NONE_KEY
+      activeSubcategory === null ||
+      activeSubcategory === RESOURCE_CONFIG_KEY ||
+      !classifier.options.includes(activeSubcategory)
     ) {
       return;
     }
@@ -1144,7 +1269,8 @@ export default function App({
       { silent: true },
     );
     if (res.ok) {
-      setActiveSubcategory(RESOURCE_ALL_KEY);
+      resetConfigAutoOffer();
+      setActiveSubcategory(RESOURCE_CONFIG_KEY);
     } else {
       showToast(res.error || t('删除小类失败'), { tone: 'error' });
     }
@@ -1200,7 +1326,8 @@ export default function App({
       showToast(res.error || t('移除大类失败'), { tone: 'error' });
       return;
     }
-    setActiveSubcategory(RESOURCE_ALL_KEY);
+    resetConfigAutoOffer();
+    setActiveSubcategory(RESOURCE_CONFIG_KEY);
     const active = snapshotRef.current.layout.ui.activeType;
     if (active === typeName) setRailMode('enum');
   }
@@ -1228,9 +1355,12 @@ export default function App({
       showToast(res.error || t('加入资源库失败'), { tone: 'error' });
       return;
     }
+    setSettingsState(null);
     setRailMode('resource');
-    setActiveSubcategory(RESOURCE_ALL_KEY);
+    setActiveSubcategory(RESOURCE_CONFIG_KEY);
     updateUI({ sidebarOpen: true, railOpen: true, activeType: typeName });
+    resetConfigAutoOffer();
+    offerEmptyConfigSettings(snapshotRef.current.doc, typeName);
   }
 
   function handleReorderPrimary(orderedNames: string[]): void {
@@ -1297,6 +1427,15 @@ export default function App({
   function handleSettingsApply(meta: EnumTypeMeta): CommitResult {
     const settings = settingsRef.current;
     if (!settings) return { ok: false, error: t('设置窗口已关闭') };
+    const beforeDoc = snapshotRef.current.doc;
+    // 保存前被编辑的类型确实是一个有未分类元素的资源大类：只有它保存后配置变空才属于
+    // 「非空 → 空」，需要重新进入设置；其余空→空 / 空→非空 / 新建都保持侧栏可见。
+    const configHadElementsBeforeSave = Boolean(
+      settings.mode === 'edit' &&
+      settings.typeName &&
+      isResourceBigType(beforeDoc, settings.typeName) &&
+      !configHasNoElements(beforeDoc, settings.typeName),
+    );
     const res = runMutation(
       (prev) => {
         const base =
@@ -1318,15 +1457,27 @@ export default function App({
     if (res.ok) {
       setSettingsState(null);
       clearSelectionUI();
-      const nextType = snapshotRef.current.doc.types.find((type) => type.name === meta.name);
-      if (nextType && isResourceBigType(snapshotRef.current.doc, nextType.name)) {
+      const nextDoc = snapshotRef.current.doc;
+      const nextActiveType = snapshotRef.current.layout.ui.activeType ?? null;
+      const nextType = nextDoc.types.find((type) => type.name === meta.name);
+      if (nextType && isResourceBigType(nextDoc, nextType.name)) {
         setRailMode('resource');
       } else if (nextType) {
         setRailMode('enum');
       } else {
         setRailMode('resource');
       }
-      setActiveSubcategory(RESOURCE_ALL_KEY);
+      setActiveSubcategory(RESOURCE_CONFIG_KEY);
+      // 保存后的空配置默认关闭并露出侧栏（含改名 / 新建 / 从真实小类保存回来），
+      // 不让 effect 把它当作一次新的进入；只有上面判定的「非空 → 空」才留给 effect 自动打开。
+      if (
+        !configHadElementsBeforeSave &&
+        nextActiveType &&
+        isResourceBigType(nextDoc, nextActiveType) &&
+        configHasNoElements(nextDoc, nextActiveType)
+      ) {
+        holdEmptyConfigClosed(nextActiveType);
+      }
     }
     return res;
   }
@@ -1353,7 +1504,8 @@ export default function App({
       setRailMode(
         nextType && !isResourceBigType(snapshotRef.current.doc, nextType.name) ? 'enum' : 'resource',
       );
-      setActiveSubcategory(RESOURCE_ALL_KEY);
+      resetConfigAutoOffer();
+      setActiveSubcategory(RESOURCE_CONFIG_KEY);
     }
     return res;
   }
@@ -1574,7 +1726,8 @@ export default function App({
    * Inspector 引用按钮的「查看卡片」：
    * - 目标在当前页可见：沿用画布 reveal（选中并居中卡片）；
    * - 目标因类型或元素被隐藏：不改任何显隐 / 位置，只打开左栏切到所属类型、
-   *   清掉小类与搜索过滤并选中目标行，右栏显示目标元素详情。
+   *   定位到目标实际所属的真实小类（已归类）或「配置」（未分类），清搜索并选中、滚动目标行；
+   *   这是保留既有隐藏目标定位能力的显式导航，不触发空配置自动设置。右栏显示目标元素详情。
    */
   function handleRevealFromInspector(ref: ElementRef): void {
     const snap = snapshotRef.current;
@@ -1587,9 +1740,18 @@ export default function App({
     }
     if (settingsRef.current !== null) setSettingsState(null);
     // 先同步 Rail 层级，避免隐藏导航切到非当前 Rail 模式的类型时闪一帧错误模式。
-    setRailMode(isResourceBigType(snap.doc, ref.type) ? 'resource' : 'enum');
-    setActiveSubcategory(RESOURCE_ALL_KEY);
+    const targetIsResource = isResourceBigType(snap.doc, ref.type);
+    setRailMode(targetIsResource ? 'resource' : 'enum');
+    // 资源大类目标按实际有效分类定位：已归类的目标进入其真实小类，未分类（含值已失效）才进入「配置」。
+    // 枚举类型没有小类，照旧用「配置」占位（enum 模式下 Sidebar 不按小类过滤）。
+    const targetCategory = targetIsResource
+      ? resourceElementCategory(snap.doc, ref.type, ref.name)
+      : null;
+    setActiveSubcategory(targetCategory ?? RESOURCE_CONFIG_KEY);
     updateUI({ sidebarOpen: true, railOpen: true, activeType: ref.type });
+    resetConfigAutoOffer();
+    // 不在这里调用 offerEmptyConfigSettings：定位到真实小类不打开设置；未分类目标会让配置非空，
+    // 也不满足自动打开条件。手动点击大类进入空配置仍由 handleRailPrimary 等路径自动打开设置。
     replaceSelection([ref], []);
     setSidebarFocusVersion((version) => version + 1);
   }
@@ -1655,14 +1817,25 @@ export default function App({
       const ref = result.created?.[0] ?? newElementRef(snap, result.state, typeName);
       let working = result.state;
       const classifier = resourceClassifierFor(snap.doc, typeName);
+      // 只有选中真实小类时，新增元素才自动归入该小类；配置 / 未选中时保持未分类。
+      const targetCategory = activeSubKey;
       if (
         ref &&
         classifier &&
-        activeSubcategory &&
-        activeSubcategory !== RESOURCE_ALL_KEY &&
-        activeSubcategory !== RESOURCE_NONE_KEY
+        targetCategory &&
+        targetCategory !== RESOURCE_CONFIG_KEY
       ) {
-        working = setFieldValue(working, ref, classifier.fieldName, activeSubcategory).state;
+        working = setFieldValue(working, ref, classifier.fieldName, targetCategory).state;
+      } else if (ref && classifier && targetCategory === RESOURCE_CONFIG_KEY) {
+        // 在「配置」下添加的元素必须保持未分类：分类字段的默认值可能已被用户设成某个真实选项，
+        // 这里在提交前沿正常字段写入路径清空新元素的分类字段（其它字段保留各自默认值）。
+        // 多语言分类字段需清空每个已启用语言，否则切换显示语言后又会落回默认分类。
+        const categoryField = getField(type, classifier.fieldName);
+        const emptyCategory: unknown =
+          isLocalizedField(categoryField)
+            ? Object.fromEntries(fieldLanguageCodes(working.doc).map((code) => [code, '']))
+            : '';
+        working = setFieldValue(working, ref, classifier.fieldName, emptyCategory).state;
       }
       commitSnapshot(working);
       if (ref) {
@@ -2394,13 +2567,13 @@ export default function App({
     if (isResourceBigType(snapshot.doc, typeName)) {
       setRailMode('resource');
       const subs = resourceSubcategories(snapshot.doc, typeName);
-      // null 是「未选中任何小类」的合法状态，保持不高亮；只有已选中的小类失效才回退「全部」。
+      // null 是「未选中任何小类」的合法状态，保持不高亮；只有失效的非 null key 才回退「配置」。
       if (activeSubcategory !== null && !subs.some((entry) => entry.key === activeSubcategory)) {
-        setActiveSubcategory(RESOURCE_ALL_KEY);
+        setActiveSubcategory(RESOURCE_CONFIG_KEY);
       }
     } else if (getType(snapshot.doc, typeName)) {
       setRailMode('enum');
-      setActiveSubcategory(RESOURCE_ALL_KEY);
+      setActiveSubcategory(RESOURCE_CONFIG_KEY);
     }
   }, [snapshot.doc, snapshot.layout.ui.activeType, activeSubcategory]);
 
@@ -2443,24 +2616,81 @@ export default function App({
   const activeType =
     activeTypeCandidate && getType(snapshot.doc, activeTypeCandidate) ? activeTypeCandidate : null;
   const sidebarOpen = snapshot.layout.ui.sidebarOpen && Boolean(activeType);
-  // Rail 展开独立于 Sidebar：sidebarOpen=false 且 railOpen=true 时只露出分类 Rail。
-  const railExpanded = snapshot.layout.ui.railOpen === true || snapshot.layout.ui.sidebarOpen === true;
   const activeIsResource = isResourceBigType(snapshot.doc, activeType);
   const resourceSubs =
     activeIsResource && activeType ? resourceSubcategories(snapshot.doc, activeType) : [];
+  // 失效的非 null key 与渲染一致回退到固定的「配置」入口；null 仍是用户主动取消选中。
   const activeSubEntry = activeIsResource && activeSubcategory !== null
-    ? resourceSubs.find((entry) => entry.key === activeSubcategory) ?? resourceSubs[0]
+    ? resourceSubs.find((entry) => entry.key === activeSubcategory) ??
+      resourceSubs.find((entry) => entry.kind === 'config')
     : null;
   const activeSubKey = activeSubEntry?.key ?? null;
+  // Rail 展开独立于 Sidebar：sidebarOpen=false 且 railOpen=true 时只露出分类 Rail。
+  // 左栏收起（两个标记都不为 true）时保持常驻入口：自动配置设置只在左栏实际可见时出现，
+  // 绝不为了显示设置而展开或改写收起标记（否则会被 autosave 写回工程文件）。
+  const railExpanded = isLeftColumnVisible(snapshot.layout.ui);
   const activeClassifier = resourceClassifierFor(snapshot.doc, activeType);
   const sidebarSubcategory =
     activeIsResource && activeSubEntry && activeClassifier
       ? {
           key: activeSubEntry.key,
-          label: activeSubEntry.label,
+          label: activeSubEntry.kind === 'config' ? t(activeSubEntry.label) : activeSubEntry.label,
           editable: activeSubEntry.kind === 'sub',
         }
       : null;
+
+  // 配置为空时默认打开当前大类设置：显式导航在事件助手里已同步处理；这里处理数据驱动的情况
+  // （归类/删除最后一个未分类元素、撤销重做、外部改动、保存设置造成非空→空等）。
+  // 同一次空配置停留由 configAutoRef.handled 吸收，关闭设置后（含 StrictMode 的 effect 重放）
+  // 不会被再次弹开；只有重新进入配置或配置再次经历非空→空才重新获得自动打开资格。
+  // 左栏实际可见是前提：收起状态载入 / 重开的工程不产生设置、不改写 UI 标记、不触发写回。
+  useLayoutEffect(() => {
+    const flow = configAutoRef.current;
+    const contextKey =
+      activeIsResource && activeSubKey === RESOURCE_CONFIG_KEY ? activeType : null;
+    if (!contextKey) {
+      flow.key = null;
+      flow.empty = false;
+      flow.handled = false;
+      return;
+    }
+    const leftVisible = isLeftColumnVisible(snapshot.layout.ui);
+    if (!leftVisible) {
+      // 左栏收起的工程不记录本次观察，等用户主动展开左栏的导航再按新的进入处理。
+      // 自动设置若仍停留在一个已收起的左栏上，直接关闭；用户手动打开的字段设置（auto 非 true）不受影响。
+      if (settingsState?.auto === true && settingsState.typeName === contextKey) setSettingsState(null);
+      return;
+    }
+    const empty = configHasNoElements(snapshot.doc, contextKey);
+    if (flow.key !== contextKey) {
+      flow.key = contextKey;
+      flow.empty = empty;
+      flow.handled = false;
+    } else if (flow.empty !== empty) {
+      flow.empty = empty;
+      flow.handled = false;
+    }
+    if (!empty || flow.handled) return;
+    if (settingsState !== null) {
+      // 目标类型的编辑设置已在显示时，这次停留视为已处理；关闭后保持空态。
+      if (settingsState.mode === 'edit' && settingsState.typeName === contextKey) {
+        flow.handled = true;
+      }
+      return;
+    }
+    const auto = configAutoSettings(snapshot.doc, contextKey, RESOURCE_CONFIG_KEY, leftVisible);
+    if (!auto) return;
+    flow.handled = true;
+    setSettingsState(auto);
+  }, [
+    activeIsResource,
+    activeType,
+    activeSubKey,
+    snapshot.doc,
+    settingsState,
+    snapshot.layout.ui.railOpen,
+    snapshot.layout.ui.sidebarOpen,
+  ]);
   const visibleSet = new Set(activeType ? (activeSheet.visible[activeType] ?? []) : []);
   const activeTypeVisible = activeType ? isTypeVisibleOnSheet(activeSheet, activeType) : false;
   const primaryRef = selection.length ? selection[selection.length - 1] : null;
