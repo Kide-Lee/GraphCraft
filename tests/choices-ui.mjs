@@ -1608,6 +1608,291 @@ async function main() {
     });
   });
 
+  await section('隐藏引用目标：Inspector 查看卡片改为左栏定位与右栏详情', async () => {
+    const cardOf = (typeName, name) =>
+      page.locator(`[data-testid="element-card"][data-element-type="${typeName}"][data-element-name="${name}"]`);
+    const sidebarRowOf = (typeName, name) =>
+      page.locator(`[data-testid="sidebar-item"][data-element-type="${typeName}"][data-element-name="${name}"]`);
+    const inspectorName = () =>
+      page.locator('[data-testid="inspector"] [data-testid="element-name"]').innerText();
+    const sheetVisibleFile = (file, typeName, name, visible) => {
+      const sheet = file.editor.sheets.find((item) => item.name === '配方图');
+      if (!sheet || !Array.isArray(sheet.visible?.[typeName])) return false;
+      return sheet.visible[typeName].includes(name) === visible;
+    };
+
+    await check('元素自身隐藏：不改显隐，左栏切到所属类型、清搜索与小类并选中滚动目标行，右栏显示目标详情', async () => {
+      // 缩小窗口高度让 7 个建筑元素左栏列表真实溢出，验证滚动定位而非仅"行已在视口"。
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 560));
+      await page.waitForTimeout(250);
+      try {
+        await openTypeFromRail('配方');
+        await selectSidebarElement('配方', '机械组件装配');
+        // 到目标类型隐藏最后一个元素「装配中心」（类型仍可见）。
+        await openTypeFromRail('建筑');
+        const overflow = await page.evaluate(() => {
+          const list = document.querySelector('.sidebar-list');
+          return {
+            innerHeight: window.innerHeight,
+            scrollHeight: list?.scrollHeight ?? 0,
+            clientHeight: list?.clientHeight ?? 0,
+          };
+        });
+        assert.ok(
+          overflow.innerHeight <= 600 && overflow.scrollHeight > overflow.clientHeight + 20,
+          `测试窗口应让左栏列表真实溢出：${JSON.stringify(overflow)}`,
+        );
+        const hiddenRow = sidebarRowOf('建筑', '装配中心');
+        await hiddenRow.waitFor({ timeout: 5000 });
+        await hiddenRow.locator('[data-testid="sidebar-toggle-visible"]').click();
+        await waitFor(
+          async () =>
+            ((await hiddenRow.getAttribute('class')) ?? '').includes('is-hidden') &&
+            (await cardOf('建筑', '装配中心').count()) === 0,
+          '装配中心标记隐藏并从当前页画布移除',
+          5000,
+        );
+        await waitForFile(
+          (file) => sheetVisibleFile(file, '建筑', '装配中心', false),
+          '装配中心元素级隐藏写回存档',
+        );
+        // 左栏同时用小类 + 搜索遮挡目标行；选中仍是引用它的可见配方。
+        await page.locator('[data-testid="rail-subcategory"][data-subcategory-key="采集设施"]').click();
+        await waitFor(async () => (await page.locator('[data-testid="sidebar-item"]').count()) === 1, '小类筛选只留采集设施元素', 5000);
+        await page.locator('[data-testid="sidebar-search"]').fill('采矿机');
+        await waitFor(async () => (await hiddenRow.count()) === 0, '搜索与小类共同过滤掉装配中心行', 5000);
+        assert.equal((await inspectorName()).trim(), '机械组件装配', '右栏仍是引用它的配方');
+        const field = inspectorField('生产建筑');
+        await field.waitFor({ timeout: 5000 });
+        await field.locator('[data-testid="field-reveal"]').click();
+        // 左栏切到建筑（原类型），清搜索/小类后目标行出现并被选中，列表内部必须真正滚动。
+        await waitFor(
+          async () =>
+            (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '建筑' &&
+            (await page.locator('[data-testid="sidebar-search"]').inputValue()) === '',
+          '左栏定位到建筑并清空搜索',
+          5000,
+        );
+        await waitFor(
+          async () =>
+            (await hiddenRow.count()) === 1 &&
+            ((await hiddenRow.getAttribute('class')) ?? '').includes('is-selected') &&
+            (await page.evaluate(() => {
+              const list = document.querySelector('.sidebar-list');
+              const row = document.querySelector(
+                '[data-testid="sidebar-item"][data-element-type="建筑"][data-element-name="装配中心"]',
+              );
+              if (!list || !row) return false;
+              const lb = list.getBoundingClientRect();
+              const rb = row.getBoundingClientRect();
+              return list.scrollTop > 0 && rb.top >= lb.top - 2 && rb.bottom <= lb.bottom + 2;
+            })),
+          '装配中心行出现、被选中并滚入左栏列表可见区',
+          5000,
+        );
+        const scrollState = await page.evaluate(() => {
+          const list = document.querySelector('.sidebar-list');
+          const sidebar = document.querySelector('.recipe-sidebar');
+          const row = document.querySelector(
+            '[data-testid="sidebar-item"][data-element-type="建筑"][data-element-name="装配中心"]',
+          );
+          const lb = list?.getBoundingClientRect();
+          const rb = row?.getBoundingClientRect();
+          return {
+            listScrollTop: list?.scrollTop ?? -1,
+            sidebarScrollTop: sidebar?.scrollTop ?? -1,
+            windowScrollY: window.scrollY,
+            rowVisible: Boolean(lb && rb && rb.top >= lb.top - 2 && rb.bottom <= lb.bottom + 2),
+          };
+        });
+        assert.ok(scrollState.listScrollTop > 0, `左栏内部列表应实际滚动，实际 scrollTop=${scrollState.listScrollTop}`);
+        assert.ok(scrollState.rowVisible, '目标行应在列表可见区域内');
+        assert.equal(scrollState.windowScrollY, 0, '定位不应滚动整页');
+        assert.equal(scrollState.sidebarScrollTop, 0, '定位不应滚动整个侧栏容器');
+        assert.equal(
+          await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="all"]').getAttribute('aria-pressed'),
+          'true',
+          '定位时小类过滤重置为「全部」',
+        );
+        // 目标本身与类型都没有被 reveal 改成可见；卡片不会出现在画布。
+        assert.equal(await cardOf('建筑', '装配中心').count(), 0, '隐藏元素不得被 reveal 显示到画布');
+        assert.ok(((await hiddenRow.getAttribute('class')) ?? '').includes('is-hidden'));
+        assert.equal(
+          await hiddenRow.locator('[data-testid="sidebar-toggle-visible"]').getAttribute('aria-pressed'),
+          'false',
+          '目标行仍标记为未显示',
+        );
+        assert.equal(
+          await page.locator('[data-testid="sidebar-toggle-type-visible"]').getAttribute('aria-pressed'),
+          'true',
+          '元素隐藏场景下类型本身仍保持显示',
+        );
+        assert.equal((await inspectorName()).trim(), '装配中心', '右栏切换为目标元素详情');
+        assert.equal(
+          await page.locator('[data-testid="inspector-toggle-visible"]').getAttribute('aria-pressed'),
+          'false',
+          '右栏详情确认目标卡片当前页为隐藏状态',
+        );
+        assert.equal(
+          await page.locator('[data-testid="inspector-toggle-visible"]').getAttribute('aria-label'),
+          '在当前页显示这张卡片',
+        );
+        const file = await storedFile();
+        assert.ok(sheetVisibleFile(file, '建筑', '装配中心', false), 'reveal 不得改写元素隐藏状态');
+
+        // token 消费语义：手动复位滚动并重挂 Sidebar 后，已消费的定位不应再次自动滚到目标行。
+        await page.evaluate(() => {
+          const list = document.querySelector('.sidebar-list');
+          if (list) list.scrollTop = 0;
+        });
+        await page.locator('[data-testid="rail-back"]').click();
+        await page.locator('[data-testid="sidebar"]').waitFor({ state: 'detached', timeout: 3000 });
+        await page.locator('[data-testid="rail-kind"][data-rail-kind="建筑"]').click();
+        await page.locator('[data-testid="sidebar"]').waitFor({ timeout: 5000 });
+        await waitFor(
+          async () => ((await hiddenRow.getAttribute('class')) ?? '').includes('is-selected'),
+          '重挂后装配中心仍为选中行',
+          5000,
+        );
+        await page.waitForTimeout(200);
+        assert.equal(
+          await page.evaluate(() => document.querySelector('.sidebar-list')?.scrollTop ?? -1),
+          0,
+          '已消费 token 不应在 Sidebar 重挂时再次自动滚动',
+        );
+
+        // 重复点击同一引用目标（token 0→1）仍能再次定位并滚动。
+        await openTypeFromRail('配方');
+        await selectSidebarElement('配方', '机械组件装配');
+        await page.evaluate(() => {
+          const list = document.querySelector('.sidebar-list');
+          if (list) list.scrollTop = 0;
+        });
+        const repeatField = inspectorField('生产建筑');
+        await repeatField.waitFor({ timeout: 5000 });
+        await repeatField.locator('[data-testid="field-reveal"]').click();
+        await waitFor(
+          async () =>
+            (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '建筑' &&
+            (await hiddenRow.count()) === 1 &&
+            ((await hiddenRow.getAttribute('class')) ?? '').includes('is-selected') &&
+            (await page.evaluate(() => (document.querySelector('.sidebar-list')?.scrollTop ?? 0) > 0)),
+          '重复点击引用仍选中并滚动目标行',
+          5000,
+        );
+        assert.equal((await inspectorName()).trim(), '装配中心');
+        assert.equal(await cardOf('建筑', '装配中心').count(), 0, '重复定位仍不显示隐藏卡片');
+      } finally {
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900));
+        await page.waitForTimeout(250);
+      }
+    });
+
+    await check('目标所属类型整体隐藏：类型保持隐藏且卡片不出现，左栏切到该类型选中目标、右栏显示详情', async () => {
+      await openTypeFromRail('科技');
+      const typeEye = page.locator('[data-testid="sidebar-toggle-type-visible"]');
+      await typeEye.click();
+      await waitFor(
+        async () =>
+          (await typeEye.getAttribute('aria-pressed')) === 'false' &&
+          (await page.locator('[data-testid="element-card"][data-element-type="科技"]').count()) === 0,
+        '科技类型在当前页隐藏',
+        5000,
+      );
+      await waitForFile((file) => {
+        const sheet = file.editor.sheets.find((item) => item.name === '配方图');
+        return Array.isArray(sheet?.hiddenTypes) && sheet.hiddenTypes.includes('科技');
+      }, '科技类型隐藏写回存档');
+      await openTypeFromRail('配方');
+      await selectSidebarElement('配方', '机械组件装配');
+      // 收起左栏（Sidebar 卸载）后点击引用：仍应打开左栏并在挂载后完成定位。
+      await page.locator('[data-testid="rail-back"]').click();
+      await page.locator('[data-testid="sidebar"]').waitFor({ state: 'detached', timeout: 3000 });
+      const field = inspectorField('所需科技');
+      await field.waitFor({ timeout: 5000 });
+      await field.locator('[data-testid="field-reveal"]').click();
+      await waitFor(
+        async () => (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '科技',
+        '左栏切到隐藏的科技类型',
+        5000,
+      );
+      const row = sidebarRowOf('科技', '精密装配');
+      await waitFor(
+        async () => (await row.count()) === 1 && ((await row.getAttribute('class')) ?? '').includes('is-selected'),
+        '精密装配行在左栏被选中',
+        5000,
+      );
+      assert.equal((await inspectorName()).trim(), '精密装配', '右栏显示隐藏类型中的目标详情');
+      assert.equal(
+        await page.locator('[data-testid="sidebar-toggle-type-visible"]').getAttribute('aria-pressed'),
+        'false',
+        '目标类型仍保持隐藏',
+      );
+      assert.equal(
+        await page.locator('[data-testid="element-card"][data-element-type="科技"]').count(),
+        0,
+        '隐藏类型中的卡片不得被 reveal 显示到画布',
+      );
+      assert.equal(
+        await page.locator('[data-testid="inspector-toggle-visible"]').getAttribute('aria-pressed'),
+        'false',
+      );
+      const file = await storedFile();
+      const sheet = file.editor.sheets.find((item) => item.name === '配方图');
+      assert.ok(Array.isArray(sheet?.hiddenTypes) && sheet.hiddenTypes.includes('科技'), '隐藏类型标记未被 reveal 改写');
+    });
+
+    await check('目标可见：引用按钮仍走原画布 reveal（选中并居中卡片），不改左栏类型', async () => {
+      await openTypeFromRail('配方');
+      await selectSidebarElement('配方', '齿轮加工');
+      const target = cardOf('建筑', '组装机');
+      assert.equal(await target.count(), 1, '可见目标卡片应已在画布上');
+      const field = inspectorField('生产建筑');
+      await field.waitFor({ timeout: 5000 });
+      await field.locator('[data-testid="field-reveal"]').click();
+      await waitFor(
+        async () => ((await target.getAttribute('class')) ?? '').includes('is-selected'),
+        '可见目标卡片在画布上被选中',
+        5000,
+      );
+      assert.equal((await inspectorName()).trim(), '组装机');
+      assert.equal(
+        await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type'),
+        '配方',
+        '可见目标保持原有行为：不切换左栏类型',
+      );
+      const layout = await page.evaluate(() => {
+        const card = document.querySelector(
+          '[data-testid="element-card"][data-element-type="建筑"][data-element-name="组装机"]',
+        );
+        const sidebar = document.querySelector('.recipe-sidebar')?.getBoundingClientRect();
+        const dock = document.querySelector('[data-testid="inspector-dock"]')?.getBoundingClientRect();
+        const topbar = document.querySelector('.topbar')?.getBoundingClientRect();
+        const bottomBar = document.querySelector('.bottom-bar')?.getBoundingClientRect();
+        if (!card || !sidebar || !dock || !topbar || !bottomBar) return null;
+        const rect = card.getBoundingClientRect();
+        const left = sidebar.right + 12;
+        const right = dock.left - 12;
+        const top = topbar.bottom + 12;
+        const bottomEdge = bottomBar.top - 12;
+        return {
+          cardX: rect.left + rect.width / 2,
+          cardY: rect.top + rect.height / 2,
+          areaX: (left + right) / 2,
+          areaY: (top + bottomEdge) / 2,
+          width: right - left,
+          height: bottomEdge - top,
+        };
+      });
+      assert.ok(layout, '应能读取卡片与可用画布区域');
+      assert.ok(
+        Math.abs(layout.cardX - layout.areaX) < 24 && Math.abs(layout.cardY - layout.areaY) < 24,
+        `可见目标应居中到画布可用区域，实际卡片中心(${layout.cardX}, ${layout.cardY}) 区域中心(${layout.areaX}, ${layout.areaY})`,
+      );
+      assert.equal(await cardOf('建筑', '装配中心').count(), 0, '无关的隐藏元素保持隐藏');
+    });
+  });
+
   await app.close();
   app = null;
   assert.equal(pageErrors.length, 0, `渲染进程不应有未捕获错误：${pageErrors.join(' | ')}`);

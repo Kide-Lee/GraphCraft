@@ -9,6 +9,8 @@
  * 4. 运行中带 alpha.json 再启动第二实例 → 原窗口切回 alpha；
  * 5. 第二实例传入非法 JSON 启动文件 → 提示打开失败、保持 alpha 与旧绑定不被破坏；
  * 6. 关闭后不带参数重启 → 恢复上次的 alpha。
+ * 7. 多段扩展名 general.graph.json → 顶栏 general.graph + .json，标题 / Toast 用 general.graph；
+ *    切回示例工程后恢复 doc.name 标题。
  *
  * 运行前需 `npm run build`。结束后清理子进程、userData 与临时工程文件。
  */
@@ -89,6 +91,7 @@ const tempDir = fs.mkdtempSync(path.join(root, '.tmp', 'open-launch-'));
 const userDataDir = path.join(tempDir, 'user-data');
 const alphaPath = path.join(tempDir, 'alpha.json');
 const betaPath = path.join(tempDir, 'beta.json');
+const generalPath = path.join(tempDir, 'general.graph.json');
 const brokenPath = path.join(tempDir, 'broken.json');
 // 显式构造并写出，避免依赖对象键顺序。
 {
@@ -96,11 +99,14 @@ const brokenPath = path.join(tempDir, 'broken.json');
   fs.writeFileSync(alphaPath, serializeMod.serializeProject(alpha.snapshot, alpha.view, true));
   const beta = buildProject({ docName: 'Beta 蓝图', sheetName: 'Beta 页', typeName: '乙型', elementName: '乙一', value: 22 });
   fs.writeFileSync(betaPath, serializeMod.serializeProject(beta.snapshot, beta.view, true));
+  const general = buildProject({ docName: '多层扩展名测试', sheetName: 'General 页', typeName: '通用型', elementName: '通一', value: 33 });
+  fs.writeFileSync(generalPath, serializeMod.serializeProject(general.snapshot, general.view, true));
   fs.writeFileSync(brokenPath, '{"name":"坏工程", 这不是合法 JSON');
 }
 
-const ALPHA = { filePath: alphaPath, docName: 'Alpha 计划', sheetName: 'Alpha 页', typeName: '甲型', elementName: '甲一', otherType: '乙型', value: 11 };
-const BETA = { filePath: betaPath, docName: 'Beta 蓝图', sheetName: 'Beta 页', typeName: '乙型', elementName: '乙一', otherType: '甲型', value: 22 };
+const ALPHA = { filePath: alphaPath, docName: 'Alpha 计划', titleName: 'alpha', sheetName: 'Alpha 页', typeName: '甲型', elementName: '甲一', otherType: '乙型', value: 11 };
+const BETA = { filePath: betaPath, docName: 'Beta 蓝图', titleName: 'beta', sheetName: 'Beta 页', typeName: '乙型', elementName: '乙一', otherType: '甲型', value: 22 };
+const GENERAL = { filePath: generalPath, docName: '多层扩展名测试', titleName: 'general.graph', sheetName: 'General 页', typeName: '通用型', elementName: '通一', otherType: '甲型', value: 33 };
 
 const activeChildren = new Set();
 const results = [];
@@ -149,6 +155,8 @@ async function snapshotState(targetPage) {
     const sheets = file && file.editor && Array.isArray(file.editor.sheets) ? file.editor.sheets : [];
     return {
       title: document.querySelector('.project-name-text')?.textContent?.trim() ?? '',
+      suffix: document.querySelector('.filename-suffix')?.textContent?.trim() ?? '',
+      documentTitle: document.title,
       fileName: file?.name ?? null,
       projectPath: record?.projectPath ?? null,
       typeKeys: file && file.types && typeof file.types === 'object' ? Object.keys(file.types) : [],
@@ -163,7 +171,10 @@ async function waitForProject(expected, timeoutMs = 18000) {
   let last = null;
   await waitFor(async () => {
     last = await snapshotState(page);
-    if (!last || last.title !== expected.docName || last.fileName !== expected.docName) return false;
+    if (!last || last.title !== expected.titleName) return false;
+    if (last.documentTitle !== `${expected.titleName} · GraphCraft`) return false;
+    if (last.suffix !== '.json') return false;
+    if (last.fileName !== expected.docName) return false;
     if (!samePath(last.projectPath, expected.filePath)) return false;
     if (!last.typeKeys.includes(expected.typeName)) return false;
     if (last.typeKeys.includes(expected.otherType)) return false;
@@ -174,7 +185,7 @@ async function waitForProject(expected, timeoutMs = 18000) {
       note === `来自 ${expected.docName}` ||
       (note && typeof note === 'object' && note['zh-CN'] === `来自 ${expected.docName}`);
     return Boolean(element && noteOk && element['数量'] === expected.value);
-  }, `打开 ${expected.docName}（${path.basename(expected.filePath)}）`, timeoutMs);
+  }, `打开 ${expected.titleName}（${path.basename(expected.filePath)} / doc.name=${expected.docName}）`, timeoutMs);
   return last;
 }
 
@@ -234,6 +245,10 @@ try {
     return state.projectPath === null && state.hasSampleRecipe === true;
   }, '应用内打开示例并写入本地存档（projectPath=null）', 12000);
   await page.waitForTimeout(900); // 等自动保存/localStorage 稳定
+  const sampleState = await snapshotState(page);
+  assert.equal(sampleState.title, '精密装配 · 示例');
+  assert.equal(sampleState.suffix, '.json');
+  assert.equal(sampleState.documentTitle, '精密装配 · 示例 · GraphCraft');
   results.push({ name: '预置：应用内打开示例文件（projectPath=null）', ok: true });
   console.log('  ✓ 预置：应用内打开示例文件（projectPath=null），More 菜单含「打开工程文件…」');
   await app.close();
@@ -265,6 +280,35 @@ try {
   results.push({ name: '第二实例 beta 在原窗口切换并保持单窗口', ok: true });
   console.log(`  ✓ 第二实例 beta：原窗口切到 title=${betaState.title} projectPath=${betaState.projectPath}，窗口数=1`);
 
+  /* 2.5 多段扩展名 general.graph.json：只去掉末尾 .json，保留 general.graph 干名；再切回示例恢复 doc.name 标题。 */
+  currentStage = '第二实例 general.graph.json（多段扩展名）';
+  await runSecondInstance(generalPath);
+  await toastIncludes('已打开「general.graph」', '多段扩展名打开 toast 应使用实际文件干名');
+  const generalState = await waitForProject(GENERAL);
+  assert.equal(generalState.title, 'general.graph', '顶栏应显示 general.graph，不是 general.graph.json 或 doc.name');
+  assert.equal(generalState.suffix, '.json');
+  assert.equal(generalState.documentTitle, 'general.graph · GraphCraft');
+  assert.equal(generalState.fileName, GENERAL.docName, 'JSON 内部 doc.name 不得被文件名改写');
+  assert.equal(await windowCount(), 1);
+  results.push({ name: '多段扩展名 general.graph.json 标题 / Toast 正确且内部 name 不变', ok: true });
+  console.log(`  ✓ 多段扩展名 general.graph.json：title=${generalState.title} + suffix=${generalState.suffix}，内部 name=${generalState.fileName}`);
+
+  currentStage = '切回示例工程恢复 doc.name 标题';
+  await page.locator('[aria-label="更多操作"]').click();
+  await page.locator('.topbar-menu-from-left').waitFor({ timeout: 5000 });
+  await page.getByRole('menuitem', { name: /打开示例文件/ }).click();
+  await waitFor(async () => {
+    const state = await snapshotState(page);
+    return state.projectPath === null && state.hasSampleRecipe === true && state.title === '精密装配 · 示例';
+  }, '切回示例工程并恢复 projectPath=null / doc.name 标题', 12000);
+  const sampleAgain = await snapshotState(page);
+  assert.equal(sampleAgain.title, '精密装配 · 示例');
+  assert.equal(sampleAgain.suffix, '.json');
+  assert.equal(sampleAgain.documentTitle, '精密装配 · 示例 · GraphCraft');
+  assert.equal(sampleAgain.fileName, '精密装配 · 示例');
+  results.push({ name: '切回示例工程恢复 doc.name 标题与 .json 后缀', ok: true });
+  console.log('  ✓ 切回示例工程：projectPath=null，标题恢复为精密装配 · 示例');
+
   /* 3. 再次第二实例带 alpha.json：按序回到 alpha。 */
   currentStage = '第二实例 alpha.json';
   await runSecondInstance(alphaPath);
@@ -279,7 +323,8 @@ try {
   await toastIncludes('打开失败', '非法启动文件应提示打开失败');
   await sleep(500);
   const afterBroken = await snapshotState(page);
-  assert.equal(afterBroken.title, ALPHA.docName, '非法启动文件失败后应保持当前 alpha');
+  assert.equal(afterBroken.title, ALPHA.titleName, '非法启动文件失败后应保持当前 alpha');
+  assert.equal(afterBroken.documentTitle, `${ALPHA.titleName} · GraphCraft`);
   assert.equal(afterBroken.fileName, ALPHA.docName);
   assert.equal(samePath(afterBroken.projectPath, alphaPath), true, '非法启动文件失败后 projectPath 应仍为 alpha');
   assert.equal(afterBroken.types?.['甲型']?.['甲一']?.['数量'], ALPHA.value);
@@ -291,12 +336,13 @@ try {
     `非法启动文件 broken.json 不得写入 authorized-files.json：${JSON.stringify(authAfterBroken)}`,
   );
   assert.equal(
-    authAfterBroken.every((item) => samePath(item, alphaPath) || samePath(item, betaPath)),
+    authAfterBroken.every((item) => samePath(item, alphaPath) || samePath(item, betaPath) || samePath(item, generalPath)),
     true,
     `授权列表不应带出其他不相关路径：${JSON.stringify(authAfterBroken)}`,
   );
   assert.equal(authAfterBroken.some((item) => samePath(item, alphaPath)), true);
   assert.equal(authAfterBroken.some((item) => samePath(item, betaPath)), true);
+  assert.equal(authAfterBroken.some((item) => samePath(item, generalPath)), true);
   results.push({ name: '非法启动文件失败提示且保持当前工程/绑定', ok: true });
   console.log(`  ✓ 非法启动 JSON：提示打开失败，当前 alpha / projectPath 保持不变；authorized-files 仅含合法路径 ${JSON.stringify(authAfterBroken.map((item) => path.basename(item)))}`);
 

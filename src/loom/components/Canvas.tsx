@@ -46,7 +46,7 @@ import {
   type ArrowGeometry,
 } from '../geometry';
 import { describeEdge, edgeStringHash, type EdgePresentation } from '../edgePresentation';
-import { getType } from '../schema';
+import { cardElementColor, getType } from '../schema';
 import { useT } from '../i18n';
 import { CreateMenu } from './CreateMenu';
 import { ElementCard } from './ElementCard';
@@ -299,6 +299,7 @@ interface CollapsedIndicatorView {
   key: string;
   holder: ElementRef;
   targets: ElementRef[];
+  color: string;
   angle: number;
   arrowX: number;
   arrowY: number;
@@ -648,6 +649,7 @@ export function Canvas({
         key,
         holder: entry.holder,
         targets: entry.targets,
+        color: cardElementColor(typeByName.get(entry.holder.type), entry.holder.name),
         angle: arrowAngle,
         arrowX: hx + dirX * arrowDistance,
         arrowY: hy + dirY * arrowDistance,
@@ -1659,7 +1661,7 @@ export function Canvas({
                   {/* 透明宽命中带：点选连线，选中后由 Canvas 的键盘处理 Delete 删除。 */}
                   <path
                     className="loom-arrow-hit edge-hit"
-                    d={view.geometry.path}
+                    d={view.geometry.hitPath ?? view.geometry.path}
                     fill="none"
                     stroke="transparent"
                     strokeWidth={18}
@@ -1836,6 +1838,7 @@ export function Canvas({
             data-testid="collapsed-indicator"
             data-holder-type={indicator.holder.type}
             data-holder-name={indicator.holder.name}
+            style={{ '--collapsed-color': indicator.color } as CSSProperties}
           >
             <span
               className="collapsed-arrow"

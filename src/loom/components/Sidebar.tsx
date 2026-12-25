@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Icon, type IconName } from '../Icon';
 import {
   BUILDING_TYPE,
@@ -48,6 +48,13 @@ export interface SidebarProps {
   onDeleteSubcategory?: () => void;
   /** 工程目录（用于解析 file 来源的类型图标 / 元素图标）；缺省 ''。 */
   projectDir?: string;
+  /**
+   * 外部定位 token（隐藏引用目标导航时由 App 递增）：变化时清空本地搜索，
+  * 并在目标行渲染后把它滚入视口；普通选中 / 切换类型不递增。
+   */
+  focusVersion?: number;
+  /** 本次定位 token 已被消费（滚动完成或确认目标行不存在）；App 据此清零 token。 */
+  onFocusHandled?(): void;
   onClose(): void;
 }
 
@@ -108,11 +115,15 @@ export function Sidebar({
   onRenameSubcategory,
   onDeleteSubcategory,
   projectDir = '',
+  focusVersion = 0,
+  onFocusHandled,
   onClose,
 }: SidebarProps) {
   const t = useT();
   const noFieldsLabel = t('无字段');
   const [query, setQuery] = useState('');
+  const [pendingFocus, setPendingFocus] = useState(0);
+  const selectedRowRef = useRef<HTMLDivElement | null>(null);
   const [editingSub, setEditingSub] = useState(false);
   const [subDraft, setSubDraft] = useState('');
   const [subError, setSubError] = useState<string | null>(null);
@@ -170,6 +181,41 @@ export function Sidebar({
     ? rows.filter((row) => row.searchText.includes(normalizedQuery))
     : rows;
   const total = rows.length;
+
+  // 隐藏引用目标导航：清空本地搜索，等目标行真正出现在列表里再滚入视口。
+  useEffect(() => {
+    if (focusVersion <= 0) return;
+    setQuery('');
+    setPendingFocus(focusVersion);
+  }, [focusVersion]);
+
+  useEffect(() => {
+    if (pendingFocus <= 0 || pendingFocus !== focusVersion) return;
+    if (query !== '') return;
+    const row = selectedRowRef.current;
+    if (row) {
+      row.scrollIntoView({ block: 'nearest' });
+      setPendingFocus(0);
+      onFocusHandled?.();
+      return;
+    }
+    // 目标行确实不存在（元素已删除 / 选中项不属于当前类型）也消费 token，
+    // 避免以后 Sidebar 重挂时再次清搜索或滚动。
+    const targetExists =
+      selected !== null && selected.type === typeName && Boolean(type?.elements[selected.name]);
+    if (targetExists) return;
+    setPendingFocus(0);
+    onFocusHandled?.();
+  }, [
+    pendingFocus,
+    focusVersion,
+    query,
+    selected,
+    typeName,
+    type,
+    filteredRows,
+    onFocusHandled,
+  ]);
 
   function beginSubRename(): void {
     if (!subcategory?.editable || !onRenameSubcategory) return;
@@ -358,6 +404,7 @@ export function Sidebar({
             return (
               <div
                 key={row.name}
+                ref={isSelected ? selectedRowRef : undefined}
                 className={`sidebar-item${isSelected ? ' is-selected' : ''}${
                   hidden ? ' is-hidden' : ''
                 }`}

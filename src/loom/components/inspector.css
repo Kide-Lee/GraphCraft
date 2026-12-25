@@ -107,20 +107,34 @@
   gap: 4px;
 }
 
+/* 输入框内左右各一枚步进按钮（左 − / 右 +）：输入文字两侧对称内缩。
+   按钮距容器边 4px、宽 24px；内边距 32px 自 1px 边框内侧起算，
+   文字与按钮净距 = 1 + 32 - (4 + 24) = 5px；内容宽 = 输入框宽 - 66px。 */
 .input-suffix.stepper.loom-stepper > .input {
-  padding: 0 31px 0 10px;
+  padding: 0 32px;
   font-variant-numeric: tabular-nums;
 }
 
+/* 覆盖 styles.css 的右侧纵向按钮组：撑满整行、横向两端对齐、垂直居中；
+   按钮组本身不拦截指针事件（只有按钮可点），避免遮住输入框本体。 */
 .loom-stepper .stepper-buttons {
-  right: 3px;
-  gap: 1px;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  transform: none;
+  pointer-events: none;
 }
 
 .loom-stepper .stepper-btn {
-  width: 20px;
-  height: 15px;
-  border-radius: 4px;
+  width: 24px;
+  height: 28px;
+  border-radius: 7px;
+  pointer-events: auto;
 }
 
 .loom-stepper .stepper-btn::before {
@@ -130,6 +144,22 @@
 .loom-stepper .stepper-btn:disabled {
   opacity: 0.32;
   cursor: default;
+}
+
+/* 字典行值列窄（352px 检查器下输入框约 110px）：同样的左右按钮收紧为
+   2px 边距 + 22px 宽 + 26px 内边距，按钮仍为 22×28 可点击区。
+   文字与按钮净距 = 1 + 26 - (2 + 22) = 3px；内容宽 = 输入框宽 - 54px
+   （约 55.8px），可完整显示 -999999（约 47.3px）。 */
+.loom-dict-row .input-suffix.stepper.loom-stepper > .input {
+  padding: 0 26px;
+}
+
+.loom-dict-row .loom-stepper .stepper-buttons {
+  padding: 0 2px;
+}
+
+.loom-dict-row .loom-stepper .stepper-btn {
+  width: 22px;
 }
 
 /* ── 小数滑动条 ───────────────────────────────────────────── */
@@ -848,6 +878,12 @@ html[data-theme='light'] .loom-file-status.is-error i {
 .loom-dict-row .loom-reveal-btn span,
 .loom-enum.is-compact .loom-reveal-btn span {
   display: none;
+}
+
+/* 紧凑按钮只余图标时，箭头斜向右上，暗示「打开卡片」而非「前往下一项」。 */
+.loom-dict-row .loom-reveal-btn svg,
+.loom-enum.is-compact .loom-reveal-btn svg {
+  transform: rotate(-45deg);
 }
 
 .loom-dict-row {

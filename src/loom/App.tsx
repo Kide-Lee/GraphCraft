@@ -96,6 +96,7 @@ import {
 } from './resource';
 import { applyTheme, resolveInitialTheme, saveTheme, type Theme } from './theme';
 import { TopBar } from './components/TopBar';
+import { resolveProjectFileLabel } from './projectFileLabel';
 import { Canvas } from './components/Canvas';
 import { EdgeInspector } from './components/EdgeInspector';
 import { Rail, type RailMode } from './components/Rail';
@@ -317,6 +318,8 @@ export default function App({
   selectedArrowRef.current = selectedArrowId;
   // null 表示当前没有选中的小类（取消选中后清除 Rail 高亮，但仍停留在分类菜单）。
   const [activeSubcategory, setActiveSubcategory] = useState<string | null>(RESOURCE_ALL_KEY);
+  /** 隐藏引用目标导航到左栏时递增；Sidebar 据此清搜索并把选中行滚入视口。 */
+  const [sidebarFocusVersion, setSidebarFocusVersion] = useState(0);
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
   const [languageSettingsOpen, setLanguageSettingsOpen] = useState(false);
   const [editLanguage, setEditLanguage] = useState<string | null>(null);
@@ -872,8 +875,10 @@ export default function App({
       const committed = await api.commitBind(staged.stageId);
       if (!committed || committed.ok !== true) throw new Error(committed?.error || '无法绑定工程文件');
       stageId = null;
-      resetToProject(imported, committed.path ?? staged.path ?? filePath, true);
-      showToast(t('已打开「{name}」', { name: imported.snapshot.doc.name }), { tone: 'success' });
+      const boundPath = committed.path ?? staged.path ?? filePath;
+      resetToProject(imported, boundPath, true);
+      const label = resolveProjectFileLabel(boundPath, imported.snapshot.doc.name);
+      showToast(t('已打开「{name}」', { name: label.titleName }), { tone: 'success' });
       return true;
     } catch (error) {
       if (stageId) {
@@ -1563,6 +1568,30 @@ export default function App({
     replaceSelection([ref], []);
     const rect = elementRect(sheetFor(working, activeId), type, ref.name);
     if (rect) centerOnRect(rect, true);
+  }
+
+  /**
+   * Inspector 引用按钮的「查看卡片」：
+   * - 目标在当前页可见：沿用画布 reveal（选中并居中卡片）；
+   * - 目标因类型或元素被隐藏：不改任何显隐 / 位置，只打开左栏切到所属类型、
+   *   清掉小类与搜索过滤并选中目标行，右栏显示目标元素详情。
+   */
+  function handleRevealFromInspector(ref: ElementRef): void {
+    const snap = snapshotRef.current;
+    const type = getType(snap.doc, ref.type);
+    if (!type || !getElement(snap.doc, ref)) return;
+    const sheet = sheetFor(snap, currentActiveSheetId());
+    if (isVisibleOnSheet(sheet, ref)) {
+      handleRevealElement(ref);
+      return;
+    }
+    if (settingsRef.current !== null) setSettingsState(null);
+    // 先同步 Rail 层级，避免隐藏导航切到非当前 Rail 模式的类型时闪一帧错误模式。
+    setRailMode(isResourceBigType(snap.doc, ref.type) ? 'resource' : 'enum');
+    setActiveSubcategory(RESOURCE_ALL_KEY);
+    updateUI({ sidebarOpen: true, railOpen: true, activeType: ref.type });
+    replaceSelection([ref], []);
+    setSidebarFocusVersion((version) => version + 1);
   }
 
   /** 双击卡片：只把该元素从当前页的显示列表移出（位置 / 数据 / 其它页不受影响）。 */
@@ -2293,10 +2322,11 @@ export default function App({
   }, []);
 
   useEffect(() => {
-    const name = snapshot.doc.name.trim() || t('未命名工程');
+    const fallback = snapshot.doc.name.trim() || t('未命名工程');
+    const name = resolveProjectFileLabel(projectPath, fallback).titleName.trim() || t('未命名工程');
     document.title = `${name} · GraphCraft`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.doc.name, snapshot.doc.localization?.displayLanguage]);
+  }, [snapshot.doc.name, snapshot.doc.localization?.displayLanguage, projectPath]);
 
   // 视图与快照里的标签页保持同步（撤销 / 重做也可能增删标签页）。
   useEffect(() => {
@@ -2459,6 +2489,10 @@ export default function App({
   const allHidden = !hasVisibleContent && docHasElements;
   const projectDir = projectPath ? dirnamePath(projectPath) : defaultProjectDir;
   const projectSaved = projectPath !== null;
+  const projectFileLabel = resolveProjectFileLabel(
+    projectPath,
+    snapshot.doc.name.trim() || t('未命名工程'),
+  );
 
   // 被删除 / 隐藏 / 撤销 / 切页后箭头不存在，或元素 / 表格选择出现时，自动关闭连线选择。
   useEffect(() => {
@@ -2481,7 +2515,8 @@ export default function App({
       }`}
     >
       <TopBar
-        fileName={snapshot.doc.name}
+        fileName={projectFileLabel.fileName}
+        fileSuffix={projectFileLabel.suffix}
         saveStatus={saveState.status}
         savedAt={saveState.at}
         theme={theme}
@@ -2594,6 +2629,8 @@ export default function App({
         <Sidebar
           doc={snapshot.doc}
           projectDir={projectDir}
+          focusVersion={sidebarFocusVersion}
+          onFocusHandled={() => setSidebarFocusVersion(0)}
           typeName={activeType}
           visible={visibleSet}
           typeVisible={activeTypeVisible}
@@ -2693,7 +2730,7 @@ export default function App({
                   exitComparison
                   onCommitFieldValue={handleInspectorFieldValue}
                   onRename={handleRenameElement}
-                  onRevealElement={handleRevealElement}
+                  onRevealElement={handleRevealFromInspector}
                   onLanguageChange={handleSelectReferenceLanguage}
                   onClose={handleComparisonClose}
                   onSetElementIcon={handleSetElementIcon}
@@ -2712,7 +2749,7 @@ export default function App({
                   onRename={handleRenameElement}
                   onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}
                   onDelete={() => deleteRefs([primaryRef])}
-                  onRevealElement={handleRevealElement}
+                  onRevealElement={handleRevealFromInspector}
                   onClose={handleComparisonClose}
                   onSetElementIcon={handleSetElementIcon}
                 />
@@ -2731,7 +2768,7 @@ export default function App({
                 onRename={handleRenameElement}
                 onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}
                 onDelete={() => deleteRefs([primaryRef])}
-                onRevealElement={handleRevealElement}
+                onRevealElement={handleRevealFromInspector}
                 onClose={clearSelectionUI}
                 onSetElementIcon={handleSetElementIcon}
               />

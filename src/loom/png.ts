@@ -542,21 +542,19 @@ function drawArrow(ctx: CanvasRenderingContext2D, geometry: ArrowGeometry, color
   ctx.lineJoin = 'round';
   ctx.stroke(new Path2D(geometry.path));
 
-  const angle = Number.isFinite(geometry.endAngle) ? geometry.endAngle : 0;
-  const tipX = geometry.end.x;
-  const tipY = geometry.end.y;
-  const length = 10;
-  const half = 4.6;
-  const baseX = tipX - Math.cos(angle) * length;
-  const baseY = tipY - Math.sin(angle) * length;
-  const offsetX = -Math.sin(angle) * half;
-  const offsetY = Math.cos(angle) * half;
-  ctx.beginPath();
-  ctx.moveTo(tipX, tipY);
-  ctx.lineTo(baseX + offsetX, baseY + offsetY);
-  ctx.lineTo(baseX - offsetX, baseY - offsetY);
-  ctx.closePath();
-  ctx.fill();
+  // 箭头三角形直接复用共享几何的三个顶点（自动适配短间距缩短后的头长与半宽）。
+  const points = geometry.arrowPoints
+    .split(' ')
+    .map((pair) => pair.split(',').map(Number))
+    .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+  if (points.length >= 3) {
+    ctx.beginPath();
+    ctx.moveTo(points[0][0], points[0][1]);
+    ctx.lineTo(points[1][0], points[1][1]);
+    ctx.lineTo(points[2][0], points[2][1]);
+    ctx.closePath();
+    ctx.fill();
+  }
   ctx.restore();
 }
 

@@ -516,6 +516,8 @@ export function viewportCenterWorld(
 export interface ArrowGeometry {
   /** 世界坐标 SVG path：从 from 边界到 to 边界的三次贝塞尔。 */
   path: string;
+  /** 命中带路径：在 path 终点后补一段到箭头尖端，让点击箭头头部也能选中连线。 */
+  hitPath: string;
   start: Point;
   end: Point;
   mid: Point;
@@ -768,7 +770,7 @@ function defaultAnchorsBetweenRects(
   return { source: ray(from, dx, dy), target: ray(to, -dx, -dy) };
 }
 
-/** 旧版箭头头部：tip 位于终点（或终点内 10px），底边再退 length，半宽 halfWidth。 */
+/** 旧版箭头头部：tip 从终点沿入线方向内收（默认最多 10px / 自定义 10px），底边再退 length，半宽 halfWidth。 */
 function arrowHeadPolygon(tip: Point, angle: number, length: number, halfWidth: number): string {
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
@@ -816,8 +818,10 @@ function anchoredArrowGeometry(
   const midY = (start.y + 3 * c1.y + 3 * c2.y + pathEnd.y) / 8;
   const tip: Point = { x: end.x - ARROW_TIP_DISTANCE * cos, y: end.y - ARROW_TIP_DISTANCE * sin };
   const arrowPoints = arrowHeadPolygon(tip, angle, ARROW_HEAD_LENGTH, ARROW_HEAD_HALF_WIDTH);
+  const hitPath = `${path} L ${roundCoord(tip.x)} ${roundCoord(tip.y)}`;
   return {
     path,
+    hitPath,
     start: { x: cleanZero(start.x), y: cleanZero(start.y) },
     end: { x: cleanZero(end.x), y: cleanZero(end.y) },
     mid: { x: cleanZero(midX), y: cleanZero(midY) },
@@ -830,7 +834,8 @@ function anchoredArrowGeometry(
 /**
  * 计算两卡片之间的三次贝塞尔箭头。
  *
- * - 端点落在两张卡片的边界上；曲线不会穿进卡片内部。
+ * - `start` / `end` 落在两张卡片的边界上（供手柄定位）；曲线终点收在箭头底边，
+ *   默认与自定义分支的箭头尖端都在目标边界外侧，不压住目标端手柄圆点。
  * - `routingOffset` 沿连接方向的垂直方向错开整条曲线（单位=世界坐标 px）。
  *   由于相反方向的法线相反，同一对卡片双向都传相同的正 offset 时，两条曲线会自动分居两侧。
  * - `anchors` 存在任一端自由锚点时，改用锚点 + 所在边外法线的旧式曲线；
@@ -933,31 +938,52 @@ export function computeArrowGeometry(
   const nty = toHit.verticalSide ? 0 : (uy >= 0 ? -1 : 1);
 
   const gap = Math.hypot(ex - sx, ey - sy);
-  const bend = Math.min(150, gap * 0.42);
+  // 缩短前的原默认曲线：仅用于标签中点与入线方向，避免标签整体向来源侧偏移。
+  const legacyBend = Math.min(150, gap * 0.42);
+  const legacyC1x = sx + nfx * legacyBend;
+  const legacyC1y = sy + nfy * legacyBend;
+  const legacyC2x = ex + ntx * legacyBend;
+  const legacyC2y = ey + nty * legacyBend;
+  let endAngle = Math.atan2(ey - legacyC2y, ex - legacyC2x);
+  if (!Number.isFinite(endAngle)) endAngle = 0;
+  if (Math.hypot(ey - legacyC2y, ex - legacyC2x) < 1e-9) {
+    endAngle = Math.atan2(ey - sy, ex - sx);
+    if (!Number.isFinite(endAngle)) endAngle = 0;
+  }
+  // 箭头尖端沿入线方向从目标边界锚点退回：目标端圆点手柄外环半径 7px，
+  // 退距最多 10px；间距不足时优先缩短箭头长度，尖端不落回手柄圆点上。
+  const tipDistance = Math.min(ARROW_TIP_DISTANCE, Math.max(0, gap - 3));
+  const tip: Point = { x: ex + ntx * tipDistance, y: ey + nty * tipDistance };
+  const arrowLength = Math.min(ARROW_HEAD_LENGTH, Math.max(0, gap - tipDistance));
+  const arrowHalfWidth =
+    ARROW_HEAD_HALF_WIDTH * Math.max(0.4, arrowLength / ARROW_HEAD_LENGTH);
+  const headCos = Math.cos(endAngle);
+  const headSin = Math.sin(endAngle);
+  const base: Point = {
+    x: tip.x - headCos * arrowLength,
+    y: tip.y - headSin * arrowLength,
+  };
+  const gapAfter = Math.hypot(base.x - sx, base.y - sy);
+  const bend = Math.min(150, gapAfter * 0.42);
   const c1x = sx + nfx * bend;
   const c1y = sy + nfy * bend;
-  const c2x = ex + ntx * bend;
-  const c2y = ey + nty * bend;
+  const c2x = base.x + ntx * bend;
+  const c2y = base.y + nty * bend;
 
   const path =
     `M ${roundCoord(sx)} ${roundCoord(sy)} ` +
     `C ${roundCoord(c1x)} ${roundCoord(c1y)}, ${roundCoord(c2x)} ${roundCoord(c2y)}, ` +
-    `${roundCoord(ex)} ${roundCoord(ey)}`;
+    `${roundCoord(base.x)} ${roundCoord(base.y)}`;
 
-  const midX = (sx + 3 * c1x + 3 * c2x + ex) / 8;
-  const midY = (sy + 3 * c1y + 3 * c2y + ey) / 8;
-  let endAngle = Math.atan2(ey - c2y, ex - c2x);
-  if (!Number.isFinite(endAngle)) endAngle = 0;
-  if (Math.hypot(ey - c2y, ex - c2x) < 1e-9) {
-    endAngle = Math.atan2(ey - sy, ex - sx);
-    if (!Number.isFinite(endAngle)) endAngle = 0;
-  }
+  const midX = (sx + 3 * legacyC1x + 3 * legacyC2x + ex) / 8;
+  const midY = (sy + 3 * legacyC1y + 3 * legacyC2y + ey) / 8;
 
   const start: Point = { x: cleanZero(finiteOr(sx, fcx)), y: cleanZero(finiteOr(sy, fcy)) };
   const end: Point = { x: cleanZero(finiteOr(ex, tcx)), y: cleanZero(finiteOr(ey, tcy)) };
   const mid: Point = { x: cleanZero(finiteOr(midX, 0)), y: cleanZero(finiteOr(midY, 0)) };
-  const arrowPoints = arrowHeadPolygon(end, endAngle, ARROW_HEAD_LENGTH, ARROW_HEAD_HALF_WIDTH);
-  return { path, start, end, mid, endAngle, label: { x: mid.x, y: mid.y }, arrowPoints };
+  const arrowPoints = arrowHeadPolygon(tip, endAngle, arrowLength, arrowHalfWidth);
+  const hitPath = `${path} L ${roundCoord(tip.x)} ${roundCoord(tip.y)}`;
+  return { path, hitPath, start, end, mid, endAngle, label: { x: mid.x, y: mid.y }, arrowPoints };
 }
 
 /* ── 当前页的视觉引用（自动布局与 PNG 共用） ───────────────── */

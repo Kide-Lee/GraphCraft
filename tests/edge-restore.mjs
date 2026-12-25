@@ -736,6 +736,42 @@ check('describeEdge：箭头取来源卡片主色（自定义主色 / 反向各�
 const fromRect = { x: 0, y: 0, w: 216, h: 60 };
 const toRect = { x: 400, y: 10, w: 216, h: 38 };
 
+/** 解析箭头三角形：tip / 底边中点 / 头长 / 半宽 / 相对目标锚点的距离。 */
+function parseArrowHeadGeometry(geometry) {
+  const pairs = geometry.arrowPoints.split(' ').map((pair) => pair.split(',').map(Number));
+  const tip = pairs[0];
+  const baseMid = [(pairs[1][0] + pairs[2][0]) / 2, (pairs[1][1] + pairs[2][1]) / 2];
+  return {
+    pairs,
+    tip,
+    baseMid,
+    length: Math.hypot(baseMid[0] - tip[0], baseMid[1] - tip[1]),
+    halfWidth: Math.hypot(pairs[1][0] - pairs[2][0], pairs[1][1] - pairs[2][1]) / 2,
+    tipDistance: Math.hypot(tip[0] - geometry.end.x, tip[1] - geometry.end.y),
+    baseDistance: Math.hypot(baseMid[0] - geometry.end.x, baseMid[1] - geometry.end.y),
+  };
+}
+
+function pathEndPoint(path) {
+  const numbers = path.match(/-?\d+(?:\.\d+)?/g).map(Number);
+  return [numbers[numbers.length - 2], numbers[numbers.length - 1]];
+}
+
+function hitPathEndPoint(hitPath) {
+  const tail = hitPath.split(' L ')[1] ?? '';
+  const numbers = tail.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+  return [numbers[numbers.length - 2], numbers[numbers.length - 1]];
+}
+
+/** 两张等高水平卡片，边界间距 = gap。 */
+function horizontalArrowAtGap(gap) {
+  return geometryMod.computeArrowGeometry(
+    { x: 0, y: 0, w: 120, h: 60 },
+    { x: 120 + gap, y: 0, w: 120, h: 60 },
+    0,
+  );
+}
+
 check('nearestAnchorOnRect：四边吸附 / 局部坐标 / 距角至少 14px', () => {
   assert.deepEqual(geometryMod.nearestAnchorOnRect(fromRect, { x: -20, y: 30 }), {
     x: 0,
@@ -781,22 +817,165 @@ check('nearestAnchorOnRect：四边吸附 / 局部坐标 / 距角至少 14px', (
   assert.equal(farRight.y, 24);
 });
 
-check('computeArrowGeometry：默认分支（无锚点 / 双向 ±18）保持原输出并带旧尺寸箭头', () => {
+check('computeArrowGeometry：默认分支长间距 tip 退 10px、头长 8、底边接曲线，双向 ±18 不重合', () => {
   const plain = geometryMod.computeArrowGeometry(fromRect, toRect, 0);
   const offset = geometryMod.computeArrowGeometry(fromRect, toRect, 18);
   assert.notEqual(plain.path, offset.path, '±18 仍应让双向连线分居');
   assert.equal((plain.path.match(/C/g) || []).length, 1);
-  const pairs = plain.arrowPoints.split(' ').map((pair) => pair.split(',').map(Number));
-  assert.equal(pairs.length, 3);
-  assert.ok(pairs.flat().every(Number.isFinite));
+  const head = parseArrowHeadGeometry(plain);
+  assert.equal(head.pairs.length, 3);
+  assert.ok(head.pairs.flat().every(Number.isFinite));
   assert.ok(plain.path.length > 10);
-  // 默认终点与箭头 tip 同为终点，箭头长 8 / 半宽 4.2（随世界缩放）。
-  const tip = pairs[0];
-  const baseMid = [(pairs[1][0] + pairs[2][0]) / 2, (pairs[1][1] + pairs[2][1]) / 2];
-  const headLength = Math.hypot(baseMid[0] - tip[0], baseMid[1] - tip[1]);
-  const halfWidth = Math.hypot(pairs[1][0] - pairs[2][0], pairs[1][1] - pairs[2][1]) / 2;
-  assert.ok(Math.abs(headLength - 8) < 0.05, `默认箭头长度应约 8，实际 ${headLength}`);
-  assert.ok(Math.abs(halfWidth - 4.2) < 0.05, `默认箭头半宽应约 4.2，实际 ${halfWidth}`);
+  // 箭头长 8 / 半宽 4.2（随世界缩放）。
+  assert.ok(Math.abs(head.length - 8) < 0.05, `默认箭头长度应约 8，实际 ${head.length}`);
+  assert.ok(Math.abs(head.halfWidth - 4.2) < 0.05, `默认箭头半宽应约 4.2，实际 ${head.halfWidth}`);
+  // 默认 end 仍是卡片边界锚点（手柄定位依赖），箭头 tip 沿入线反方向从 end 退 10px。
+  const dir = [Math.cos(plain.endAngle), Math.sin(plain.endAngle)];
+  assert.ok(Math.abs(head.tipDistance - 10) < 0.05, `默认箭头 tip 距目标锚点应约 10，实际 ${head.tipDistance}`);
+  assert.ok(
+    Math.hypot(head.tip[0] - (plain.end.x - 10 * dir[0]), head.tip[1] - (plain.end.y - 10 * dir[1])) < 0.05,
+    'tip 应沿入线反方向从 end 退回 10px',
+  );
+  // 箭头底边中点是曲线新终点（距 end 约 18px），曲线不越过箭头尖端。
+  const pathEnd = pathEndPoint(plain.path);
+  assert.ok(Math.hypot(pathEnd[0] - head.baseMid[0], pathEnd[1] - head.baseMid[1]) < 0.05, '曲线终点应接箭头底边中点');
+  assert.ok(Math.abs(head.baseDistance - 18) < 0.05, `箭头底边距目标锚点应约 18，实际 ${head.baseDistance}`);
+  assert.ok(
+    Math.hypot(pathEnd[0] - plain.end.x, pathEnd[1] - plain.end.y) >= head.tipDistance,
+    '路径终点停在箭头底边，不越过 tip',
+  );
+  // hitPath 在 path 后追加到箭头尖端，点击箭头头部也能命中连线。
+  assert.ok(plain.hitPath.startsWith(`${plain.path} L `), 'hitPath 应为 path 后追加 tip');
+  const hitEnd = hitPathEndPoint(plain.hitPath);
+  assert.ok(Math.hypot(hitEnd[0] - head.tip[0], hitEnd[1] - head.tip[1]) < 0.05, 'hitPath 终点应到箭头 tip');
+  // 双向 ±18 同样把 tip 退 10px。
+  const offsetHead = parseArrowHeadGeometry(offset);
+  assert.ok(Math.abs(offsetHead.tipDistance - 10) < 0.05, '±18 偏移连线同样把 tip 退 10px');
+  assert.ok(Math.abs(offsetHead.length - 8) < 0.05, '±18 偏移连线箭头仍长 8');
+});
+
+check('computeArrowGeometry：短间距优先缩短箭头、保住 tip 净空，标签仍用原曲线中点', () => {
+  // [gap, tip 应退, 箭头长, tip 是否必须离开 7px 手柄外环]
+  const expected = [
+    [8, 5, 3, false],
+    [9, 6, 3, false],
+    [10, 7, 3, false],
+    [11, 8, 3, true],
+    [15, 10, 5, true],
+    [18, 10, 8, true],
+    [19, 10, 8, true],
+  ];
+  for (const [gap, tipExpected, lengthExpected, clearOfHandleRing] of expected) {
+    const geometry = horizontalArrowAtGap(gap);
+    const head = parseArrowHeadGeometry(geometry);
+    assert.ok(
+      Math.abs(head.tipDistance - tipExpected) < 0.05,
+      `gap=${gap} tip 退距应为 ${tipExpected}，实际 ${head.tipDistance}`,
+    );
+    assert.ok(
+      Math.abs(head.length - lengthExpected) < 0.05,
+      `gap=${gap} 箭头长应为 ${lengthExpected}，实际 ${head.length}`,
+    );
+    const halfExpected = 4.2 * Math.max(0.4, lengthExpected / 8);
+    assert.ok(
+      Math.abs(head.halfWidth - halfExpected) < 0.05,
+      `gap=${gap} 半宽应随头长缩放到 ${halfExpected}，实际 ${head.halfWidth}`,
+    );
+    // tip 位于 start 与 end 之间，底边不越过来源卡边界。
+    assert.ok(
+      head.tip[0] <= geometry.end.x + 0.05 && head.tip[0] >= geometry.start.x - 0.05,
+      `gap=${gap} tip 应位于来源与目标边界之间`,
+    );
+    assert.ok(head.baseMid[0] >= geometry.start.x - 0.05, `gap=${gap} 箭头底边不得越过来源卡边界`);
+    if (clearOfHandleRing) {
+      assert.ok(head.tipDistance >= 7 + 0.5, `gap=${gap} tip 应离开 7px 手柄外环，实际 ${head.tipDistance}`);
+    }
+    const pathEnd = pathEndPoint(geometry.path);
+    assert.ok(
+      Math.hypot(pathEnd[0] - head.baseMid[0], pathEnd[1] - head.baseMid[1]) < 0.05,
+      `gap=${gap} 路径终点应接箭头底边`,
+    );
+    assert.ok(geometry.hitPath.startsWith(`${geometry.path} L `), `gap=${gap} hitPath 应在 path 后追加 tip`);
+    const hitEnd = hitPathEndPoint(geometry.hitPath);
+    assert.ok(
+      Math.hypot(hitEnd[0] - head.tip[0], hitEnd[1] - head.tip[1]) < 0.05,
+      `gap=${gap} hitPath 应覆盖到箭头 tip`,
+    );
+  }
+  // 标签 / mid 用缩短前的原默认曲线中点：gap=15 时仍为 (120+135)/2 = 127.5，不向来源侧偏移。
+  const gap15 = horizontalArrowAtGap(15);
+  assert.ok(Math.abs(gap15.mid.x - 127.5) < 0.05, `位置标签中点应保持 127.5，实际 ${gap15.mid.x}`);
+  assert.deepEqual(gap15.label, gap15.mid);
+  const long = horizontalArrowAtGap(120);
+  assert.ok(Math.abs(long.mid.x - 180) < 0.05, `长箭头标签中点应保持 180，实际 ${long.mid.x}`);
+});
+
+check('computeArrowGeometry：竖直/斜向/±18 保持公式，gap=0 与重叠不产生 NaN', () => {
+  // 竖直短间距 gap=15：tip 退 10、箭头长 5、底边落在来源边界。
+  const vertical = geometryMod.computeArrowGeometry(
+    { x: 0, y: 0, w: 120, h: 60 },
+    { x: 0, y: 75, w: 120, h: 60 },
+    0,
+  );
+  const vHead = parseArrowHeadGeometry(vertical);
+  assert.ok(Math.abs(vHead.tipDistance - 10) < 0.05, `竖直 gap=15 tip 应退 10，实际 ${vHead.tipDistance}`);
+  assert.ok(Math.abs(vHead.length - 5) < 0.05, `竖直 gap=15 箭头长应为 5，实际 ${vHead.length}`);
+  assert.ok(vHead.tip[1] > vertical.start.y && vHead.tip[1] < vertical.end.y, '竖直 tip 位于 start/end 之间');
+  assert.ok(vHead.baseMid[1] >= vertical.start.y - 0.05, '竖直箭头底边不越过来源边界');
+
+  // 斜向：按实际边界间距套用同一公式，且 hitPath 覆盖 tip。
+  const diagonal = geometryMod.computeArrowGeometry(
+    { x: 0, y: 0, w: 120, h: 60 },
+    { x: 300, y: 160, w: 120, h: 60 },
+    0,
+  );
+  const dHead = parseArrowHeadGeometry(diagonal);
+  const dGap = Math.hypot(diagonal.end.x - diagonal.start.x, diagonal.end.y - diagonal.start.y);
+  const dTipExpected = Math.min(10, Math.max(0, dGap - 3));
+  const dLengthExpected = Math.min(8, Math.max(0, dGap - dTipExpected));
+  assert.ok(Math.abs(dHead.tipDistance - dTipExpected) < 0.1, `斜向 tip 退距应约 ${dTipExpected}，实际 ${dHead.tipDistance}`);
+  assert.ok(Math.abs(dHead.length - dLengthExpected) < 0.1, `斜向箭头长应约 ${dLengthExpected}，实际 ${dHead.length}`);
+  assert.ok(dHead.pairs.flat().every(Number.isFinite));
+  assert.ok(diagonal.hitPath.startsWith(`${diagonal.path} L `));
+
+  // ±18 双向偏移：长间距仍退 10 / 长 8。
+  for (const routingOffset of [18, -18]) {
+    const shifted = geometryMod.computeArrowGeometry(fromRect, toRect, routingOffset);
+    const sHead = parseArrowHeadGeometry(shifted);
+    assert.ok(Math.abs(sHead.tipDistance - 10) < 0.05, `offset=${routingOffset} tip 应退 10`);
+    assert.ok(Math.abs(sHead.length - 8) < 0.05, `offset=${routingOffset} 箭头应长 8`);
+    assert.ok(shifted.hitPath.startsWith(`${shifted.path} L `));
+  }
+
+  // gap=0（恰好贴边）与重叠：有限、无 NaN、不崩溃。
+  const degenerateCases = [
+    [
+      { x: 0, y: 0, w: 120, h: 60 },
+      { x: 120, y: 0, w: 120, h: 60 },
+    ],
+    [
+      { x: 0, y: 0, w: 120, h: 60 },
+      { x: 0, y: 0, w: 120, h: 60 },
+    ],
+    [
+      { x: 0, y: 0, w: 120, h: 60 },
+      { x: 60, y: 0, w: 120, h: 60 },
+    ],
+  ];
+  for (const [from, to] of degenerateCases) {
+    const geometry = geometryMod.computeArrowGeometry(from, to, 0);
+    const head = parseArrowHeadGeometry(geometry);
+    assert.ok(head.pairs.flat().every(Number.isFinite), '退化情形 arrowPoints 必须有限');
+    assert.ok(head.length >= 0 && head.halfWidth >= 0, '退化情形箭头尺寸不得为负');
+    assert.equal(/NaN|Infinity/.test(geometry.path), false, '退化情形 path 不得含非有限值');
+    assert.equal(/NaN|Infinity/.test(geometry.hitPath), false, '退化情形 hitPath 不得含非有限值');
+    assert.ok(
+      [geometry.start, geometry.end, geometry.mid, geometry.label].every(
+        (point) => Number.isFinite(point.x) && Number.isFinite(point.y),
+      ),
+      '退化情形点位必须有限',
+    );
+  }
 });
 
 check('computeArrowGeometry：自定义两端锚点走旧式曲线，path 终点退 20px、tip 退 10px', () => {
@@ -815,6 +994,10 @@ check('computeArrowGeometry：自定义两端锚点走旧式曲线，path 终点
   const tip = geometry.arrowPoints.split(' ')[0].split(',').map(Number);
   assert.ok(Math.abs(tip[0] - (616 - 10 * Math.cos(geometry.endAngle))) < 0.1);
   assert.ok(Math.abs(tip[1] - (29 - 10 * Math.sin(geometry.endAngle))) < 0.1);
+  // 命中路径在 path 后追加到箭头 tip，点击箭头头部也能命中。
+  assert.ok(geometry.hitPath.startsWith(`${geometry.path} L `), '自定义锚点 hitPath 应在 path 后追加 tip');
+  const hitEnd = hitPathEndPoint(geometry.hitPath);
+  assert.ok(Math.hypot(hitEnd[0] - tip[0], hitEnd[1] - tip[1]) < 0.05, '自定义锚点 hitPath 终点应为箭头 tip');
   // 与默认路径明显不同。
   const plain = geometryMod.computeArrowGeometry(fromRect, toRect, 18);
   assert.notEqual(geometry.path, plain.path);
@@ -835,6 +1018,75 @@ check('computeArrowGeometry：只有一个自定义锚点时另一端按中心�
     source: { x: 0, y: 10, side: 'left' },
   });
   assert.equal(geometry.path, anchored.path);
+  assert.ok(geometry.hitPath.startsWith(`${geometry.path} L `), '单端锚点同样生成 hitPath');
+});
+
+check('默认示例 38 条箭头：9 条 gap=11 短箭头 tip 退 8px、其余 29 条退 10px，不落入 7px 手柄环', () => {
+  const typeByName = new Map(baseState.doc.types.map((type) => [type.name, type]));
+  const keyOf = (ref) => `${ref.type}\u0000${ref.name}`;
+  let total = 0;
+  let shortCount = 0;
+  let longCount = 0;
+  for (const sheet of baseState.layout.sheets) {
+    const entries = [];
+    for (const arrow of geometryMod.sheetArrows(baseState.doc, sheet)) {
+      const fromType = typeByName.get(arrow.from.type);
+      const toType = typeByName.get(arrow.to.type);
+      if (!fromType || !toType) continue;
+      const fromRect = geometryMod.elementRect(sheet, fromType, arrow.from.name);
+      const toRect = geometryMod.elementRect(sheet, toType, arrow.to.name);
+      if (!fromRect || !toRect) continue;
+      entries.push({ arrow, fromRect, toRect });
+    }
+    const pairKeys = new Set(entries.map(({ arrow }) => `${keyOf(arrow.from)}>${keyOf(arrow.to)}`));
+    for (const { arrow, fromRect, toRect } of entries) {
+      const reverseKey = `${keyOf(arrow.to)}>${keyOf(arrow.from)}`;
+      const anchorEntry =
+        sheet.arrowAnchors && Object.prototype.hasOwnProperty.call(sheet.arrowAnchors, arrow.id)
+          ? sheet.arrowAnchors[arrow.id]
+          : undefined;
+      const customAnchors =
+        anchorEntry && (anchorEntry.source || anchorEntry.target) ? anchorEntry : undefined;
+      const routingOffset = !customAnchors && pairKeys.has(reverseKey) ? 18 : 0;
+      const geometry = geometryMod.computeArrowGeometry(fromRect, toRect, routingOffset, customAnchors);
+      const head = parseArrowHeadGeometry(geometry);
+      const gap = Math.hypot(geometry.end.x - geometry.start.x, geometry.end.y - geometry.start.y);
+      total += 1;
+      assert.ok(
+        head.tipDistance > 7.05,
+        `示例箭头 tip 不得落入 7px 手柄环：gap=${gap} tip=${head.tipDistance}`,
+      );
+      assert.ok(
+        head.length >= 2.95 && head.halfWidth >= 1.6,
+        `示例短箭头仍需可见：${arrow.from.name}→${arrow.to.name}`,
+      );
+      if (gap < 13) {
+        shortCount += 1;
+        assert.ok(Math.abs(gap - 11) < 0.05, `默认示例短箭头 gap 应为 11，实际 ${gap}`);
+        assert.ok(Math.abs(head.tipDistance - 8) < 0.05, `gap=11 tip 应退 8：实际 ${head.tipDistance}`);
+        assert.ok(Math.abs(head.length - 3) < 0.05, `gap=11 箭头长应为 3：实际 ${head.length}`);
+      } else {
+        longCount += 1;
+        assert.ok(Math.abs(head.tipDistance - 10) < 0.05, `长箭头 tip 应退 10：gap=${gap} 实际 ${head.tipDistance}`);
+        assert.ok(Math.abs(head.length - 8) < 0.05, `长箭头应长 8：gap=${gap} 实际 ${head.length}`);
+      }
+    }
+  }
+  assert.equal(total, 38, '默认示例应有 38 条可见箭头');
+  assert.equal(shortCount, 9, '默认示例应有 9 条 gap=11 的短箭头');
+  assert.equal(longCount, 29, '其余 29 条箭头保持 tip 退 10px');
+});
+
+check('点击命中与 PNG：Canvas 命中带使用 hitPath，PNG 复用 arrowPoints 三角形', () => {
+  const canvasSource = readFileSync(new URL('../src/loom/components/Canvas.tsx', import.meta.url), 'utf8');
+  assert.ok(
+    canvasSource.includes('d={view.geometry.hitPath ?? view.geometry.path}'),
+    'Canvas 命中带应使用 hitPath（覆盖箭头头部）',
+  );
+  const pngSource = readFileSync(new URL('../src/loom/png.ts', import.meta.url), 'utf8');
+  assert.ok(pngSource.includes('geometry.arrowPoints'), 'PNG 箭头应复用共享 arrowPoints');
+  assert.equal(pngSource.includes('const length = 10;'), false, 'PNG 不再硬编码固定 10px 箭头长度');
+  assert.equal(pngSource.includes('const half = 4.6;'), false, 'PNG 不再硬编码固定 4.6px 半宽');
 });
 
 /* ── 3. 锚点持久化 / reconcile / 删除清理 ──────────────────── */
@@ -1724,6 +1976,36 @@ check('卡片主色自动选项：设置面板提供自动 / 自定义分段，�
   assert.ok(edgeTs.includes('cardElementColor(fromType, arrow.from.name)'));
   assert.ok(edgeTs.includes('getType(doc, arrow.from.type)'));
   assert.equal(/itemColor\(referenced/.test(edgeTs), false);
+  // 折叠隐藏提示：短箭头与带圈数字圆环取可见引用卡片主色，不再使用固定 accent
+  const canvas = readFileSync(new URL('../src/loom/components/Canvas.tsx', import.meta.url), 'utf8');
+  const canvasCss = readFileSync(new URL('../src/loom/components/canvas.css', import.meta.url), 'utf8');
+  assert.ok(canvas.includes("import { cardElementColor, getType } from '../schema'"));
+  assert.ok(
+    canvas.includes('color: cardElementColor(typeByName.get(entry.holder.type), entry.holder.name)'),
+    '折叠提示主色取可见引用卡片（entry.holder）的类型与名称',
+  );
+  assert.ok(canvas.includes("'--collapsed-color': indicator.color"));
+  const collapsedStart = canvasCss.indexOf('.collapsed-indicator');
+  const collapsedEnd = canvasCss.indexOf('/* ── 表格事件边界');
+  assert.ok(collapsedStart >= 0 && collapsedEnd > collapsedStart, '找到折叠提示样式段');
+  const collapsedCss = canvasCss.slice(collapsedStart, collapsedEnd);
+  assert.ok(collapsedCss.includes('border: 1px solid var(--collapsed-color, var(--gc-accent))'));
+  assert.ok(collapsedCss.includes('border-color: var(--collapsed-color, var(--gc-accent))'));
+  assert.ok(
+    collapsedCss.includes(
+      'background: color-mix(in srgb, var(--collapsed-color, var(--gc-accent)) 16%, var(--gc-surface-2))',
+    ),
+  );
+  assert.ok(collapsedCss.includes('background: var(--collapsed-color, var(--gc-accent))'));
+  assert.ok(collapsedCss.includes('border-left: 6px solid var(--collapsed-color, var(--gc-accent))'));
+  // accent 只允许作为 --collapsed-color 缺失时的回退，折叠提示内不得再用固定 accent 或写死色值
+  assert.equal(
+    /var\(--gc-accent\)/.test(collapsedCss.replaceAll('var(--collapsed-color, var(--gc-accent))', '')),
+    false,
+  );
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(collapsedCss), false, '折叠提示不写死具体色值');
+  // 键盘焦点样式保留
+  assert.ok(collapsedCss.includes('box-shadow: 0 0 0 2px var(--gc-focus-outline), var(--gc-shadow-2)'));
 });
 
 check('locale 文件无重复键（新增翻译未覆盖既有键）', () => {

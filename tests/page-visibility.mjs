@@ -668,13 +668,39 @@ check('6 隐藏类型后可见元素、引用箭头与自动布局排除该类�
   assert.deepEqual(sheetOf(shown, 1).hiddenTypes, []);
 });
 
-check('7 交互接线守卫：Inspector 显隐按钮按类型状态分流 reveal；表格定位走 handleRevealElement；行眼睛在类型隐藏时用延迟标记文案', () => {
+check('7 交互接线守卫：Inspector 显隐按钮按类型状态分流 reveal；Canvas 表格定位走 handleRevealElement；Inspector 查看卡片不恢复隐藏目标；行眼睛在类型隐藏时用延迟标记文案', () => {
   const app = readFileSync(new URL('../src/loom/App.tsx', import.meta.url), 'utf8');
   const sidebar = readFileSync(new URL('../src/loom/components/Sidebar.tsx', import.meta.url), 'utf8');
   assert.ok(app.includes('function handleInspectorToggleVisible(ref: ElementRef): void'));
   assert.ok(app.includes('handleInspectorToggleVisible(primaryRef)'), 'Inspector 显隐按钮应走类型感知 handler');
   assert.equal(app.includes('onToggleVisible={() => handleToggleVisible(primaryRef)}'), false, 'Inspector 不得直接复用元素级行眼睛回调');
   assert.ok(app.includes('onRevealElement={handleRevealElement}'), 'Canvas 表格行定位应走 reveal（可恢复隐藏类型/元素）');
+  assert.equal(
+    (app.match(/onRevealElement=\{handleRevealElement\}/g) ?? []).length,
+    1,
+    '仅 Canvas 的 reveal 走旧 handler（可恢复隐藏类型/元素）',
+  );
+  assert.equal(
+    (app.match(/onRevealElement=\{handleRevealFromInspector\}/g) ?? []).length,
+    3,
+    '三个 Inspector 实例的引用按钮都走 Inspector 专用 reveal',
+  );
+  const inspectorReveal =
+    app.match(/\n  function handleRevealFromInspector\(ref: ElementRef\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert.ok(inspectorReveal.includes('isVisibleOnSheet'), 'Inspector reveal 按当前页可见性分流');
+  assert.ok(inspectorReveal.includes('handleRevealElement(ref)'), '可见目标沿用画布 reveal');
+  assert.equal(inspectorReveal.includes('setTypeVisible'), false, '隐藏目标不得改类型显隐');
+  assert.equal(inspectorReveal.includes('setElementVisible'), false, '隐藏目标不得改元素显隐');
+  assert.ok(inspectorReveal.includes('setActiveSubcategory(RESOURCE_ALL_KEY)'), '隐藏目标清空小类过滤');
+  assert.ok(
+    inspectorReveal.includes("setRailMode(isResourceBigType(snap.doc, ref.type) ? 'resource' : 'enum')"),
+    '隐藏目标同步 Rail 层级模式',
+  );
+  assert.ok(inspectorReveal.includes('sidebarOpen: true'), '隐藏目标打开左栏定位');
+  assert.ok(sidebar.includes('focusVersion'), 'Sidebar 接收外部定位 token');
+  assert.ok(sidebar.includes('scrollIntoView'), 'Sidebar 将定位目标行滚入视口');
+  assert.ok(app.includes('onFocusHandled={() => setSidebarFocusVersion(0)}'), '定位 token 消费后由 App 清零');
+  assert.ok(sidebar.includes('onFocusHandled?.()'), 'Sidebar 完成定位或目标不存在时消费 token');
   assert.equal(app.includes('onRevealElement={handleSelectFromTable}'), false);
   // Canvas 创建菜单按当前页类型可见性列出卡片类型，而不是内禀 card。
   const createMenu = readFileSync(new URL('../src/loom/components/CreateMenu.tsx', import.meta.url), 'utf8');

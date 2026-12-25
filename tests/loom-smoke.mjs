@@ -1827,6 +1827,9 @@ async function main() {
       assert.deepEqual(recipeTable.hiddenRows, []);
       assert.equal(typeof matrixSheet.visible, 'object');
       assert.equal(typeof matrixSheet.positions, 'object');
+      await waitFor(async () => (await page.title()) === 'export-v2 · GraphCraft', '导出 JSON 绑定后标题切为实际文件名');
+      assert.equal(await page.locator('.project-name-text').innerText(), 'export-v2');
+      assert.equal(await page.locator('.filename-suffix').innerText(), '.json');
     });
 
     await check('导出即绑定文件：导出后编辑自动写回导出文件，重新打开仍保留', async () => {
@@ -1849,13 +1852,15 @@ async function main() {
       assert.ok(diskAfterEdit.types['配方']?.['临时编辑元素']);
       await setDialogPaths({ openProjectPath: exportJsonPath });
       await page.locator('[aria-label="打开"]').click();
-      await waitToast('已打开「精密装配 · 示例」', '重新打开导出 JSON');
+      await waitToast('已打开「export-v2」', '重新打开导出 JSON');
       const file = await waitForFile(
         (snapshot) => Boolean(snapshot.types['配方']?.['铁板熔炼 副本']) && Boolean(snapshot.types['配方']?.['临时编辑元素']),
         '打开后恢复导出文件当前内容（含自动保存的编辑）',
       );
       assert.equal(file.name, '精密装配 · 示例');
-      assert.equal(await page.title(), '精密装配 · 示例 · GraphCraft');
+      assert.equal(await page.title(), 'export-v2 · GraphCraft');
+      assert.equal(await page.locator('.project-name-text').innerText(), 'export-v2');
+      assert.equal(await page.locator('.filename-suffix').innerText(), '.json');
       await collapseSidebar();
       await card('配方', '铜矿开采').click();
       await page.keyboard.press('Control+d');
@@ -2127,8 +2132,9 @@ async function main() {
       await launchApp('重启后');
       await waitForAppReady();
       const file = await storedFile();
-      assert.equal(await page.title(), '精密装配 · 示例 · GraphCraft');
-      assert.equal(await page.locator('.project-name-text').innerText(), '精密装配 · 示例');
+      assert.equal(await page.title(), 'export-v2 · GraphCraft');
+      assert.equal(await page.locator('.project-name-text').innerText(), 'export-v2');
+      assert.equal(await page.locator('.filename-suffix').innerText(), '.json');
       assert.equal(await currentSheetName(), '配方图');
       const theme = await page.evaluate(() => document.documentElement.dataset.theme);
       const savedTheme = await page.evaluate(() => localStorage.getItem('recipe-loom:theme'));

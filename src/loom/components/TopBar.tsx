@@ -5,8 +5,10 @@ import { WindowControls } from '../WindowControls';
 import { useI18n, type UiLocale } from '../i18n';
 
 interface TopBarProps {
-  /** 文件名（不含扩展名）——在顶栏正中间只读显示。 */
+  /** 文件名干名（不含 .json 后缀）——在顶栏正中间只读显示。 */
   fileName: string;
+  /** 文件名后缀（灰色显示）；空串表示非 .json 文件，不显示后缀。 */
+  fileSuffix: string;
   saveStatus: 'saved' | 'saving' | 'error';
   savedAt: number | null;
   theme: Theme;
@@ -44,6 +46,7 @@ function formatTime(timestamp: number | null, locale: UiLocale): string {
  */
 export function TopBar({
   fileName,
+  fileSuffix,
   saveStatus,
   savedAt,
   theme,
@@ -268,7 +271,7 @@ export function TopBar({
         <div className="filename-edit" title={t('文件名')}>
           <span className="sr-only">{t('文件名')}</span>
           <span className="project-name-text">{fileName}</span>
-          <span className="filename-suffix">.json</span>
+          {fileSuffix && <span className="filename-suffix">{fileSuffix}</span>}
         </div>
       </div>
 

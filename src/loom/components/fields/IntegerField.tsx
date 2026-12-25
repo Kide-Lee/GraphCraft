@@ -1,5 +1,5 @@
 /**
- * 整数字段控件：数字输入 + 右侧（− / +）步进器。
+ * 整数字段控件：数字输入 + 左右（左 − / 右 +）步进按钮。
  * 输入失焦 / Enter 提交；非法输入与越界值回退并显示行内错误；步进不越过 min / max。
  */
 
@@ -139,19 +139,6 @@ export function IntegerField({
           <button
             type="button"
             className="stepper-btn loom-stepper-btn"
-            data-testid={`${anchorId}-up`}
-            tabIndex={-1}
-            disabled={disabled || atMax}
-            aria-label={t('{label} 增加 {step}', { label: ariaLabel, step: spec.step || 1 })}
-            title={t('增加 {step}', { step: spec.step || 1 })}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => nudge(1)}
-          >
-            <Icon name="plus" size={10} strokeWidth={2.2} />
-          </button>
-          <button
-            type="button"
-            className="stepper-btn loom-stepper-btn"
             data-testid={`${anchorId}-down`}
             tabIndex={-1}
             disabled={disabled || atMin}
@@ -160,7 +147,20 @@ export function IntegerField({
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => nudge(-1)}
           >
-            <Icon name="minus" size={10} strokeWidth={2.2} />
+            <Icon name="minus" size={12} strokeWidth={2.2} />
+          </button>
+          <button
+            type="button"
+            className="stepper-btn loom-stepper-btn"
+            data-testid={`${anchorId}-up`}
+            tabIndex={-1}
+            disabled={disabled || atMax}
+            aria-label={t('{label} 增加 {step}', { label: ariaLabel, step: spec.step || 1 })}
+            title={t('增加 {step}', { step: spec.step || 1 })}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => nudge(1)}
+          >
+            <Icon name="plus" size={12} strokeWidth={2.2} />
           </button>
         </span>
         <input
