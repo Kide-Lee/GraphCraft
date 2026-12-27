@@ -152,9 +152,11 @@ export async function run(ctx) {
       await fillSettingsNumber('死区小数', 'config-decimal-default', 10);
       const row = settingsFieldRow('死区小数');
       const tickInputs = row.locator('[data-testid="tick-input"]');
+      let tickCount = await tickInputs.count();
       for (let index = 0; index < 3; index += 1) {
         await row.locator('[data-testid="tick-add"]').click();
-        await ctx.page.waitForTimeout(40);
+        tickCount += 1;
+        await tickInputs.nth(tickCount - 1).waitFor({ state: 'attached', timeout: 3000 });
       }
       await tickInputs.nth(0).fill('5');
       await tickInputs.nth(1).fill('8');
@@ -183,9 +185,11 @@ export async function run(ctx) {
       await tickInputs.nth(0).fill('2');
       await tickInputs.nth(1).fill('6');
       await tickInputs.nth(2).fill('10');
+      tickCount = await tickInputs.count();
       for (const tick of [14, 18]) {
         await row.locator('[data-testid="tick-add"]').click();
-        await ctx.page.waitForTimeout(40);
+        tickCount += 1;
+        await tickInputs.nth(tickCount - 1).waitFor({ state: 'attached', timeout: 3000 });
       }
       await tickInputs.nth(3).fill('14');
       await tickInputs.nth(4).fill('18');

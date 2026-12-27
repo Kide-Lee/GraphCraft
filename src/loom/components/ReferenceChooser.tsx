@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { ElementRef, Point, ReferenceWrite } from '../types';
+import type { ElementRef, LoomDoc, Point, ReferenceWrite } from '../types';
 import { sameElementRef } from '../types';
 import { useT, type TranslateParams } from '../i18n';
+import { elementLabelFor } from '../schema';
 
 export interface ReferenceChooserProps {
+  doc: LoomDoc;
   writes: ReferenceWrite[];
   source: ElementRef;
   target: ElementRef;
@@ -31,6 +33,7 @@ function kindLabel(
  * 点击某项即通过 onApplyReferenceWrite 落笔。
  */
 export function ReferenceChooser({
+  doc,
   writes,
   source,
   target,
@@ -100,6 +103,8 @@ export function ReferenceChooser({
         const holderAtSource = sameElementRef(write.holder, source);
         const from = write.direction === 'out' ? write.holder : write.referenced;
         const to = write.direction === 'out' ? write.referenced : write.holder;
+        const holderName = elementLabelFor(doc, write.holder.type, write.holder.name);
+        const referencedName = elementLabelFor(doc, write.referenced.type, write.referenced.name);
         return (
           <button
             key={write.id}
@@ -115,10 +120,10 @@ export function ReferenceChooser({
               '在 {holderType}「{holderName}」的字段「{field}」写入 {referencedType}「{referencedName}」',
               {
                 holderType: write.holder.type,
-                holderName: write.holder.name,
+                holderName,
                 field: write.field,
                 referencedType: write.referenced.type,
-                referencedName: write.referenced.name,
+                referencedName,
               },
             )}
             onClick={() => onPick(write)}
@@ -128,8 +133,9 @@ export function ReferenceChooser({
               <span className="loom-ref-kind">{kindLabel(write.kind, t)}</span>
             </span>
             <span className="loom-ref-meta">
-              {t(holderAtSource ? '起点持有' : '终点持有')} {t('· 箭头')} {from.type}「{from.name}」→ {to.type}「
-              {to.name}」
+              {t(holderAtSource ? '起点持有' : '终点持有')} {t('· 箭头')} {from.type}「
+              {elementLabelFor(doc, from.type, from.name)}」→ {to.type}「
+              {elementLabelFor(doc, to.type, to.name)}」
             </span>
           </button>
         );

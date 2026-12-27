@@ -80,3 +80,34 @@ export function multiChoiceValue(spec: Pick<EnumSpec, 'default'>, value: unknown
   if (Array.isArray(spec.default)) return uniqueStrings(spec.default);
   return [];
 }
+
+export interface ChoiceKeyMatch {
+  /** 解析出的原始键；null 表示没有匹配。 */
+  key: string | null;
+  /** 显示名对应多个键（不能安全地映射回任何一个键）。 */
+  ambiguous: boolean;
+}
+
+/**
+ * 把输入文本解析回原始键（显示层专用，提交永远写原始键）：
+ * 1. 先按原始键精确匹配（键优先，避免显示名与别的键重名时产生歧义）；
+ * 2. 再按当前语言的显示名精确匹配。
+ * 提交只做精确匹配：未配置译文时行为与原有「输入键本身」完全一致，不改写大小写也不猜测新键。
+ * 没有任何匹配返回 { key: null, ambiguous: false }；
+ * 显示名对应多个键返回 { key: null, ambiguous: true }（调用方不得把它当成新键创建）。
+ */
+export function matchChoiceKey(
+  raw: string,
+  options: readonly string[],
+  labelFor: (option: string) => string,
+): ChoiceKeyMatch {
+  const text = raw.trim();
+  if (!text) return { key: null, ambiguous: false };
+  for (const option of options) {
+    if (option === text) return { key: option, ambiguous: false };
+  }
+  const exact = options.filter((option) => labelFor(option) === text);
+  if (exact.length === 1) return { key: exact[0], ambiguous: false };
+  if (exact.length > 1) return { key: null, ambiguous: true };
+  return { key: null, ambiguous: false };
+}

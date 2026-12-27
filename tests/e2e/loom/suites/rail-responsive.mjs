@@ -6,6 +6,41 @@ import { isMain, runSuiteModule } from '../harness.mjs';
 
 export const meta = { id: 'rail-responsive' };
 
+async function settleFrames(page) {
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+      }),
+  );
+}
+
+async function waitForViewportSize(page, width, height, timeout = 5000) {
+  await page.waitForFunction(
+    ({ expectedWidth, expectedHeight }) =>
+      window.innerWidth === expectedWidth && window.innerHeight === expectedHeight,
+    { expectedWidth: width, expectedHeight: height },
+    { timeout },
+  );
+  await settleFrames(page);
+}
+
+async function waitForAnimationsFinished(page, selector, timeout = 5000) {
+  await page.waitForFunction(
+    (targetSelector) => {
+      const root = document.querySelector(targetSelector);
+      if (!root) return false;
+      return root.getAnimations({ subtree: true }).every((animation) => {
+        const timing = animation.effect?.getTiming?.();
+        if (timing?.iterations === Infinity) return true;
+        return animation.playState === 'finished' || animation.playState === 'idle';
+      });
+    },
+    selector,
+    { timeout },
+  );
+}
+
 export async function run(ctx) {
   const { check, runSection, waitFor, storedRecord, storedFile, waitForFile, fieldValue, launchEnv, installDialogStub, setDialogPaths, getDialogCalls, logProcess, launchApp, closeApp, card, sidebarItem, inspectorField, settingsFieldRow, sheetTab, currentSheetName, sheetTabLocator, switchSheet, sheetFromFile, tableFromFile, waitToast, loadExampleProject, waitForAppReady, railIsExpanded, currentRailMode, waitForRailCollapsed, waitForSidebarType, openEnumRail, openTypeFromRail, collapseSidebar, selectedElementName, addElementFromSidebar, createNamedElement, renameSelectedElement, selectSidebarElement, toggleSidebarVisibility, clickCanvasBlank, dragBox, moveDecimalSlider, rightDrag, takeScreenshot, openEnumTypeFromRail, railTypeNames, railSubcategories, selectSubcategory, sidebarHeaderText, selectRailTypeByKind, findBlankPoint, closeCreateMenuIfOpen, openCreateMenuAtBlank, rightClickCreateCard, rightClickCreateTable, clickTableCorner, shiftClickCard, dragTableCorner, sidebarNames, openProjectFromDialog, readTableMetrics, addFieldInSettings, fillSettingsNumber, sleep } = ctx;
   ctx.vars.customElementName = '';
@@ -19,16 +54,23 @@ export async function run(ctx) {
       await ctx.app.evaluate(({ BrowserWindow }) => {
         BrowserWindow.getAllWindows()[0].setContentSize(900, 700);
       });
-      await ctx.page.waitForTimeout(500);
+      await waitForViewportSize(ctx.page, 900, 700);
       const viewport = await ctx.page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
       assert.deepEqual([viewport.w, viewport.h], [900, 700]);
 
       await openTypeFromRail('配方');
       await selectSubcategory('采集');
-      await ctx.page.waitForTimeout(150);
+      await waitFor(
+        async () => (await sidebarHeaderText()).includes('采集'),
+        '侧栏筛选到「采集」子类',
+        5000,
+      );
+      await sidebarItem('配方', '铁矿开采').locator('.sidebar-item-main').waitFor({ state: 'visible', timeout: 5000 });
       await sidebarItem('配方', '铁矿开采').locator('.sidebar-item-main').click();
       await ctx.page.locator('[data-testid="inspector"]').waitFor({ timeout: 5000 });
-      await ctx.page.waitForTimeout(250);
+      await settleFrames(ctx.page);
+      await waitForAnimationsFinished(ctx.page, '[data-testid="inspector"]', 5000);
+      await settleFrames(ctx.page);
 
       const layout = await ctx.page.evaluate(() => {
         const rectOf = (selector) => {
@@ -109,7 +151,9 @@ export async function run(ctx) {
       );
 
       await ctx.page.locator('[data-testid="rail-back"]').click();
-      await ctx.page.waitForTimeout(120);
+      await ctx.page.locator('[data-testid="rail-back"]').waitFor({ state: 'detached', timeout: 5000 });
+      await ctx.page.locator('[data-testid="rail-kind"][data-rail-kind="物品"]').waitFor({ state: 'visible', timeout: 5000 });
+      await settleFrames(ctx.page);
       await openTypeFromRail('物品');
       assert.equal(
         await ctx.page.locator('[data-testid="sidebar"]').getAttribute('data-current-type'),
@@ -124,7 +168,7 @@ export async function run(ctx) {
       await ctx.app.evaluate(({ BrowserWindow }) => {
         BrowserWindow.getAllWindows()[0].setContentSize(1440, 900);
       });
-      await ctx.page.waitForTimeout(500);
+      await waitForViewportSize(ctx.page, 1440, 900);
       assert.deepEqual(await ctx.page.evaluate(() => [window.innerWidth, window.innerHeight]), [1440, 900]);
       await loadExampleProject();
       assert.equal(await ctx.page.locator('[data-testid="element-card"]').count(), 27);

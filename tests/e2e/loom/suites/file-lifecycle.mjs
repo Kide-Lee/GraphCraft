@@ -11,6 +11,41 @@ export async function run(ctx) {
   ctx.vars.customElementName = '';
   ctx.vars.dragSheetName = '';
   ctx.vars.round3 = {};
+  const nextFrame = () =>
+    ctx.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+  const settleFrames = async () => {
+    await nextFrame();
+    await nextFrame();
+  };
+  // 等目标子树里所有有限动画（CSS transition / animation）跑完；无限循环动画不影响等待。
+  // 先过两帧确保刚触发的过渡已经开始，避免在旧渲染上提前通过。
+  const animationsSettled = async (target, description, timeoutMs = 5000) => {
+    await settleFrames();
+    await waitFor(
+      () =>
+        target.evaluate((element) => {
+          const animations = element.getAnimations({ subtree: true });
+          return animations.every((animation) => {
+            if (animation.playState !== 'running') return true;
+            const timing = animation.effect?.getComputedTiming?.();
+            return Boolean(timing) && timing.iterations === Infinity;
+          });
+        }),
+      description,
+      timeoutMs,
+    );
+    await settleFrames();
+  };
+  const waitAutosaveIdle = async (description, timeoutMs = 5000) => {
+    await waitFor(
+      async () => {
+        const className = await ctx.page.locator('.save-state').getAttribute('class');
+        return Boolean(className?.includes('save-saved'));
+      },
+      description,
+      timeoutMs,
+    );
+  };
   await ctx.launchApp('种子启动');
   await ctx.waitForAppReady();
   ctx.vars.dragSheetName = ctx.readFixtureMeta().dragSheetName || '';
@@ -160,8 +195,9 @@ export async function run(ctx) {
       await switchSheet(ctx.vars.dragSheetName);
       await openTypeFromRail('物品');
       await selectSubcategory('矿物');
-      await ctx.page.waitForTimeout(150);
+      await waitFor(async () => (await sidebarHeaderText()).includes('矿物'), '侧栏筛选到矿物小类', 5000);
       const item = sidebarItem('物品', '铁矿石');
+      await item.waitFor({ state: 'visible', timeout: 5000 });
       if ((await item.getAttribute('class')).includes('is-hidden')) {
         await toggleSidebarVisibility('物品', '铁矿石');
       }
@@ -199,8 +235,14 @@ export async function run(ctx) {
       const beforeTabs = await ctx.page.locator('.sheet-tab').count();
       await ctx.page.locator('.sheet-tab-add').click();
       await waitFor(async () => (await ctx.page.locator('.sheet-tab').count()) === beforeTabs + 1, '新增标签页');
-      await ctx.page.waitForTimeout(200);
-      const addedName = await currentSheetName();
+      const addedName = await waitFor(
+        async () => {
+          const name = await currentSheetName();
+          return name.startsWith('画布页') ? name : null;
+        },
+        '新增标签页成为当前标签',
+        5000,
+      );
       assert.ok(addedName.startsWith('画布页'));
       assert.equal(await ctx.page.locator('[data-testid="element-card"]').count(), 0);
       assert.equal(await ctx.page.locator('[data-testid="loom-table"]').count(), 0);
@@ -252,9 +294,9 @@ export async function run(ctx) {
         },
         '拖动改变卡片位置',
       );
-      // 拖动结束后的位置还会再落定一次（惯性 / 吸附 / 指针收尾），
-      // 直接拿「第一次变化」的值当基准，重做比较必然不等。等保存稳定后再取。
-      await ctx.page.waitForTimeout(700);
+      // Canvas 卡片拖拽松手即 onEndTransient（无惯性 / 吸附二次写盘）；
+      // 等显式自动保存完成（含绑定文件落盘，save-state 进入 saved）后再取重做基准。
+      await waitAutosaveIdle('拖动后自动保存完成（含绑定文件落盘）');
       const settledFile = await storedFile();
       const movedPos = sheetFromFile(settledFile, '配方图').positions['配方']['铁矿开采'];
       await clickCanvasBlank(720, 780);
@@ -336,7 +378,7 @@ export async function run(ctx) {
         async () => (await ctx.page.evaluate(() => localStorage.getItem('recipe-loom:theme'))) === after,
         '主题写入本地存储',
       );
-      await ctx.page.waitForTimeout(250);
+      await animationsSettled(ctx.page.locator('html'), '主题切换过渡动画完成', 5000);
       await takeScreenshot('34-v2-theme.png');
     });
   });
@@ -344,7 +386,7 @@ export async function run(ctx) {
   await runSection(12, '重启恢复', async () => {
     let beforeClose = null;
     await check('点击自绘关闭按钮关闭窗口', async () => {
-      await ctx.page.waitForTimeout(700);
+      await waitAutosaveIdle('关闭前自动保存空闲（含绑定文件落盘）');
       const closePromise = new Promise((resolve) => {
         const timer = setTimeout(() => resolve(false), 15000);
         ctx.app.once('close', () => {

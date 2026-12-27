@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import type { EnumType, FieldType, TablePatch, TableState } from '../types';
+import type { EnumType, FieldType, LoomDoc, TablePatch, TableState } from '../types';
 import { Icon } from '../Icon';
-import { orderedElementNames } from '../schema';
+import { elementLabelFor, orderedElementNames } from '../schema';
 import { useT } from '../i18n';
 
 /**
@@ -10,6 +10,7 @@ import { useT } from '../i18n';
  * 用 portal + fixed 定位，避免被画布 `.world` 的 transform / 表格滚动容器裁剪。
  */
 export interface TableSettingsPopoverProps {
+  doc: LoomDoc;
   type: EnumType;
   table: TableState;
   /** 打开弹层的表头按钮；用于定位和「点击触发按钮不算外部点击」。 */
@@ -96,6 +97,7 @@ function moveItem<T>(list: T[], from: number, to: number): T[] {
 }
 
 export function TableSettingsPopover({
+  doc,
   type,
   table,
   anchorEl,
@@ -147,6 +149,8 @@ export function TableSettingsPopover({
   }, []);
 
   const fieldNames = type.fields.map((field) => field.name);
+  const elementDisplayName = (name: string): string =>
+    elementLabelFor(doc, type, name, doc.localization?.displayLanguage);
   const elementNames = orderedElementNames(type);
   const columnOrder = normalizeOrder(table.columnOrder, fieldNames);
   const rowOrder = normalizeOrder(table.rowOrder, elementNames);
@@ -337,7 +341,11 @@ export function TableSettingsPopover({
                       data-testid="table-settings-row-toggle"
                       data-row={name}
                       aria-pressed={!hidden}
-                      aria-label={hidden ? t('显示行 {name}', { name }) : t('隐藏行 {name}', { name })}
+                      aria-label={
+                        hidden
+                          ? t('显示行 {name}', { name: elementDisplayName(name) })
+                          : t('隐藏行 {name}', { name: elementDisplayName(name) })
+                      }
                       title={hidden ? t('显示该行') : t('隐藏该行')}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -346,8 +354,8 @@ export function TableSettingsPopover({
                     >
                       <Icon name={hidden ? 'eyeOff' : 'eye'} size={13} />
                     </button>
-                    <span className="loom-table-settings-name" title={name}>
-                      {name}
+                    <span className="loom-table-settings-name" title={elementDisplayName(name)}>
+                      {elementDisplayName(name)}
                     </span>
                     <span className="loom-table-settings-tag">{hidden ? t('隐藏') : t('显示')}</span>
                     <button
@@ -355,7 +363,7 @@ export function TableSettingsPopover({
                       className="loom-table-mini-btn"
                       data-testid="table-settings-row-up"
                       data-row={name}
-                      aria-label={t('上移行 {name}', { name })}
+                      aria-label={t('上移行 {name}', { name: elementDisplayName(name) })}
                       title={t('上移')}
                       disabled={index === 0}
                       onClick={(event) => {
@@ -370,7 +378,7 @@ export function TableSettingsPopover({
                       className="loom-table-mini-btn"
                       data-testid="table-settings-row-down"
                       data-row={name}
-                      aria-label={t('下移行 {name}', { name })}
+                      aria-label={t('下移行 {name}', { name: elementDisplayName(name) })}
                       title={t('下移')}
                       disabled={index === rowOrder.length - 1}
                       onClick={(event) => {

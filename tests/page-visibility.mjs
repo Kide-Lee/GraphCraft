@@ -668,58 +668,74 @@ check('6 隐藏类型后可见元素、引用箭头与自动布局排除该类�
   assert.deepEqual(sheetOf(shown, 1).hiddenTypes, []);
 });
 
-check('7 交互接线守卫：Inspector 显隐按钮按类型状态分流 reveal；Canvas 表格定位走 handleRevealElement；Inspector 查看卡片不恢复隐藏目标；行眼睛在类型隐藏时用延迟标记文案', () => {
+check('7 交互接线守卫：定位统一走 locateElement（可见=画布居中，隐藏=左栏导航+右栏详情）；显式显示另走 revealElementOnCanvas；行眼睛在类型隐藏时用延迟标记文案', () => {
   const app = readFileSync(new URL('../src/loom/App.tsx', import.meta.url), 'utf8');
   const sidebar = readFileSync(new URL('../src/loom/components/Sidebar.tsx', import.meta.url), 'utf8');
   assert.ok(app.includes('function handleInspectorToggleVisible(ref: ElementRef): void'));
   assert.ok(app.includes('handleInspectorToggleVisible(primaryRef)'), 'Inspector 显隐按钮应走类型感知 handler');
   assert.equal(app.includes('onToggleVisible={() => handleToggleVisible(primaryRef)}'), false, 'Inspector 不得直接复用元素级行眼睛回调');
-  assert.ok(app.includes('onRevealElement={handleRevealElement}'), 'Canvas 表格行定位应走 reveal（可恢复隐藏类型/元素）');
+  // 定位入口只留一条：Canvas（表格行首 / 引用单元格）与三个 Inspector 实例都接同一实现，
+  // 不允许再出现第二套「自动显示」的 reveal handler。
+  assert.equal(app.includes('function handleRevealElement'), false, '旧的自动可见 reveal handler 已删除');
+  assert.equal(app.includes('function handleRevealFromInspector'), false, '两套定位逻辑已合并为单一入口');
   assert.equal(
-    (app.match(/onRevealElement=\{handleRevealElement\}/g) ?? []).length,
-    1,
-    '仅 Canvas 的 reveal 走旧 handler（可恢复隐藏类型/元素）',
+    (app.match(/onRevealElement=\{locateElement\}/g) ?? []).length,
+    4,
+    'Canvas 表格定位与三个 Inspector 引用按钮都走唯一入口 locateElement',
   );
   assert.equal(
-    (app.match(/onRevealElement=\{handleRevealFromInspector\}/g) ?? []).length,
-    3,
-    '三个 Inspector 实例的引用按钮都走 Inspector 专用 reveal',
+    (app.match(/onRevealElement=\{/g) ?? []).length,
+    4,
+    '不得再出现第二种 reveal / 定位接线',
   );
-  const inspectorReveal =
-    app.match(/\n  function handleRevealFromInspector\(ref: ElementRef\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
-  assert.ok(inspectorReveal.includes('isVisibleOnSheet'), 'Inspector reveal 按当前页可见性分流');
-  assert.ok(inspectorReveal.includes('handleRevealElement(ref)'), '可见目标沿用画布 reveal');
-  assert.equal(inspectorReveal.includes('setTypeVisible'), false, '隐藏目标不得改类型显隐');
-  assert.equal(inspectorReveal.includes('setElementVisible'), false, '隐藏目标不得改元素显隐');
+  const locate =
+    app.match(/\n  function locateElement\(ref: ElementRef\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert.ok(locate.includes('isVisibleOnSheet'), '定位按当前页可见性分流');
+  assert.ok(locate.includes('selectAndCenterElement(ref, snap)'), '可见目标只选中并居中（画布 reveal）');
+  assert.equal(locate.includes('setTypeVisible'), false, '隐藏目标不得改类型显隐');
+  assert.equal(locate.includes('setElementVisible'), false, '隐藏目标不得改元素显隐');
   assert.ok(
-    inspectorReveal.includes('if (settingsRef.current !== null) setSettingsState(null)'),
+    locate.includes('if (settingsRef.current !== null) setSettingsState(null)'),
     '隐藏目标定位前关闭已打开的设置',
   );
   assert.ok(
-    inspectorReveal.includes('resourceElementCategory(snap.doc, ref.type, ref.name)'),
+    locate.includes('resourceElementCategory(snap.doc, ref.type, ref.name)'),
     '隐藏资源目标按实际有效分类定位（已归类 → 真实小类，未分类 → 配置）',
   );
   assert.ok(
-    inspectorReveal.includes('setActiveSubcategory(targetCategory ?? RESOURCE_CONFIG_KEY)'),
+    locate.includes('setActiveSubcategory(targetCategory ?? RESOURCE_CONFIG_KEY)'),
     '已归类目标进入真实小类，未分类目标才回到配置；enum 类型仍用配置占位',
   );
   // 旧实现把所有隐藏目标一律送去配置，空配置时自动设置会遮住左栏；现在定位到真实小类保留旧定位能力，
   // 属于显式导航，不得触发空配置自动设置（只有手动进入大类等路径才默认弹设置）。
   assert.equal(
-    inspectorReveal.includes('offerEmptyConfigSettings('),
+    locate.includes('offerEmptyConfigSettings('),
     false,
     '隐藏目标定位不调用 offerEmptyConfigSettings（不自动打开设置）',
   );
-  assert.ok(inspectorReveal.includes('resetConfigAutoOffer()'), '隐藏目标定位前重置本次空配置自动打开记录');
+  assert.ok(locate.includes('resetConfigAutoOffer()'), '隐藏目标定位前重置本次空配置自动打开记录');
   assert.ok(
-    inspectorReveal.includes('updateUI({ sidebarOpen: true, railOpen: true, activeType: ref.type })'),
+    locate.includes('updateUI({ sidebarOpen: true, railOpen: true, activeType: ref.type })'),
     '隐藏目标打开左栏并切到目标类型',
   );
   assert.ok(
-    inspectorReveal.includes("setRailMode(targetIsResource ? 'resource' : 'enum')"),
+    locate.includes("setRailMode(targetIsResource ? 'resource' : 'enum')"),
     '隐藏目标同步 Rail 层级模式',
   );
-  assert.ok(inspectorReveal.includes('sidebarOpen: true'), '隐藏目标打开左栏定位');
+  assert.ok(locate.includes('sidebarOpen: true'), '隐藏目标打开左栏定位');
+  assert.ok(locate.includes('setSidebarFocusVersion'), '隐藏目标选中并滚动到目标行');
+  // 显式「显示这张卡片」（眼睛）仍保留恢复可见性的能力，但只由显式显示动作调用。
+  const reveal =
+    app.match(/\n  function revealElementOnCanvas\(ref: ElementRef\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert.ok(reveal.includes('setTypeVisible'), '显式显示仍可恢复类型可见性');
+  assert.ok(reveal.includes('setElementVisible'), '显式显示仍可恢复元素可见性');
+  assert.ok(reveal.includes('selectAndCenterElement(ref, working)'), '显式显示后选中并居中');
+  const toggleVisible =
+    app.match(/\n  function handleInspectorToggleVisible[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert.ok(
+    toggleVisible.includes('revealElementOnCanvas(ref)'),
+    '类型隐藏时头部眼睛等价显式显示（唯一允许恢复可见性的入口）',
+  );
   assert.ok(sidebar.includes('focusVersion'), 'Sidebar 接收外部定位 token');
   assert.ok(sidebar.includes('scrollIntoView'), 'Sidebar 将定位目标行滚入视口');
   assert.ok(app.includes('onFocusHandled={() => setSidebarFocusVersion(0)}'), '定位 token 消费后由 App 清零');
@@ -734,6 +750,34 @@ check('7 交互接线守卫：Inspector 显隐按钮按类型状态分流 reveal
   assert.ok(sidebar.includes("t('类型已隐藏，标记为显示「{name}」'"));
   assert.ok(sidebar.includes("t('类型已隐藏，标记为隐藏「{name}」'"));
   assert.ok(sidebar.includes("t('类型已隐藏：点击仅切换元素标记，显示类型后生效')"));
+});
+
+check('8 配置项点击契约：设置打开时再点配置收起侧栏并保留高亮；收起后下一击重新进入而不是取消选中', () => {
+  const app = readFileSync(new URL('../src/loom/App.tsx', import.meta.url), 'utf8');
+  const branch =
+    app.match(/\n  function handleRailSelectSubcategory\(key: string\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert.ok(branch, '应能取到 handleRailSelectSubcategory 主体');
+  // 设置打开时再点配置：关设置 + 收起侧栏 + 执行「本次停留已被用户关闭」的抑制，避免空配置弹回。
+  assert.ok(
+    branch.includes('configHasNoElements(prev.doc, activeType)) holdEmptyConfigClosed(activeType)'),
+    '空配置收起时沿用抑制标记，不立即弹回设置',
+  );
+  assert.ok(
+    branch.includes('updateUI({ sidebarOpen: false, railOpen: true, activeType })'),
+    '收起侧栏但保留 Rail 展开（配置高亮仍在）',
+  );
+  assert.ok(branch.includes('configCollapseRef.current = true'), '记录「刚刚收起」，供下一击判定重新进入');
+  assert.ok(
+    branch.includes('const reopenedAfterCollapse = configCollapseRef.current'),
+    '下一击读取并消费收起标记',
+  );
+  assert.ok(
+    branch.includes('if (selectedKey === key && reopenedAfterCollapse)'),
+    '收起后的下一击走「重新进入」而不是取消选中',
+  );
+  // 设置已关闭时的既有行为：非空配置再次点击仍取消选中并收起侧栏；空配置仍重新打开设置。
+  assert.ok(branch.includes('setActiveSubcategory(null)'), '非空配置在列表打开时再次点击仍取消选中');
+  assert.ok(branch.includes('offerEmptyConfigSettings(prev.doc, activeType)'), '空配置再次点击重新打开设置');
 });
 
 /* ═══════════════════════════════════════════════════════════════

@@ -6,7 +6,12 @@
  * （sheets / order / localization / ui）、schema 字段配置（复用 validateEnumTypeMeta）、
  * 元素对象与字段值，并与模型规范化结果比对，发现会被容错修复的差异即报错。
  */
-import { validateElementName, validateEnumTypeMeta } from '../../loom/schema';
+import {
+  normalizeElementLabels,
+  normalizeLocalization,
+  validateElementName,
+  validateEnumTypeMeta,
+} from '../../loom/schema';
 import { parseProjectText } from '../../loom/serialize';
 import { LoomError, type EnumTypeMeta, type FieldDef, type LoomDoc } from '../../loom/types';
 
@@ -21,6 +26,8 @@ function isStringArray(value: unknown): value is string[] {
 function finiteNumber(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value);
 }
+
+const LANGUAGE_CODE_PATTERN = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
 /** 键顺序无关的 JSON 值深比较（数组保持顺序，对象按 key 排序）。 */
 function canonical(value: unknown): string {
@@ -132,6 +139,16 @@ function validateEditorShape(editor: Record<string, unknown>, problems: string[]
       if (typeof editor.localization.displayLanguage !== 'string') {
         problems.push('editor.localization.displayLanguage 必须是字符串');
       }
+      if (Object.prototype.hasOwnProperty.call(editor.localization, 'sourceLanguage')) {
+        const rawSource = editor.localization.sourceLanguage;
+        if (typeof rawSource !== 'string') {
+          problems.push('editor.localization.sourceLanguage 必须是字符串');
+        } else if (!LANGUAGE_CODE_PATTERN.test(rawSource)) {
+          problems.push(`editor.localization.sourceLanguage「${rawSource}」不是有效的语言代码`);
+        } else if (!Array.isArray(editor.localization.languages) || !editor.localization.languages.includes(rawSource)) {
+          problems.push(`editor.localization.sourceLanguage「${rawSource}」必须存在于 languages 中`);
+        }
+      }
     }
   }
   if (editor.ui !== undefined) {
@@ -146,6 +163,73 @@ function validateEditorShape(editor: Record<string, unknown>, problems: string[]
       if (editor.ui.activeType !== undefined && editor.ui.activeType !== null && typeof editor.ui.activeType !== 'string') {
         problems.push('editor.ui.activeType 必须是字符串或 null');
       }
+    }
+  }
+}
+
+/**
+ * 校验 schema 类型上的 elementLabels（元素名称译文）原始结构：
+ * 仅现存元素键、仅启用且≠主语言的语言、文本 trim 非空 / ≤60 / 无控制字符。
+ * 最后与模型规范化结果对比，把 parse 会静默修复的输入也报出来。
+ */
+function validateRawElementLabels(
+  typeName: string,
+  rawLabels: unknown,
+  elementKeys: readonly string[],
+  languages: readonly string[],
+  sourceLanguage: string,
+  problems: string[],
+): void {
+  if (rawLabels === undefined) return;
+  const before = problems.length;
+  const label = `类型「${typeName}」的 elementLabels`;
+  if (!isPlainObject(rawLabels)) {
+    problems.push(`${label} 必须是对象`);
+    return;
+  }
+  const elementKeySet = new Set(elementKeys);
+  for (const [elementKey, rawEntries] of Object.entries(rawLabels)) {
+    if (!elementKeySet.has(elementKey)) {
+      problems.push(`${label} 引用了不存在的元素「${elementKey}」`);
+      continue;
+    }
+    if (!isPlainObject(rawEntries)) {
+      problems.push(`${label} 中元素「${elementKey}」的语言映射必须是对象`);
+      continue;
+    }
+    for (const [language, rawText] of Object.entries(rawEntries)) {
+      if (language === sourceLanguage) {
+        problems.push(`${label} 中元素「${elementKey}」不应包含主语言「${language}」`);
+        continue;
+      }
+      if (!languages.includes(language)) {
+        problems.push(`${label} 中元素「${elementKey}」的语言「${language}」未启用`);
+        continue;
+      }
+      if (typeof rawText !== 'string') {
+        problems.push(`${label} 中元素「${elementKey}」的「${language}」译文必须是文本`);
+        continue;
+      }
+      const text = rawText.trim();
+      if (!text) {
+        problems.push(`${label} 中元素「${elementKey}」的「${language}」译文不能为空`);
+        continue;
+      }
+      if (text !== rawText) {
+        problems.push(`${label} 中元素「${elementKey}」的「${language}」译文不应包含首尾空白`);
+      }
+      if (text.length > 60) {
+        problems.push(`${label} 中元素「${elementKey}」的「${language}」译文不能超过 60 个字符`);
+      }
+      if (/[\u0000-\u001f\u007f]/.test(text)) {
+        problems.push(`${label} 中元素「${elementKey}」的「${language}」译文不能包含控制字符`);
+      }
+    }
+  }
+  if (problems.length === before) {
+    const normalized = normalizeElementLabels(rawLabels, elementKeys, languages, sourceLanguage);
+    if (canonical(normalized) !== canonical(rawLabels)) {
+      problems.push(`${label} 需要规范化（存在会被静默修复的空译文或无效条目）`);
     }
   }
 }
@@ -193,13 +277,20 @@ export function validateRawProjectText(text: string): string[] {
     }
   }
   // 供目标类型存在性 / 默认值校验使用的粗粒度文档（只保留类型名与元素名）。
+  // localization 必须使用原始文件的真实配置：optionLabels 语言校验依赖已启用语言，
+  // 缺失时会回退默认 zh/en，导致合法自定义语言误判 / 非法语言漏判。
+  const localization = normalizeLocalization(editor.localization);
   const docTypes = Object.keys(schemaRaw).map((typeName) => {
     const rawElements = isPlainObject(typesRecord[typeName]) ? (typesRecord[typeName] as Record<string, unknown>) : {};
     const elements: Record<string, { values: Record<string, never> }> = {};
     for (const name of Object.keys(rawElements)) elements[name] = { values: {} };
     return { name: typeName, fields: [], elements } as unknown as LoomDoc['types'][number];
   });
-  const doc = { name: typeof raw.name === 'string' ? raw.name : '', types: docTypes } as LoomDoc;
+  const doc = {
+    name: typeof raw.name === 'string' ? raw.name : '',
+    types: docTypes,
+    localization,
+  } as LoomDoc;
 
   let schemaOk = true;
   for (const [typeName, metaRaw] of Object.entries(schemaRaw)) {
@@ -208,6 +299,17 @@ export function validateRawProjectText(text: string): string[] {
       schemaOk = false;
       continue;
     }
+    const rawElements = isPlainObject(typesRecord[typeName])
+      ? (typesRecord[typeName] as Record<string, unknown>)
+      : {};
+    validateRawElementLabels(
+      typeName,
+      metaRaw.elementLabels,
+      Object.keys(rawElements),
+      localization.languages,
+      localization.sourceLanguage,
+      problems,
+    );
     const fieldsRaw = metaRaw.fields;
     if (!Array.isArray(fieldsRaw)) {
       problems.push(`类型「${typeName}」缺少 fields 数组`);

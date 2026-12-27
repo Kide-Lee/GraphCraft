@@ -11,6 +11,31 @@ export async function run(ctx) {
   ctx.vars.customElementName = '';
   ctx.vars.dragSheetName = '';
   ctx.vars.round3 = {};
+  const nextFrame = () => ctx.page.evaluate(() => new Promise((resolve) => {
+    const timer = setTimeout(resolve, 500);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    }));
+  }));
+  // 等指定根（默认整页）上所有有限时长的 CSS 动画/过渡结束，再等两帧确保结果已绘制。
+  const settleAnimations = async (selectors = ['html']) => {
+    await ctx.page.waitForFunction((list) => {
+      // 强制样式刷新，让刚触发的过渡先注册，再盘点仍在运行的有限动画。
+      void document.documentElement.offsetHeight;
+      const roots = list.flatMap((selector) => Array.from(document.querySelectorAll(selector)));
+      if (roots.length === 0) return true;
+      return roots.every((root) => {
+        if (typeof root.getAnimations !== 'function') return true;
+        return root.getAnimations({ subtree: true }).every((animation) => {
+          if (animation.playState !== 'running') return true;
+          const endTime = animation.effect?.getComputedTiming?.().endTime;
+          return !Number.isFinite(endTime);
+        });
+      });
+    }, selectors, { timeout: 4000, polling: 50 });
+    await nextFrame();
+  };
   await ctx.launchApp('种子启动');
   await ctx.waitForAppReady();
   ctx.vars.dragSheetName = ctx.readFixtureMeta().dragSheetName || '';
@@ -61,9 +86,16 @@ export async function run(ctx) {
       await ctx.page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2, { steps: 4 });
       await ctx.page.mouse.move(box.x + box.width / 2 + 145, box.y + box.height / 2, { steps: 8 });
       await ctx.page.mouse.up();
-      await ctx.page.waitForTimeout(300);
-      const order = await table.locator('[data-testid="table-col-header"]').evaluateAll((elements) =>
-        elements.map((element) => element.getAttribute('data-col')),
+      const expectedOrder = ['生产建筑', '类型', '每批耗时', '原料', '产物', '优先级', '所需科技'];
+      const order = await waitFor(
+        async () => {
+          const current = await table.locator('[data-testid="table-col-header"]').evaluateAll((elements) =>
+            elements.map((element) => element.getAttribute('data-col')),
+          );
+          return JSON.stringify(current) === JSON.stringify(expectedOrder) ? current : null;
+        },
+        '列拖拽后表头顺序更新',
+        4000,
       );
       assert.deepEqual(order, ['生产建筑', '类型', '每批耗时', '原料', '产物', '优先级', '所需科技']);
       await waitForFile(
@@ -82,9 +114,15 @@ export async function run(ctx) {
       await ctx.page.mouse.move(box.x + 60, box.y + box.height / 2 + 16, { steps: 4 });
       await ctx.page.mouse.move(box.x + 60, box.y + box.height / 2 + 38, { steps: 8 });
       await ctx.page.mouse.up();
-      await ctx.page.waitForTimeout(300);
-      const order = await table.locator('[data-testid="table-row-head"]').evaluateAll((elements) =>
-        elements.map((element) => element.getAttribute('data-row')),
+      const order = await waitFor(
+        async () => {
+          const current = await table.locator('[data-testid="table-row-head"]').evaluateAll((elements) =>
+            elements.map((element) => element.getAttribute('data-row')),
+          );
+          return current.slice(0, 2).join('|') === '铜矿开采|铁矿开采' ? current : null;
+        },
+        '行拖拽后行头顺序更新',
+        4000,
       );
       assert.deepEqual(order.slice(0, 2), ['铜矿开采', '铁矿开采']);
       await waitForFile(
@@ -135,7 +173,7 @@ export async function run(ctx) {
     });
 
     await check('保存表格截图 32-v2-table.png', async () => {
-      await ctx.page.waitForTimeout(200);
+      await settleAnimations();
       await takeScreenshot('32-v2-table.png');
     });
 
@@ -266,12 +304,18 @@ export async function run(ctx) {
       await ctx.page.mouse.move(startX + 20, startY, { steps: 4 });
       await ctx.page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, { steps: 12 });
       await ctx.page.mouse.up();
-      await ctx.page.waitForTimeout(350);
 
       const expectedOrder = ['生产建筑', '每批耗时', '原料', '产物', '类型', '优先级', '所需科技'];
-      const order = await recipeTable
-        .locator('[data-testid="table-col-header"]')
-        .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-col')));
+      const order = await waitFor(
+        async () => {
+          const current = await recipeTable
+            .locator('[data-testid="table-col-header"]')
+            .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-col')));
+          return JSON.stringify(current) === JSON.stringify(expectedOrder) ? current : null;
+        },
+        '不等宽列拖拽后表头顺序更新',
+        4000,
+      );
       assert.deepEqual(order, expectedOrder);
       const metrics = await readTableMetrics(recipeTable);
       assert.equal(metrics.width, 1088, '列顺序改变不应改变表格根宽');

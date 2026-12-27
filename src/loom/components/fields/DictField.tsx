@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { CommitResult, DictSpec, ElementRef, LoomDoc, ScalarSpec, ScalarValue } from '../../types';
-import { dictValueSpec, scalarDefaultValue } from '../../schema';
+import { choiceOptionDisplayFor, dictValueSpec, scalarDefaultValue } from '../../schema';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
 import { EnumCombo } from './EnumField';
@@ -109,6 +109,8 @@ export interface DictFieldProps {
   anchorId: string;
   /** 无障碍分组名（通常就是字段名，可带当前编辑语言）。数量由检查器标题行展示。 */
   ariaLabel?: string;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
   disabled?: boolean;
   onCommit(next: Record<string, ScalarValue>): CommitResult;
   onRevealElement?(ref: ElementRef): void;
@@ -122,6 +124,7 @@ export function DictField({
   projectSaved,
   anchorId,
   ariaLabel,
+  language,
   disabled = false,
   onCommit,
   onRevealElement,
@@ -147,6 +150,9 @@ export function DictField({
   }, [keySignature]);
 
   const entries = Object.entries(value) as DictEntry[];
+  /** 字典键的显示名（数据键仍用 rawKey）；字符串键原样显示。 */
+  const keyDisplay = (key: string): string =>
+    spec.key.kind === 'enum' ? choiceOptionDisplayFor(spec.key, key, doc, language) : key;
 
   const buildRecord = (nextEntries: DictEntry[]): Record<string, ScalarValue> => {
     const next: Record<string, ScalarValue> = {};
@@ -246,10 +252,12 @@ export function DictField({
         <div className="loom-empty-hint">{t('还没有键值对，点「添加一项」。')}</div>
       ) : (
         <div className="loom-list loom-dict-list" ref={listRef}>
-          {entries.map(([key, item], index) => {
+          {entries.map(([rawKey, item], index) => {
             const dragging = drag?.from === index;
             const dropTarget = drag !== null && drag.from !== index && drag.over === index;
-            const valueSpec = dictValueSpec(spec, key);
+            const valueSpec = dictValueSpec(spec, rawKey);
+            // 仅用于显示 / 可访问名称；提交与数据键始终使用 rawKey。
+            const key = keyDisplay(rawKey);
             return (
               <div
                 key={`${anchorId}-${index}`}
@@ -263,7 +271,7 @@ export function DictField({
                 <div className="loom-dict-key">
                   {spec.key.kind === 'string' ? (
                     <StringKeyInput
-                      value={key}
+                      value={rawKey}
                       anchorId={`${anchorId}-key-${index}`}
                       ariaLabel={t('第 {index} 个字典键', { index: index + 1 })}
                       disabled={disabled}
@@ -275,7 +283,9 @@ export function DictField({
                       enumType={spec.key.enumType}
                       source={spec.key.source}
                       options={spec.key.options}
-                      value={key}
+                      optionLabels={spec.key.optionLabels}
+                      language={language}
+                      value={rawKey}
                       anchorId={`${anchorId}-key-${index}`}
                       ariaLabel={t('第 {index} 个字典键', { index: index + 1 })}
                       allowNew={spec.key.source === 'reference' && spec.key.autoExtend}
@@ -295,6 +305,7 @@ export function DictField({
                     projectSaved={projectSaved}
                     anchorId={`${anchorId}-value-${index}`}
                     ariaLabel={t('键「{key}」的值', { key })}
+                    language={language}
                     compact
                     disabled={disabled}
                     onCommit={(nextValue) => commitRowValue(index, nextValue)}
@@ -326,6 +337,8 @@ export function DictField({
                   enumType={spec.key.enumType}
                   source={spec.key.source}
                   options={spec.key.options}
+                  optionLabels={spec.key.optionLabels}
+                  language={language}
                   value=""
                   anchorId={`${anchorId}-new-key`}
                   ariaLabel={t('新字典键')}

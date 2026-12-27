@@ -11,6 +11,31 @@ export async function run(ctx) {
   ctx.vars.customElementName = '';
   ctx.vars.dragSheetName = '';
   ctx.vars.round3 = {};
+  const nextFrame = () =>
+    ctx.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+  const settleFrames = async () => {
+    await nextFrame();
+    await nextFrame();
+  };
+  // 等目标子树里所有有限动画（CSS transition / animation）跑完；无限循环动画不影响等待。
+  // 先过两帧确保刚触发的过渡已经开始，避免在旧渲染上提前通过。
+  const animationsSettled = async (target, description, timeoutMs = 5000) => {
+    await settleFrames();
+    await waitFor(
+      () =>
+        target.evaluate((element) => {
+          const animations = element.getAnimations({ subtree: true });
+          return animations.every((animation) => {
+            if (animation.playState !== 'running') return true;
+            const timing = animation.effect?.getComputedTiming?.();
+            return Boolean(timing) && timing.iterations === Infinity;
+          });
+        }),
+      description,
+      timeoutMs,
+    );
+    await settleFrames();
+  };
   await ctx.launchApp('种子启动');
   await ctx.waitForAppReady();
   const seedPath = ctx.materializeFixture('after-03-schema.json');
@@ -142,7 +167,6 @@ export async function run(ctx) {
         '枚举自动扩展创建物品「新物品X」',
       );
       await field.locator('[data-testid="field-reveal"]').click();
-      await ctx.page.waitForTimeout(200);
       await waitFor(async () => (await selectedElementName()) === '新物品X', '查看卡片定位到目标元素');
       await card('物品', '新物品X').waitFor({ timeout: 5000 });
       // 回到自定义元素继续测文件 / 数组 / 字典。
@@ -192,7 +216,17 @@ export async function run(ctx) {
       await ctx.page.mouse.down();
       await ctx.page.mouse.move(box1.x + 10, box0.y + 3, { steps: 8 });
       await ctx.page.mouse.up();
-      await ctx.page.waitForTimeout(250);
+      await waitFor(
+        async () => {
+          const values = await Promise.all([
+            field.locator('[data-testid="field-array-item-0"]').inputValue(),
+            field.locator('[data-testid="field-array-item-1"]').inputValue(),
+          ]);
+          return JSON.stringify(values) === JSON.stringify(['3', '7']);
+        },
+        '数组拖拽后 DOM 行顺序为 [3,7]',
+        5000,
+      );
       await waitForFile((file) => JSON.stringify(fieldValue(file, '测试枚举', ctx.vars.customElementName, '数组')) === JSON.stringify([3, 7]), '数组拖拽排序为 [3,7]');
     });
 
@@ -248,7 +282,18 @@ export async function run(ctx) {
           node = node.parentElement;
         }
       });
-      await ctx.page.waitForTimeout(250);
+      await waitFor(
+        async () => {
+          const [firstBox, secondBox] = await Promise.all([row0.boundingBox(), row1.boundingBox()]);
+          const viewportHeight = await ctx.page.evaluate(() => window.innerHeight);
+          return Boolean(
+            firstBox && secondBox && secondBox.y + secondBox.height <= viewportHeight && firstBox.y >= 0,
+          );
+        },
+        '字典两行滚动到视口内',
+        5000,
+      );
+      await settleFrames();
       const box0 = await row0.boundingBox();
       const box1 = await row1.boundingBox();
       const viewportHeight = await ctx.page.evaluate(() => window.innerHeight);
@@ -260,7 +305,17 @@ export async function run(ctx) {
       await ctx.page.mouse.down();
       await ctx.page.mouse.move(box1.x + 8, box0.y + 3, { steps: 8 });
       await ctx.page.mouse.up();
-      await ctx.page.waitForTimeout(250);
+      await waitFor(
+        async () => {
+          const [firstKey, secondKey] = await Promise.all([
+            field.locator('[data-testid="field-dict-key-0-input"]').inputValue(),
+            field.locator('[data-testid="field-dict-key-1-input"]').inputValue(),
+          ]);
+          return firstKey === '铜矿石' && secondKey === '铁矿石';
+        },
+        '字典拖拽后 DOM 行键顺序为 [铜矿石, 铁矿石]',
+        5000,
+      );
       try {
         await waitForFile(
           (file) => JSON.stringify(Object.keys(fieldValue(file, '测试枚举', ctx.vars.customElementName, '字典'))) === JSON.stringify(['铜矿石', '铁矿石']),
@@ -301,7 +356,8 @@ export async function run(ctx) {
 
     await check('右键画布空白弹出创建菜单，新建卡片出现在右键附近并打开检查器', async () => {
       await collapseSidebar();
-      await ctx.page.waitForTimeout(200);
+      await ctx.page.locator('[data-testid="sidebar"]').waitFor({ state: 'detached', timeout: 5000 });
+      await settleFrames();
       // 先验证双击空白不再打开创建菜单。
       const dblPoint = await findBlankPoint({ x: 420, y: 560 });
       await ctx.page.mouse.dblclick(dblPoint.x, dblPoint.y, { delay: 60 });
@@ -319,10 +375,10 @@ export async function run(ctx) {
       assert.deepEqual(tableOptions.slice().sort(), ['物品', '配方', '建筑', '测试枚举'].sort(), '创建表格菜单应列出全部类型');
       await ctx.page.locator('[data-testid="create-card-option"][data-create-type="测试枚举"]').click();
       await ctx.page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 3000 });
-      await ctx.page.waitForTimeout(250);
       const createdName = await selectedElementName();
       const createdCard = card('测试枚举', createdName);
       await createdCard.waitFor({ timeout: 5000 });
+      await animationsSettled(createdCard, '新建卡片动画落定', 5000);
       const box = await createdCard.boundingBox();
       assert.ok(box, '新卡片应可见');
       assert.ok(

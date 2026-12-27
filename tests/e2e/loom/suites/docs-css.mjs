@@ -11,6 +11,31 @@ export async function run(ctx) {
   ctx.vars.customElementName = '';
   ctx.vars.dragSheetName = '';
   ctx.vars.round3 = {};
+  const nextFrame = () => ctx.page.evaluate(() => new Promise((resolve) => {
+    const timer = setTimeout(resolve, 500);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    }));
+  }));
+  // 等指定根（默认整页）上所有有限时长的 CSS 动画/过渡结束，再等两帧确保结果已绘制。
+  const settleAnimations = async (selectors = ['html']) => {
+    await ctx.page.waitForFunction((list) => {
+      // 强制样式刷新，让刚触发的过渡先注册，再盘点仍在运行的有限动画。
+      void document.documentElement.offsetHeight;
+      const roots = list.flatMap((selector) => Array.from(document.querySelectorAll(selector)));
+      if (roots.length === 0) return true;
+      return roots.every((root) => {
+        if (typeof root.getAnimations !== 'function') return true;
+        return root.getAnimations({ subtree: true }).every((animation) => {
+          if (animation.playState !== 'running') return true;
+          const endTime = animation.effect?.getComputedTiming?.().endTime;
+          return !Number.isFinite(endTime);
+        });
+      });
+    }, selectors, { timeout: 4000, polling: 50 });
+    await nextFrame();
+  };
   await ctx.launchApp('截图启动');
   await ctx.waitForAppReady();
   // 固定初值 dark 再 reload：30/32/33 保持深色基线，21 末尾切到浅色得到 34；不依赖系统主题。
@@ -20,7 +45,7 @@ export async function run(ctx) {
   await runSection(21, '干净示例工程截图', async () => {
     await check('载入干净示例工程并重拍 30 / 32 / 33 / 34', async () => {
       await loadExampleProject();
-      await ctx.page.waitForTimeout(400);
+      await settleAnimations();
       assert.equal(await ctx.page.locator('.app.sidebar-open').count(), 0, '示例工程默认收起左栏');
       // 截图前等「已载入示例工程」toast 消失，避免挡住卡片。
       await waitFor(
@@ -28,14 +53,14 @@ export async function run(ctx) {
         '示例载入提示消失',
         8000,
       );
-      await ctx.page.waitForTimeout(250);
+      await settleAnimations();
       await takeScreenshot('30-v2-canvas.png');
 
       await switchSheet('配方矩阵');
       await collapseSidebar();
       const table = ctx.page.locator('[data-testid="loom-table"][data-table-type="配方"]');
       await table.waitFor({ timeout: 5000 });
-      await ctx.page.waitForTimeout(250);
+      await settleAnimations();
       await takeScreenshot('32-v2-table.png');
 
       const cell = table.locator(
@@ -44,7 +69,7 @@ export async function run(ctx) {
       await cell.click();
       const popover = ctx.page.locator('[data-testid="table-dict-popover"]');
       await popover.waitFor({ timeout: 5000 });
-      await ctx.page.waitForTimeout(250);
+      await settleAnimations(['[data-testid="table-dict-popover"]']);
       await takeScreenshot('33-v2-table-dict.png');
       await popover.locator('.loom-table-pop-close').click();
       await popover.waitFor({ state: 'detached', timeout: 3000 });
@@ -57,7 +82,7 @@ export async function run(ctx) {
         async () => (await ctx.page.evaluate(() => document.documentElement.dataset.theme)) !== beforeTheme,
         '截图前切换主题',
       );
-      await ctx.page.waitForTimeout(350);
+      await settleAnimations();
       await takeScreenshot('34-v2-theme.png');
     });
   });
@@ -128,7 +153,7 @@ export async function run(ctx) {
       assert.equal(metrics.fitHitInspector, false, `底栏「适应全部卡片」被检查器拦截：${JSON.stringify(metrics)}`);
       await ctx.page.locator('[data-testid="inspector"] .panel-close, [data-testid="inspector"] [aria-label="关闭"]').first().click().catch(() => undefined);
       await ctx.page.keyboard.press('Escape');
-      await ctx.page.waitForTimeout(200);
+      await ctx.page.locator('[data-testid="inspector"]').waitFor({ state: 'detached', timeout: 4000 });
     });
   });
 

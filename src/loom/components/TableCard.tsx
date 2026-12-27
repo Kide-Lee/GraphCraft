@@ -18,6 +18,7 @@ import type {
   TableState,
 } from '../types';
 import {
+  elementLabelFor,
   formatFieldValue,
   getField,
   getType,
@@ -342,6 +343,8 @@ export function TableCard(props: TableCardProps) {
     doc.localization?.displayLanguage ??
     doc.localization?.languages?.[0] ??
     '';
+  const elementDisplayName = (name: string): string =>
+    elementLabelFor(doc, type, name, displayLanguage || undefined);
 
   const rootStyle = {
     left: table.x,
@@ -892,6 +895,7 @@ export function TableCard(props: TableCardProps) {
             doc={doc}
             field={field}
             value={dictValue}
+            language={displayLanguage || undefined}
             onChange={(next) => commitCellValue(field, raw, rowName, next)}
           />
         ),
@@ -926,6 +930,7 @@ export function TableCard(props: TableCardProps) {
           spec={spec}
           value={scalar}
           ariaLabel={field.name}
+          language={displayLanguage || undefined}
           onCommit={(next) => commitCellValue(field, raw, rowName, next)}
         />
       ),
@@ -1146,7 +1151,9 @@ export function TableCard(props: TableCardProps) {
                     data-row={rowName}
                     role="button"
                     tabIndex={0}
-                    title={t('{name} · 点击定位卡片，拖动调整行顺序', { name: rowName })}
+                    title={t('{name} · 点击定位卡片，拖动调整行顺序', {
+                      name: elementDisplayName(rowName),
+                    })}
                     onPointerDown={(event) => handleRowPointerDown(event, rowName)}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter' || event.key === ' ') {
@@ -1157,14 +1164,14 @@ export function TableCard(props: TableCardProps) {
                     }}
                   >
                     <span className="loom-table-row-dot" aria-hidden="true" />
-                    <span className="loom-table-row-name">{rowName}</span>
+                    <span className="loom-table-row-name">{elementDisplayName(rowName)}</span>
                     <button
                       type="button"
                       className="loom-table-eye"
                       data-testid="table-row-hide"
                       data-row={rowName}
-                      aria-label={t('隐藏行 {name}', { name: rowName })}
-                      title={t('隐藏行 {name}', { name: rowName })}
+                      aria-label={t('隐藏行 {name}', { name: elementDisplayName(rowName) })}
+                      title={t('隐藏行 {name}', { name: elementDisplayName(rowName) })}
                       onPointerDown={stopEvent}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -1317,6 +1324,7 @@ export function TableCard(props: TableCardProps) {
 
       {settingsAnchor ? (
         <TableSettingsPopover
+          doc={doc}
           type={type}
           table={table}
           anchorEl={settingsAnchor}
@@ -1327,6 +1335,7 @@ export function TableCard(props: TableCardProps) {
 
       {addLine ? (
         <TableAddPopover
+          doc={doc}
           type={type}
           table={table}
           kind={addLine.kind}
@@ -1347,6 +1356,7 @@ export function TableCard(props: TableCardProps) {
 /* ── 表格线「+」浮层 ───────────────────────────────────────── */
 
 interface TableAddPopoverProps {
+  doc: LoomDoc;
   type: EnumType;
   table: TableState;
   kind: 'col' | 'row';
@@ -1386,6 +1396,7 @@ function computeAddLayout(anchor: HTMLElement): AddPopoverLayout {
 }
 
 function TableAddPopover({
+  doc,
   type,
   table,
   kind,
@@ -1523,14 +1534,24 @@ function TableAddPopover({
               className="loom-table-add-item"
               data-testid={isCol ? 'table-add-col-item' : 'table-add-row-item'}
               data-value={name}
-              title={isCol ? t('显示列「{name}」', { name }) : t('显示元素「{name}」', { name })}
+              title={
+                isCol
+                  ? t('显示列「{name}」', { name })
+                  : t('显示元素「{name}」', {
+                      name: elementLabelFor(doc, type, name, doc.localization?.displayLanguage),
+                    })
+              }
               onClick={() => {
                 if (isCol) unhideColumn(name);
                 else unhideRow(name);
               }}
             >
               <Icon name={isCol ? 'table' : 'box'} size={12} />
-              <span className="loom-table-add-item-text">{name}</span>
+              <span className="loom-table-add-item-text">
+                {isCol
+                  ? name
+                  : elementLabelFor(doc, type, name, doc.localization?.displayLanguage)}
+              </span>
             </button>
           ))
         )}

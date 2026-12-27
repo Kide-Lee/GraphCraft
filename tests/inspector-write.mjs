@@ -131,7 +131,7 @@ const baseSerialized = JSON.stringify(base);
 /* ── 1. 配置与字段分类 ────────────────────────────────────── */
 
 check('1 字段分类与初始语言映射：真实文档含 3 种数据语言，localized / 共享字段判定正确', () => {
-  assert.deepEqual(base.doc.localization, { languages: [ZH, EN, JA], displayLanguage: ZH });
+  assert.deepEqual(base.doc.localization, { languages: [ZH, EN, JA], displayLanguage: ZH, sourceLanguage: ZH });
   for (const name of ['说明', '备注', '启用', '等级', '颜色', '位置', '标签', '参数']) {
     assert.equal(schema.isLocalizedField(fieldOf(base, name)), true, `${name} 应为 localized 字段`);
   }
@@ -401,7 +401,11 @@ check('5c 检查器字段写入不改语言配置，也不改动其它字段 / �
   let live = oldSnapshot;
   live = submit(live, '说明', EN, 'Config check EN');
   live = submit(live, '说明', ZH, 'Config check 中文');
-  assert.deepEqual(live.doc.localization, { languages: [ZH, EN, JA], displayLanguage: ZH }, '写入不得改 displayLanguage / languages');
+  assert.deepEqual(
+    live.doc.localization,
+    { languages: [ZH, EN, JA], displayLanguage: ZH, sourceLanguage: ZH },
+    '写入不得改 displayLanguage / languages / sourceLanguage',
+  );
   assert.equal(readPane(live, '备注', EN), 'English note', '其它 localized 字段不受影响');
   assert.equal(readPane(live, '数量', ZH), 3, '其它共享字段不受影响');
   assert.equal(JSON.stringify(base), baseSerialized, '旧快照不应被就地修改');

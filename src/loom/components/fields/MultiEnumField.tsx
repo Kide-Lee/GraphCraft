@@ -10,10 +10,17 @@
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { CommitResult, ElementRef, LoomDoc } from '../../types';
+import type { CommitResult, ElementRef, LoomDoc, OptionLabelMap } from '../../types';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
-import { choiceOptionsFor, sameStringList, uniqueStrings, type ChoiceSource } from './choice';
+import { choiceOptionDisplayFor } from '../../schema';
+import {
+  choiceOptionsFor,
+  matchChoiceKey,
+  sameStringList,
+  uniqueStrings,
+  type ChoiceSource,
+} from './choice';
 import { useCommitFeedback } from './shared';
 
 export interface EnumMultiComboProps {
@@ -21,6 +28,10 @@ export interface EnumMultiComboProps {
   source: ChoiceSource;
   enumType: string;
   options: string[];
+  /** 自定义选项译文（仅 source === 'inline'）。 */
+  optionLabels?: OptionLabelMap;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
   value: string[];
   anchorId: string;
   ariaLabel: string;
@@ -39,6 +50,8 @@ export function EnumMultiCombo({
   source,
   enumType,
   options: optionList,
+  optionLabels,
+  language,
   value,
   anchorId,
   ariaLabel,
@@ -59,6 +72,8 @@ export function EnumMultiCombo({
     () => choiceOptionsFor({ source, enumType, options: optionList }, doc),
     [doc, source, enumType, optionList],
   );
+  const displayLabel = (option: string): string =>
+    choiceOptionDisplayFor({ source, enumType, options, optionLabels }, option, doc, language);
 
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
@@ -72,7 +87,12 @@ export function EnumMultiCombo({
   const optionId = (index: number) => `${listboxId}-option-${index}`;
 
   const query = draft.trim().toLowerCase();
-  const filtered = query ? options.filter((option) => option.toLowerCase().includes(query)) : options;
+  const filtered = query
+    ? options.filter(
+        (option) =>
+          option.toLowerCase().includes(query) || displayLabel(option).toLowerCase().includes(query),
+      )
+    : options;
   const highlightedIndex = activeIndex >= 0 && activeIndex < filtered.length ? activeIndex : -1;
 
   useEffect(() => {
@@ -171,22 +191,29 @@ export function EnumMultiCombo({
     if (disabled) return false;
     const raw = draft.trim();
     if (raw === '') return false;
-    if (options.includes(raw)) {
-      toggleOption(raw);
+    const match = matchChoiceKey(raw, options, displayLabel);
+    const candidate = match.key ?? (match.ambiguous ? null : inline ? null : raw);
+    if (candidate !== null && options.includes(candidate)) {
+      toggleOption(candidate);
       setDraft('');
       setActiveIndex(-1);
       return true;
+    }
+    if (match.ambiguous) {
+      feedback.fail(t('请从选项中选择'));
+      return false;
     }
     if (inline) {
       feedback.fail(t('请从选项中选择'));
       return false;
     }
-    if (selected.includes(raw)) {
+    if (candidate === null) return false;
+    if (selected.includes(candidate)) {
       setDraft('');
       feedback.clearError();
       return true;
     }
-    const ok = commit([...selected, raw]);
+    const ok = commit([...selected, candidate]);
     if (ok) {
       setDraft('');
       setActiveIndex(-1);
@@ -223,8 +250,8 @@ export function EnumMultiCombo({
               data-testid={`${anchorId}-chip`}
               data-value={item}
             >
-              <span className="loom-multi-chip-text" title={item}>
-                {item}
+              <span className="loom-multi-chip-text" title={displayLabel(item)}>
+                {displayLabel(item)}
               </span>
               {!inline && onRevealElement && (
                 <button
@@ -233,8 +260,8 @@ export function EnumMultiCombo({
                   data-testid={`${anchorId}-chip-reveal`}
                   data-value={item}
                   disabled={disabled}
-                  title={t('查看「{value}」的卡片', { value: item })}
-                  aria-label={t('查看「{value}」的卡片', { value: item })}
+                  title={t('查看「{value}」的卡片', { value: displayLabel(item) })}
+                  aria-label={t('查看「{value}」的卡片', { value: displayLabel(item) })}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -250,8 +277,8 @@ export function EnumMultiCombo({
                 data-testid={`${anchorId}-chip-remove`}
                 data-value={item}
                 disabled={disabled}
-                title={t('移除「{value}」', { value: item })}
-                aria-label={t('移除「{value}」', { value: item })}
+                title={t('移除「{value}」', { value: displayLabel(item) })}
+                aria-label={t('移除「{value}」', { value: displayLabel(item) })}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -381,7 +408,7 @@ export function EnumMultiCombo({
                     }}
                     onMouseEnter={() => setActiveIndex(index)}
                   >
-                    <span className="loom-combo-option-text">{option}</span>
+                    <span className="loom-combo-option-text">{displayLabel(option)}</span>
                     {active && <Icon name="check" size={12} />}
                   </button>
                 );

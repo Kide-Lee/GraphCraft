@@ -11,6 +11,31 @@ export async function run(ctx) {
   ctx.vars.customElementName = '';
   ctx.vars.dragSheetName = '';
   ctx.vars.round3 = {};
+  const nextFrame = () => ctx.page.evaluate(() => new Promise((resolve) => {
+    const timer = setTimeout(resolve, 500);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    }));
+  }));
+  // 等指定根（默认整页）上所有有限时长的 CSS 动画/过渡结束，再等两帧确保结果已绘制。
+  const settleAnimations = async (selectors = ['html']) => {
+    await ctx.page.waitForFunction((list) => {
+      // 强制样式刷新，让刚触发的过渡先注册，再盘点仍在运行的有限动画。
+      void document.documentElement.offsetHeight;
+      const roots = list.flatMap((selector) => Array.from(document.querySelectorAll(selector)));
+      if (roots.length === 0) return true;
+      return roots.every((root) => {
+        if (typeof root.getAnimations !== 'function') return true;
+        return root.getAnimations({ subtree: true }).every((animation) => {
+          if (animation.playState !== 'running') return true;
+          const endTime = animation.effect?.getComputedTiming?.().endTime;
+          return !Number.isFinite(endTime);
+        });
+      });
+    }, selectors, { timeout: 4000, polling: 50 });
+    await nextFrame();
+  };
   await ctx.launchApp('示例启动');
   await ctx.waitForAppReady();
   const section6Enabled = !ctx.options.enabledSections || ctx.options.enabledSections.has(6);
@@ -60,7 +85,7 @@ export async function run(ctx) {
     });
 
     await check('保存示例画布截图 30-v2-canvas.png', async () => {
-      await ctx.page.waitForTimeout(250);
+      await settleAnimations();
       await takeScreenshot('30-v2-canvas.png');
     });
   });
@@ -68,9 +93,10 @@ export async function run(ctx) {
   await runSection(7, '右键拖拽引用写入', async () => {
     await check('新建标签页并右键拖拽 配方→物品 自动写「产物」', async () => {
       const beforeTabs = await ctx.page.locator('.sheet-tab').count();
+      const previousSheetName = await currentSheetName();
       await ctx.page.locator('.sheet-tab-add').click();
       await waitFor(async () => (await ctx.page.locator('.sheet-tab').count()) === beforeTabs + 1, '新增标签页');
-      await ctx.page.waitForTimeout(250);
+      await waitFor(async () => (await currentSheetName()) !== previousSheetName, '新建标签页成为当前页', 4000);
       ctx.vars.dragSheetName = await currentSheetName();
       assert.notEqual(ctx.vars.dragSheetName, '配方图');
 

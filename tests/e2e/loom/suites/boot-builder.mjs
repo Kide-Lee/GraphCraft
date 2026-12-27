@@ -6,6 +6,31 @@ import { isMain, runSuiteModule } from '../harness.mjs';
 
 export const meta = { id: 'boot-builder' };
 
+async function settleFrames(page) {
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+      }),
+  );
+}
+
+async function waitForAnimationsFinished(page, selector, timeout = 5000) {
+  await page.waitForFunction(
+    (targetSelector) => {
+      const root = document.querySelector(targetSelector);
+      if (!root) return false;
+      return root.getAnimations({ subtree: true }).every((animation) => {
+        const timing = animation.effect?.getTiming?.();
+        if (timing?.iterations === Infinity) return true;
+        return animation.playState === 'finished' || animation.playState === 'idle';
+      });
+    },
+    selector,
+    { timeout },
+  );
+}
+
 export async function run(ctx) {
   const { check, runSection, waitFor, storedRecord, storedFile, waitForFile, fieldValue, launchEnv, installDialogStub, setDialogPaths, getDialogCalls, logProcess, launchApp, closeApp, card, sidebarItem, inspectorField, settingsFieldRow, sheetTab, currentSheetName, sheetTabLocator, switchSheet, sheetFromFile, tableFromFile, waitToast, loadExampleProject, waitForAppReady, railIsExpanded, currentRailMode, waitForRailCollapsed, waitForSidebarType, openEnumRail, openTypeFromRail, collapseSidebar, selectedElementName, addElementFromSidebar, createNamedElement, renameSelectedElement, selectSidebarElement, toggleSidebarVisibility, clickCanvasBlank, dragBox, moveDecimalSlider, rightDrag, takeScreenshot, openEnumTypeFromRail, railTypeNames, railSubcategories, selectSubcategory, sidebarHeaderText, selectRailTypeByKind, findBlankPoint, closeCreateMenuIfOpen, openCreateMenuAtBlank, rightClickCreateCard, rightClickCreateTable, clickTableCorner, shiftClickCard, dragTableCorner, sidebarNames, openProjectFromDialog, readTableMetrics, addFieldInSettings, fillSettingsNumber, sleep } = ctx;
   ctx.vars.customElementName = '';
@@ -109,17 +134,18 @@ export async function run(ctx) {
       await panel.waitFor({ timeout: 5000 });
       assert.equal(await ctx.page.locator('[data-testid="settings-name"]').inputValue(), '物品');
       assert.equal(await panel.getAttribute('data-settings-tab'), 'fields');
-      // 设置打开时再次点配置：只关闭设置回到空配置空态，不取消选中。
+      // 设置打开时再次点配置：收起左栏侧栏（Rail 仍展开并高亮配置），不回到列表、不取消选中。
       await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').click();
       await panel.waitFor({ state: 'detached', timeout: 5000 });
-      await waitForSidebarType('物品');
+      await waitFor(async () => (await ctx.page.locator('[data-testid="sidebar"]').count()) === 0, '点配置收起侧栏');
       assert.equal(
         await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').getAttribute('aria-pressed'),
         'true',
-        '空配置设置打开时点配置仅关闭设置并保持选中',
+        '空配置设置打开时点配置收起侧栏并保持配置高亮',
       );
+      assert.equal(await ctx.page.locator('[data-testid="rail-back"]').count(), 1, 'Rail 保持展开');
       await ctx.page.waitForTimeout(250);
-      assert.equal(await panel.count(), 0, '关闭空配置设置后不自动弹开');
+      assert.equal(await panel.count(), 0, '收起后空配置设置不自动弹开');
     });
   });
 
@@ -186,9 +212,13 @@ export async function run(ctx) {
       await fillSettingsNumber('小数', 'config-decimal-slider-right', 20);
       await fillSettingsNumber('小数', 'config-decimal-default', 10);
       const decimalRow = settingsFieldRow('小数');
-      for (const tick of [5, 10, 15]) {
+      for (let expectedTicks = 1; expectedTicks <= 3; expectedTicks += 1) {
         await decimalRow.locator('[data-testid="tick-add"]').click();
-        await ctx.page.waitForTimeout(40);
+        await waitFor(
+          async () => (await decimalRow.locator('[data-testid="tick-input"]').count()) === expectedTicks,
+          `小数刻度输入框增加到 ${expectedTicks} 个`,
+          5000,
+        );
       }
       const tickInputs = decimalRow.locator('[data-testid="tick-input"]');
       assert.equal(await tickInputs.count(), 3);
@@ -213,7 +243,7 @@ export async function run(ctx) {
       await addFieldInSettings('文件', 'file');
       const fileRow = settingsFieldRow('文件');
       await fileRow.locator('[data-testid="config-file-root-custom"]').click();
-      await ctx.page.waitForTimeout(80);
+      await fileRow.locator('[data-testid="config-file-pick-dir"]').waitFor({ state: 'visible', timeout: 5000 });
       await fileRow.locator('[data-testid="config-file-pick-dir"]').click();
       await waitFor(async () => (await fileRow.locator('[data-testid="config-file-root-path"]').inputValue()).includes('loom-smoke'), '目录选择器写入根目录');
       await fileRow.locator('[data-testid="config-file-ext-input"]').fill('.png');
@@ -224,37 +254,78 @@ export async function run(ctx) {
       await addFieldInSettings('字典', 'dict');
       const dictRow = settingsFieldRow('字典');
       await dictRow.locator('[data-testid="config-dict-key-enum"]').click();
-      await ctx.page.waitForTimeout(100);
+      await dictRow.locator('[data-testid="config-dict-key-enum-target"]').waitFor({ state: 'visible', timeout: 5000 });
       await dictRow.locator('[data-testid="config-dict-key-enum-target"]').selectOption('物品');
       const override = dictRow.locator('[data-testid="dict-override-toggle"][data-key="铁矿石"]');
       await override.check();
-      await ctx.page.waitForTimeout(100);
+      await dictRow.locator('[data-testid="dict-override-type"][data-key="铁矿石"]').waitFor({ state: 'visible', timeout: 5000 });
       await dictRow.locator('[data-testid="dict-override-type"][data-key="铁矿石"]').selectOption('string');
 
-      // 收起所有字段，截一张左栏字段面板；卡片显示字段在「类型」页签里配置。
+      // 收起所有字段，截一张左栏字段面板；卡片显示字段改由字段行内的开关设置。
       const expanded = ctx.page.locator('[data-testid="field-expand"][aria-expanded="true"]');
-      while ((await expanded.count()) > 0) {
+      let expandedCount = await expanded.count();
+      while (expandedCount > 0) {
         await expanded.first().click();
-        await ctx.page.waitForTimeout(30);
+        await waitFor(
+          async () => (await expanded.count()) < expandedCount,
+          `折叠字段后展开字段数量从 ${expandedCount} 减少`,
+          5000,
+        );
+        expandedCount = await expanded.count();
       }
       await ctx.page.evaluate(() => {
         const body = document.querySelector('.loom-settings-body');
         if (body) body.scrollTop = 0;
       });
-      await ctx.page.waitForTimeout(200);
+      await ctx.page.waitForFunction(
+        () => {
+          const body = document.querySelector('.loom-settings-body');
+          return !body || body.scrollTop === 0;
+        },
+        null,
+        { timeout: 5000 },
+      );
+      await settleFrames(ctx.page);
+      await waitForAnimationsFinished(ctx.page, '[data-testid="settings-panel"]', 5000);
+      await settleFrames(ctx.page);
       await takeScreenshot('31-v2-enum-settings.png', ctx.tempRoot);
 
+      // 类型页签里旧的「卡片显示字段」勾选列表 / 上移按钮应彻底消失。
       await ctx.page.locator('[data-testid="settings-tab-type"]').click();
-      for (const name of ['整数', '目标', '开关']) {
-        // 该 testid 可能直接落在 checkbox 上，也可能落在 label 上；两种 DOM 都兼容。
-        await ctx.page
-          .locator(
-            `input[data-testid="settings-card-field"][data-field-name="${name}"], [data-testid="settings-card-field"][data-field-name="${name}"] input[type="checkbox"]`,
-          )
-          .check();
+      assert.equal(
+        await ctx.page.locator('[data-testid="settings-card-field"]').count(),
+        0,
+        '旧「卡片显示字段」勾选列表已移除',
+      );
+      assert.equal(
+        await ctx.page.locator('[data-testid="card-field-move-up"]').count(),
+        0,
+        '旧卡片字段上移按钮已移除',
+      );
+      // 新的开关在字段行内；卡片字段顺序继承右栏字段顺序，所以故意逆序点击，
+      // 断言选中状态与点击顺序无关、保存顺序由字段列表决定。
+      await ctx.page.locator('[data-testid="settings-tab-fields"]').click();
+      for (const name of ['目标', '整数', '开关']) {
+        await ctx.page.locator(`[data-testid="field-card-toggle"][data-field-name="${name}"]`).click();
       }
-      await ctx.page.locator('[data-testid="card-field-move-up"][data-field-name="开关"]').click();
-      await ctx.page.waitForTimeout(80);
+      await waitFor(
+        async () =>
+          await ctx.page.evaluate(() =>
+            ['整数', '开关', '目标'].every(
+              (name) =>
+                document
+                  .querySelector(`[data-testid="field-card-toggle"][data-field-name="${name}"]`)
+                  ?.getAttribute('aria-pressed') === 'true',
+            ),
+          ),
+        '整数 / 开关 / 目标 都切换为「显示在卡片上」',
+        5000,
+      );
+      assert.equal(
+        await ctx.page.locator('[data-testid="field-card-toggle"][aria-pressed="true"]').count(),
+        3,
+        '只有这三个字段在卡片上显示',
+      );
 
       await ctx.page.locator('[data-testid="settings-save"]').click();
       await dialog.waitFor({ state: 'detached', timeout: 5000 });
@@ -272,6 +343,7 @@ export async function run(ctx) {
         false,
         '新建类型默认在当前页显示',
       );
+      // 勾选顺序是「目标 / 整数 / 开关」，保存时按右栏字段顺序归一化，所以这里是字段列表里的相对顺序。
       assert.deepEqual(schema.cardFields, ['整数', '开关', '目标']);
       assert.deepEqual(
         schema.fields.map((field) => [field.name, field.type]),

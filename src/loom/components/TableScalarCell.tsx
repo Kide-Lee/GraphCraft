@@ -22,7 +22,11 @@ import type {
 import { isVector3Value } from '../schema';
 import { normalizeColor } from '../color';
 import { useT } from '../i18n';
+import { Switch } from '../ui';
 import { EnumCell, MultiEnumCell } from './fields/TableEnumCells';
+// 布尔单元格用 ui/Switch，皮肤在 enum-settings.css（设置面板样式表）。表格可能在
+// 设置面板首次打开前就渲染，这里显式引入，避免开关没有样式。
+import './enum-settings.css';
 
 /**
  * 表格 / 字典行内共用的「紧凑标量单元格」。
@@ -31,7 +35,7 @@ import { EnumCell, MultiEnumCell } from './fields/TableEnumCells';
  * - 整数 / 小数：`table-scalar-input`，合法值在输入时即时提交（App 会合并撤销步骤），
  *   失焦 / Enter 再做一次校验提交；非法或越界值回退到原值。
  * - 字符串 / 文件：`table-scalar-input`，输入时即时提交；文件路径统一转为正斜杠。
- * - 布尔：`table-switch`，点击直接翻转。
+ * - 布尔：与右栏同一枚 `ui/Switch`（`table-switch`），点击直接翻转。
  * - 选择（单选）：`table-enum-input` + `table-enum-option`；引用资源时可输入新值（是否允许由
  *   core 的 autoExtend 决定，失败时回退），自定义选项只能从列表中选择。建议列表用
  *   portal + fixed 定位，避免被表体 / 画布 transform 裁剪。
@@ -47,6 +51,8 @@ export interface TableScalarCellProps {
   placeholder?: string;
   /** 可访问名称中的字段名（三维向量的三个坐标输入使用）。 */
   ariaLabel?: string;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
 }
 
 interface BaseCellProps {
@@ -55,6 +61,7 @@ interface BaseCellProps {
   onCommit(next: ScalarValue): CommitResult;
   placeholder?: string;
   ariaLabel?: string;
+  language?: string;
 }
 
 const stopEvent = (event: { stopPropagation(): void }): void => {
@@ -105,6 +112,7 @@ export function TableScalarCell(props: TableScalarCellProps) {
           onCommit={props.onCommit}
           placeholder={props.placeholder}
           ariaLabel={props.ariaLabel}
+          language={props.language}
         />
       );
     }
@@ -116,6 +124,7 @@ export function TableScalarCell(props: TableScalarCellProps) {
         onCommit={props.onCommit}
         placeholder={props.placeholder}
         ariaLabel={props.ariaLabel}
+        language={props.language}
       />
     );
   }
@@ -594,20 +603,17 @@ function BooleanCell({ spec, value, onCommit }: BaseCellProps & { spec: BooleanS
   const t = useT();
   const checked = value === true;
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={checked ? t('是，点击切换为否') : t('否，点击切换为是')}
+    <Switch
+      checked={checked}
+      onChange={(next) => {
+        onCommit(next);
+      }}
+      testId="table-switch"
+      label={checked ? t('是，点击切换为否') : t('否，点击切换为是')}
       title={checked ? t('是') : t('否')}
-      className="loom-table-switch"
-      data-testid="table-switch"
       data-spec={spec.type}
       onPointerDown={stopEvent}
-      onClick={(event) => {
-        event.stopPropagation();
-        onCommit(!checked);
-      }}
+      onClick={stopEvent}
     />
   );
 }

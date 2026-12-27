@@ -15,11 +15,12 @@ import type {
   DictKeySpec,
   EnumSpec,
   FieldDef,
+  OptionLabelMap,
   ReferenceDirection,
   ScalarSpec,
   ScalarValue,
 } from '../../types';
-import { enumOptionNames, normalizeScalarValue, selectedEnumNames } from '../../schema';
+import { enumOptionNames, normalizeOptionLabels, normalizeScalarValue, selectedEnumNames } from '../../schema';
 import type { DraftField } from './SettingsContext';
 
 /** 面板里正在编辑的选择配置（值字段带 multiple / default，字典键不带）。 */
@@ -27,6 +28,8 @@ export interface ChoiceConfigData {
   source: ChoiceSource;
   enumType: string;
   options: string[];
+  /** 内联选项译文（仅 source==='inline' 有意义）；不随引用来源保留。 */
+  optionLabels?: OptionLabelMap;
   autoExtend: boolean;
   allowCycle: boolean;
   direction: ReferenceDirection;
@@ -189,6 +192,7 @@ export interface ChoiceSlot {
   source: ChoiceSource;
   enumType: string;
   options: string[];
+  optionLabels?: OptionLabelMap;
   multiple: boolean;
   default?: string | string[];
 }
@@ -202,6 +206,7 @@ export function choiceSlotAtPath(def: FieldDef, path: readonly string[]): Choice
       source: def.source,
       enumType: def.enumType,
       options: def.options,
+      optionLabels: def.optionLabels,
       multiple: def.multiple,
       default: def.default,
     };
@@ -213,6 +218,7 @@ export function choiceSlotAtPath(def: FieldDef, path: readonly string[]): Choice
       source: spec.source,
       enumType: spec.enumType,
       options: spec.options,
+      optionLabels: spec.optionLabels,
       multiple: spec.multiple,
       default: spec.default,
     };
@@ -224,6 +230,7 @@ export function choiceSlotAtPath(def: FieldDef, path: readonly string[]): Choice
       source: key.source,
       enumType: key.enumType,
       options: key.options,
+      optionLabels: key.optionLabels,
       multiple: false,
     };
   }
@@ -234,6 +241,7 @@ export function choiceSlotAtPath(def: FieldDef, path: readonly string[]): Choice
       source: spec.source,
       enumType: spec.enumType,
       options: spec.options,
+      optionLabels: spec.optionLabels,
       multiple: spec.multiple,
       default: spec.default,
     };
@@ -246,6 +254,7 @@ export function choiceSlotAtPath(def: FieldDef, path: readonly string[]): Choice
         source: spec.source,
         enumType: spec.enumType,
         options: spec.options,
+        optionLabels: spec.optionLabels,
         multiple: spec.multiple,
         default: spec.default,
       };
@@ -259,12 +268,14 @@ export function canonicalEnumSpec(spec: EnumSpec, resolveTargetNames: TargetName
   const multiple = spec.multiple === true;
   if (spec.source === 'inline') {
     const options = normalizeChoiceOptions(spec.options);
+    const optionLabels = normalizeOptionLabels(spec.optionLabels, options);
     return {
       type: 'enum',
       source: 'inline',
       enumType: '',
       multiple,
       options,
+      ...(optionLabels ? { optionLabels } : {}),
       autoExtend: false,
       allowCycle: true,
       direction: 'out',
@@ -289,11 +300,14 @@ export function canonicalEnumSpec(spec: EnumSpec, resolveTargetNames: TargetName
 export function canonicalDictKey(key: DictKeySpec, _resolveTargetNames: TargetNameResolver): DictKeySpec {
   if (key.kind !== 'enum') return { kind: 'string' };
   if (key.source === 'inline') {
+    const options = normalizeChoiceOptions(key.options);
+    const optionLabels = normalizeOptionLabels(key.optionLabels, options);
     return {
       kind: 'enum',
       source: 'inline',
       enumType: '',
-      options: normalizeChoiceOptions(key.options),
+      options,
+      ...(optionLabels ? { optionLabels } : {}),
       autoExtend: false,
       allowCycle: true,
       direction: 'out',
@@ -307,6 +321,89 @@ export function canonicalDictKey(key: DictKeySpec, _resolveTargetNames: TargetNa
     autoExtend: key.autoExtend === true,
     allowCycle: key.allowCycle === true,
     direction: key.direction === 'in' ? 'in' : 'out',
+  };
+}
+
+/** 从 EnumSpec 取设置面板草稿配置（保留内联选项译文）。 */
+export function choiceConfigFromEnumSpec(spec: EnumSpec): ChoiceConfigData {
+  return {
+    source: spec.source === 'inline' ? 'inline' : 'reference',
+    enumType: typeof spec.enumType === 'string' ? spec.enumType : '',
+    options: Array.isArray(spec.options) ? spec.options : [],
+    ...(spec.optionLabels ? { optionLabels: spec.optionLabels } : {}),
+    autoExtend: spec.autoExtend === true,
+    allowCycle: spec.allowCycle === true,
+    direction: spec.direction === 'in' ? 'in' : 'out',
+    multiple: spec.multiple === true,
+    default: spec.default,
+  };
+}
+
+/**
+ * 把设置面板草稿配置写回 EnumSpec：自定义选项保留（并清洗）译文，引用来源丢弃译文。
+ * 草稿配置的 source / enumType / options / 开关 / 默认值语义与改动前保持一致。
+ */
+export function applyChoiceConfigToEnumSpec(spec: EnumSpec, config: ChoiceConfigData): EnumSpec {
+  const source: ChoiceSource = config.source === 'inline' ? 'inline' : 'reference';
+  const options = Array.isArray(config.options) ? config.options : [];
+  const multiple = config.multiple === true;
+  const optionLabels = source === 'inline' ? normalizeOptionLabels(config.optionLabels, options) : undefined;
+  const { optionLabels: _oldOptionLabels, ...rest } = spec;
+  return {
+    ...rest,
+    type: 'enum',
+    source,
+    enumType: config.enumType ?? '',
+    options,
+    ...(optionLabels ? { optionLabels } : {}),
+    autoExtend: config.autoExtend === true,
+    allowCycle: config.allowCycle === true,
+    direction: config.direction === 'in' ? 'in' : 'out',
+    multiple,
+    default: config.default ?? (multiple ? [] : ''),
+  };
+}
+
+/** 从字典键 enum 配置取设置面板草稿配置（保留内联选项译文）。 */
+export function choiceConfigFromDictKey(key: DictKeySpec): ChoiceConfigData {
+  if (key.kind !== 'enum') {
+    return {
+      source: 'reference',
+      enumType: '',
+      options: [],
+      autoExtend: true,
+      allowCycle: true,
+      direction: 'out',
+    };
+  }
+  return {
+    source: key.source === 'inline' ? 'inline' : 'reference',
+    enumType: typeof key.enumType === 'string' ? key.enumType : '',
+    options: Array.isArray(key.options) ? key.options : [],
+    ...(key.optionLabels ? { optionLabels: key.optionLabels } : {}),
+    autoExtend: key.autoExtend === true,
+    allowCycle: key.allowCycle === true,
+    direction: key.direction === 'in' ? 'in' : 'out',
+  };
+}
+
+/** 把设置面板草稿配置写回字典键 enum 配置：自定义选项保留（并清洗）译文，引用来源丢弃译文。 */
+export function applyChoiceConfigToDictKey(key: DictKeySpec, config: ChoiceConfigData): DictKeySpec {
+  if (key.kind !== 'enum') return key;
+  const source: ChoiceSource = config.source === 'inline' ? 'inline' : 'reference';
+  const options = Array.isArray(config.options) ? config.options : [];
+  const optionLabels = source === 'inline' ? normalizeOptionLabels(config.optionLabels, options) : undefined;
+  const { optionLabels: _oldOptionLabels, ...rest } = key;
+  return {
+    ...rest,
+    kind: 'enum',
+    source,
+    enumType: config.enumType ?? '',
+    options,
+    ...(optionLabels ? { optionLabels } : {}),
+    autoExtend: config.autoExtend === true,
+    allowCycle: config.allowCycle === true,
+    direction: config.direction === 'in' ? 'in' : 'out',
   };
 }
 

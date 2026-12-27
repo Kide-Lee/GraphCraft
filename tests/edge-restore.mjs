@@ -1979,7 +1979,13 @@ check('卡片主色自动选项：设置面板提供自动 / 自定义分段，�
   // 折叠隐藏提示：短箭头与带圈数字圆环取可见引用卡片主色，不再使用固定 accent
   const canvas = readFileSync(new URL('../src/loom/components/Canvas.tsx', import.meta.url), 'utf8');
   const canvasCss = readFileSync(new URL('../src/loom/components/canvas.css', import.meta.url), 'utf8');
-  assert.ok(canvas.includes("import { cardElementColor, getType } from '../schema'"));
+  const canvasSchemaImport = canvas.match(/import \{([^}]*)\} from '\.\.\/schema'/)?.[1] ?? '';
+  for (const helperName of ['cardElementColor', 'getType', 'elementLabelFor']) {
+    assert.ok(
+      canvasSchemaImport.includes(helperName),
+      `Canvas 应从 schema 引入 ${helperName}（实际：import {${canvasSchemaImport}}）`,
+    );
+  }
   assert.ok(
     canvas.includes('color: cardElementColor(typeByName.get(entry.holder.type), entry.holder.name)'),
     '折叠提示主色取可见引用卡片（entry.holder）的类型与名称',

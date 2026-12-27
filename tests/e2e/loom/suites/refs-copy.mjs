@@ -138,7 +138,7 @@ export async function run(ctx) {
     });
 
     await ctx.page.keyboard.press('Escape');
-    await ctx.page.waitForTimeout(150);
+    await ctx.page.locator('.multi-action-bar').waitFor({ state: 'detached', timeout: 4000 });
   });
 
   await ctx.captureFixture('after-09-refs.json');

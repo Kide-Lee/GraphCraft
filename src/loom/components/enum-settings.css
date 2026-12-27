@@ -297,6 +297,17 @@
   color: #ff9d9d;
 }
 
+/* 「在卡片上显示」切换：选中态用强调色，未选中保持普通图标按钮的弱化态。 */
+.loom-settings-card-toggle.is-on {
+  background: rgba(200, 243, 107, 0.12);
+  color: var(--accent);
+}
+
+.loom-settings-card-toggle.is-on:hover:not(:disabled) {
+  background: rgba(200, 243, 107, 0.2);
+  color: var(--accent);
+}
+
 /* ── 字段列表 ─────────────────────────────────────────────── */
 
 .loom-settings-fields {
@@ -341,8 +352,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  /* 第一行右侧留给操作按钮列（3 × 23px + 余量），标题过长时换行。 */
-  max-width: calc(100% - 74px);
+  /* 第一行右侧留给操作按钮列（4 × 23px + 余量），标题过长时换行。 */
+  max-width: calc(100% - 97px);
 }
 
 .loom-settings-field-name {
@@ -434,45 +445,6 @@
   padding-bottom: 1px;
 }
 
-/* ── 卡片显示字段 ─────────────────────────────────────────── */
-
-.loom-settings-card-fields {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--border);
-}
-
-.loom-settings-card-field-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.loom-settings-card-field-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
-  border-radius: 8px;
-}
-
-.loom-settings-card-field-row:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.loom-settings-card-field {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  gap: 8px;
-  min-width: 0;
-  padding: 3px 2px;
-  color: var(--text-2);
-  font-size: var(--gc-font-body);
-  cursor: pointer;
-}
-
-.loom-settings-card-field input[type='checkbox'],
 .loom-settings-check input[type='checkbox'] {
   width: 15px;
   height: 15px;
@@ -591,6 +563,9 @@
 .loom-settings-value-control {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .loom-settings-value-row .input {
@@ -671,10 +646,6 @@ html[data-theme='light'] .loom-settings-field.is-expanded {
   background: rgba(143, 189, 60, 0.06);
 }
 
-html[data-theme='light'] .loom-settings-card-field-row:hover {
-  background: rgba(24, 35, 52, 0.02);
-}
-
 html[data-theme='light'] .loom-settings-type-badge {
   border-color: rgba(24, 35, 52, 0.18);
   background: rgba(24, 35, 52, 0.04);
@@ -737,6 +708,16 @@ html[data-theme='light'] .loom-settings-danger-btn:hover:not(:disabled) {
   color: #a23c3c;
 }
 
+html[data-theme='light'] .loom-settings-card-toggle.is-on {
+  background: rgba(143, 189, 60, 0.18);
+  color: #4f6c19;
+}
+
+html[data-theme='light'] .loom-settings-card-toggle.is-on:hover:not(:disabled) {
+  background: rgba(143, 189, 60, 0.26);
+  color: #4f6c19;
+}
+
 html[data-theme='light'] .loom-settings-field-error {
   color: #b84040;
 }
@@ -776,7 +757,7 @@ html[data-theme='light'] .loom-settings-add-field {
   }
 
   .loom-settings-field-title {
-    max-width: calc(100% - 74px);
+    max-width: calc(100% - 97px);
   }
 
   .loom-settings-field-summary {
@@ -803,24 +784,6 @@ html[data-theme='light'] .loom-settings-add-field {
 
 .loom-settings-seg {
   width: fit-content;
-}
-
-/* 卡片显示字段：上下移按钮靠近字段名，长名称省略，不再隔着整行空白。 */
-.loom-settings-card-field-row {
-  justify-content: flex-start;
-  gap: 6px;
-}
-
-.loom-settings-card-field {
-  flex: 0 1 auto;
-  max-width: calc(100% - 72px);
-}
-
-.loom-settings-card-field > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* 字段摘要略放大，仍保持两行截断。 */
@@ -875,24 +838,10 @@ html[data-theme='light'] .loom-settings-add-field {
   min-width: 0;
 }
 
-.loom-settings-color-picker {
+/* 复用的右栏色块按钮在设置行内只显示色块：与输入框同高，宽度收到色块 + 内边距。 */
+.loom-settings-color-control .loom-color-compact {
   flex: none;
-  width: 34px;
-  height: 32px;
-  padding: 2px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.04);
-  cursor: pointer;
-}
-
-.loom-settings-color-picker::-webkit-color-swatch-wrapper {
-  padding: 0;
-}
-
-.loom-settings-color-picker::-webkit-color-swatch {
-  border: none;
-  border-radius: 5px;
+  padding: 3px 4px;
 }
 
 .loom-settings-color-text {
@@ -1024,11 +973,6 @@ html[data-theme='light'] .loom-settings-icon-preview:hover {
   border-color: rgba(143, 189, 60, 0.5);
   background: rgba(143, 189, 60, 0.1);
   color: #4f6c19;
-}
-
-html[data-theme='light'] .loom-settings-color-picker {
-  border-color: rgba(24, 35, 52, 0.18);
-  background: rgba(24, 35, 52, 0.03);
 }
 
 html[data-theme='light'] .loom-settings-color-chip {
@@ -1233,7 +1177,7 @@ html[data-theme='light'] .settings-panel-tab.is-active {
 }
 
 .settings-panel .loom-settings-field-title {
-  max-width: calc(100% - 74px);
+  max-width: calc(100% - 97px);
   gap: 4px;
 }
 
@@ -1322,14 +1266,6 @@ html[data-theme='light'] .settings-panel-tab.is-active {
 
 .settings-panel .loom-settings-override-type {
   width: 100%;
-}
-
-.settings-panel .loom-settings-card-field {
-  max-width: calc(100% - 58px);
-}
-
-.settings-panel .loom-settings-card-field-row {
-  gap: 3px;
 }
 
 .settings-panel .settings-panel-danger {

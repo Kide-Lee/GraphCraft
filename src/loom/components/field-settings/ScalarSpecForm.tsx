@@ -26,7 +26,7 @@ import { optionalDesktopGateway } from '../../../application/ports/desktopGatewa
 import { Button, NumberField, Segmented, SettingsField, Switch } from '../../ui';
 import { normalizeExtension, parseExtensionTokens } from './labels';
 import { ChoiceConfigFields } from './ChoiceConfigFields';
-import type { ChoiceConfigData } from './choice';
+import { applyChoiceConfigToEnumSpec, choiceConfigFromEnumSpec, type ChoiceConfigData } from './choice';
 import {
   ColorInput,
   isValidColorText,
@@ -401,33 +401,11 @@ function EnumSpecFields({
   onOptionRemoved?(option: string): void;
   onValidationError?(error: string | null): void;
 }) {
-  const config: ChoiceConfigData = {
-    source: spec.source === 'inline' ? 'inline' : 'reference',
-    enumType: typeof spec.enumType === 'string' ? spec.enumType : '',
-    options: Array.isArray(spec.options) ? spec.options : [],
-    autoExtend: spec.autoExtend === true,
-    allowCycle: spec.allowCycle === true,
-    direction: spec.direction === 'in' ? 'in' : 'out',
-    multiple: spec.multiple === true,
-    default: spec.default,
-  };
+  const config: ChoiceConfigData = choiceConfigFromEnumSpec(spec);
   return (
     <ChoiceConfigFields
       config={config}
-      onChange={(next) => {
-        onChange({
-          ...spec,
-          type: 'enum',
-          source: next.source,
-          enumType: next.enumType,
-          options: next.options,
-          autoExtend: next.autoExtend,
-          allowCycle: next.allowCycle,
-          direction: next.direction,
-          multiple: next.multiple === true,
-          default: next.default ?? (next.multiple === true ? [] : ''),
-        });
-      }}
+      onChange={(next) => onChange(applyChoiceConfigToEnumSpec(spec, next))}
       prefix={prefix}
       mode="value"
       defaultLabel={defaultLabel}
@@ -691,6 +669,7 @@ function ColorSpecFields({ spec, onChange, prefix, defaultLabel }: SpecFieldsPro
           ariaLabel={t(`颜色${defaultLabel}`)}
           placeholder={t('#rrggbb 或 #rrggbbaa')}
           fallbackColor={spec.default}
+          swatches={spec.swatches}
         />
       </SettingsField>
 

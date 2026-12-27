@@ -38,6 +38,7 @@ import {
   type LoomElement,
   type LocalizedValue,
   type MutationResult,
+  type OptionLabelMap,
   type OptionRenameHint,
   type Point,
   type ReferenceArrow,
@@ -68,6 +69,7 @@ import {
   TABLE_SIZE_LIMITS,
   builtinCardFields,
   builtinTypeIcon,
+  checkElementLabelText,
   checkChoiceOptionText,
   copyFieldDef,
   copyScalarSpec,
@@ -97,10 +99,15 @@ import {
   normalizeFieldValue,
   normalizeIconRef,
   normalizeLocalization,
+  normalizeElementLabels,
+  normalizeOptionLabels,
   normalizeScalarValue,
   orderedElementNames,
+  removeOptionLabelsKey,
+  renameOptionLabelsKey,
   scalarDefaultValue,
   selectedEnumNames,
+  setElementLabel,
   validateElementName,
   validateEnumTypeMeta,
   withLocalizedValue,
@@ -660,8 +667,9 @@ function migratePlainFieldValueForElementRename(
     const next: Record<string, ScalarValue> = {};
     for (const [key, rawValue] of Object.entries(value)) {
       const nextKey = keyRenames && key === from ? to : key;
-      // 用旧键取有效值类型（覆盖值类型按旧键登记），再把值里的引用名迁移到新键。
-      const spec = dictValueSpec(field, key);
+      // field 已经是迁移后的 schema（valueByKey 的键也随元素改名 from→to），
+      // 必须用迁移后的实际键取有效值类型；用旧键会回退成默认 value spec 并丢覆盖迁移。
+      const spec = dictValueSpec(field, nextKey);
       const nextValue = spec.type === 'enum' ? renameEnumPlainValue(spec, rawValue, typeName, from, to) : rawValue;
       if (nextKey !== key || nextValue !== rawValue) changed = true;
       setScalarKey(next, nextKey, nextValue as ScalarValue);
@@ -712,21 +720,28 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
     const nextFields = type.fields.map((field) => migrateFieldSchemaForElementRename(field, typeName, from, nextName));
     let nextElements = type.elements;
     if (type.name === typeName) {
-      // 先改名，保持元素在对象中的顺序。
+      // 先迁移同类型所有元素值（含其它元素持有的自引用），再改名，保持元素在对象中的顺序。
+      const fieldByName = new Map(nextFields.map((field) => [field.name, field]));
       const renamed: Record<string, LoomElement> = {};
       for (const [name, element] of Object.entries(type.elements)) {
-        if (name !== from) {
-          renamed[name] = element;
-          continue;
-        }
-        const values: Record<string, FieldValue> = {};
+        let values = element.values;
+        const nextValues: Record<string, FieldValue> = {};
+        let valuesChanged = false;
         for (const [fieldName, rawValue] of Object.entries(element.values)) {
-          const field = nextFields.find((item) => item.name === fieldName);
-          values[fieldName] = field
-            ? (migrateFieldValueForElementRename(field, rawValue, typeName, from, nextName, state.doc) as FieldValue)
+          const field = fieldByName.get(fieldName);
+          const nextValue = field
+            ? migrateFieldValueForElementRename(field, rawValue, typeName, from, nextName, state.doc)
             : rawValue;
+          if (nextValue !== rawValue) valuesChanged = true;
+          nextValues[fieldName] = nextValue as FieldValue;
         }
-        renamed[nextName] = { ...element, values };
+        if (valuesChanged) values = nextValues;
+        const targetName = name === from ? nextName : name;
+        if (values === element.values) {
+          renamed[targetName] = element;
+        } else {
+          renamed[targetName] = { ...element, values };
+        }
       }
       nextElements = renamed;
     } else {
@@ -756,7 +771,16 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
       type.name === typeName
         ? orderedElementNames(type).map((name) => (name === from ? nextName : name))
         : type.elementOrder;
-    return { ...type, fields: nextFields, elements: nextElements, elementOrder };
+    const nextElementLabels =
+      type.name === typeName ? renameOptionLabelsKey(type.elementLabels, from, nextName) : type.elementLabels;
+    const { elementLabels: _oldElementLabels, ...typeWithoutLabels } = type;
+    return {
+      ...typeWithoutLabels,
+      fields: nextFields,
+      elements: nextElements,
+      elementOrder,
+      ...(nextElementLabels ? { elementLabels: nextElementLabels } : {}),
+    };
   });
 
   const nextSheets = state.layout.sheets.map((sheet) => {
@@ -970,11 +994,14 @@ export function deleteElement(state: EditorSnapshot, typeName: string, name: str
     for (const [elementName, element] of Object.entries(item.elements)) {
       if (elementName !== name) elements[elementName] = element;
     }
+    const nextElementLabels = removeOptionLabelsKey(item.elementLabels, name);
+    const { elementLabels: _oldElementLabels, ...itemWithoutLabels } = item;
     return {
-      ...item,
+      ...itemWithoutLabels,
       fields,
       elements,
       elementOrder: orderedElementNames(item).filter((elementName) => elementName !== name),
+      ...(nextElementLabels ? { elementLabels: nextElementLabels } : {}),
     };
   });
 
@@ -2239,6 +2266,26 @@ function groupOptionHintsByOldField(
   return grouped;
 }
 
+/** 字段内某个选择槽位上迁移选项译文键（仅内联槽位生效）；用于显式 optionRenames 提示路径。 */
+function renameOptionLabelsAtPath(field: FieldDef, path: string[], from: string, to: string): void {
+  let target: { source?: string; optionLabels?: OptionLabelMap } | undefined;
+  if (path.length === 0 && field.type === 'enum') target = field;
+  else if (path.length === 1 && path[0] === 'element' && field.type === 'array' && field.element.type === 'enum') {
+    target = field.element;
+  } else if (path.length === 1 && path[0] === 'value' && field.type === 'dict' && field.value.type === 'enum') {
+    target = field.value;
+  } else if (path.length === 1 && path[0] === 'key' && field.type === 'dict' && field.key.kind === 'enum') {
+    target = field.key;
+  } else if (path.length === 2 && path[0] === 'valueByKey' && field.type === 'dict') {
+    const spec = hasOwnKey(field.valueByKey, path[1]) ? field.valueByKey[path[1]] : undefined;
+    if (spec && spec.type === 'enum') target = spec;
+  }
+  if (!target || target.source !== 'inline') return;
+  const nextLabels = renameOptionLabelsKey(target.optionLabels, from, to);
+  if (nextLabels) target.optionLabels = nextLabels;
+  else delete target.optionLabels;
+}
+
 export function updateEnumType(state: EditorSnapshot, typeName: string, meta: EnumTypeMeta): MutationResult {
   const oldType = getType(state.doc, typeName);
   if (!oldType) throw new LoomError(`选择类型「${typeName}」不存在`);
@@ -2247,24 +2294,34 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
 
   const nextName = sanitized.name;
 
+  // 0a. 先按字段改名提示找出旧字段，并把内联选项译文按 optionRenames 提示迁移到新键；
+  // 这样界面只改 options、译文仍挂在旧键时也能通过校验并保留译文。
+  const renames = inferFieldRenames(oldType.fields, sanitized.fields, sanitized.fieldRenames);
+  const reverseRenames = new Map<string, string>();
+  for (const [oldName, newName] of renames.entries()) reverseRenames.set(newName, oldName);
+  const optionHintsByOldField = groupOptionHintsByOldField(oldType, renames, sanitized.optionRenames);
+  const migratedOptionFields: FieldDef[] = sanitized.fields.map((field) => {
+    const copy = clonePlain(field);
+    const oldField = oldType.fields.find(
+      (candidate) => (renames.get(candidate.name) ?? candidate.name) === copy.name,
+    );
+    if (!oldField) return copy;
+    for (const hint of optionHintsByOldField.get(oldField.name) ?? []) {
+      renameOptionLabelsAtPath(copy, hint.path, hint.from, hint.to);
+    }
+    return copy;
+  });
+  const preparedMeta: EnumTypeMeta = { ...sanitized, fields: migratedOptionFields };
+
   // 0. 校验：所有类型走同一套规则；是否属于资源库大类只由字段里有没有合法的「类型」决定。
   const validationTypes = state.doc.types;
-  const validationMeta: EnumTypeMeta = sanitized;
+  const validationMeta: EnumTypeMeta = preparedMeta;
   const validationDoc: LoomDoc = {
     ...state.doc,
     localization,
     types: validationTypes,
   };
   validateEnumTypeMeta(validationDoc, validationMeta, typeName);
-
-  const renames = inferFieldRenames(
-    oldType.fields,
-    validationMeta.fields,
-    sanitized.fieldRenames,
-  );
-  const reverseRenames = new Map<string, string>();
-  for (const [oldName, newName] of renames.entries()) reverseRenames.set(newName, oldName);
-  const optionHintsByOldField = groupOptionHintsByOldField(oldType, renames, sanitized.optionRenames);
 
   // 1. 迁移字段目标类型名（类型重命名）并重命名类型本身。
   let workingTypes = state.doc.types.map((type) => {
@@ -2291,7 +2348,6 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
     delete (copy as { required?: boolean }).required;
     return ensureFieldLocalized(copy);
   });
-
   const newDocBase: LoomDoc = {
     name: state.doc.name,
     types: workingTypes,
@@ -2607,7 +2663,13 @@ export function renameEnumOption(
   if (toName === fromName) return { state };
   if (field.options.includes(toName)) throw new LoomError(`选项「${toName}」已存在，不能重命名`);
 
-  const spec: FieldDef & EnumSpec = { ...field, options: field.options.map((item) => (item === fromName ? toName : item)) };
+  const migratedLabels = renameOptionLabelsKey(field.optionLabels, fromName, toName);
+  const { optionLabels: _oldOptionLabels, ...fieldWithoutLabels } = field;
+  const spec: FieldDef & EnumSpec = {
+    ...fieldWithoutLabels,
+    options: field.options.map((item) => (item === fromName ? toName : item)),
+    ...(migratedLabels ? { optionLabels: migratedLabels } : {}),
+  };
   const nextDefault = migrateEnumOptionInPlainValue(spec, spec.default, fromName, toName);
   const nextSpec: FieldDef & EnumSpec = { ...spec, default: nextDefault as string | string[] };
 
@@ -2678,10 +2740,15 @@ export function removeEnumOption(
   if (selectedEnumNames(field, field.default, state.doc).includes(optionName)) usage += 1;
   if (usage > 0) throw new LoomError(`选项「${optionName}」仍被 ${usage} 处使用，不能删除`);
 
-  const nextState = replaceFieldSpec(state, typeName, fieldName, (current) => ({
-    ...current,
-    options: current.options.filter((item) => item !== optionName),
-  }));
+  const nextState = replaceFieldSpec(state, typeName, fieldName, (current) => {
+    const nextLabels = removeOptionLabelsKey(current.optionLabels, optionName);
+    const { optionLabels: _oldOptionLabels, ...currentWithoutLabels } = current;
+    return {
+      ...currentWithoutLabels,
+      options: current.options.filter((item) => item !== optionName),
+      ...(nextLabels ? { optionLabels: nextLabels } : {}),
+    };
+  });
   return { state: nextState };
 }
 
@@ -2810,9 +2877,153 @@ export function reorderElementsInType(
 }
 
 /**
+ * 规划主语言切换：校验每个有元素的类型在目标语言下都有有效且唯一的名称译文。
+ * 返回每个类型 旧键 → 目标名称 的映射；任何缺失 / 非法 / 重名直接抛 LoomError。
+ */
+function planSourceLanguageMigration(
+  doc: LoomDoc,
+  targetLanguage: string,
+): Array<{ typeName: string; entries: Array<{ from: string; to: string }> }> {
+  const plans: Array<{ typeName: string; entries: Array<{ from: string; to: string }> }> = [];
+  for (const type of doc.types) {
+    const keys = orderedElementNames(type);
+    if (keys.length === 0) continue;
+    const labels = type.elementLabels;
+    const targets = new Map<string, string>();
+    const seen = new Map<string, string>();
+    const duplicateTargets = new Set<string>();
+    let invalidCount = 0;
+    for (const key of keys) {
+      const raw =
+        labels && hasOwnKey(labels, key) && isPlainObject(labels[key])
+          ? labels[key][targetLanguage]
+          : undefined;
+      const error = checkElementLabelText(raw);
+      const text = typeof raw === 'string' ? raw.trim() : '';
+      // 成为元素键后 "__proto__" 会破坏普通对象键；标签本身允许，但不能切换为主语言名称。
+      if (error || text === '__proto__') {
+        invalidCount += 1;
+        continue;
+      }
+      targets.set(key, text);
+      if (seen.has(text)) duplicateTargets.add(text);
+      else seen.set(text, key);
+    }
+    if (invalidCount > 0) {
+      throw new LoomError(
+        `类型「${type.name}」有 ${invalidCount} 个元素缺少有效的「${targetLanguage}」名称，不能切换主语言`,
+      );
+    }
+    if (duplicateTargets.size > 0) {
+      throw new LoomError(
+        `类型「${type.name}」在语言「${targetLanguage}」下有 ${duplicateTargets.size} 组重复的元素名称，不能切换主语言`,
+      );
+    }
+    plans.push({
+      typeName: type.name,
+      entries: keys.map((key) => ({ from: key, to: targets.get(key) ?? key })),
+    });
+  }
+  return plans;
+}
+
+/**
+ * 原子执行主语言切换：两阶段改名（唯一临时键 → 目标名称）避免目标名与现有键冲突；
+ * renameElement 会迁移引用值 / 布局 / 表格 / 箭头；随后把旧主语言名称保留为旧主语言译文，
+ * 新主语言译文从 elementLabels 移除（已成为元素键）。
+ */
+function migrateElementsToSourceLanguage(
+  state: EditorSnapshot,
+  localization: LocalizationConfig,
+): { state: EditorSnapshot; renamed: Array<{ type: string; from: string; to: string }> } {
+  const oldSource = normalizeLocalization(state.doc.localization).sourceLanguage;
+  const targetSource = localization.sourceLanguage;
+  if (targetSource === oldSource) {
+    const reconciled = reconcileDoc({ ...state.doc, localization });
+    return { state: reconcileEditor({ doc: reconciled, layout: state.layout }), renamed: [] };
+  }
+  const plans = planSourceLanguageMigration(state.doc, targetSource);
+  if (plans.length === 0) {
+    // 没有任何元素：直接切换主语言，仅规范化。
+    const reconciled = reconcileDoc({ ...state.doc, localization });
+    return { state: reconcileEditor({ doc: reconciled, layout: state.layout }), renamed: [] };
+  }
+
+  const originalLabelsByType = new Map<string, OptionLabelMap | undefined>();
+  const usedByType = new Map<string, Set<string>>();
+  for (const type of state.doc.types) {
+    originalLabelsByType.set(type.name, type.elementLabels);
+    usedByType.set(type.name, new Set(orderedElementNames(type)));
+  }
+  let counter = 0;
+  const phaseEntries = plans.map((plan) => {
+    const used = usedByType.get(plan.typeName) ?? new Set<string>();
+    for (const entry of plan.entries) used.add(entry.to);
+    return plan.entries.map((entry) => {
+      let temp = '';
+      do {
+        temp = `__loom_source_${counter}__`;
+        counter += 1;
+      } while (used.has(temp));
+      used.add(temp);
+      return { ...entry, temp };
+    });
+  });
+
+  let current = state;
+  const renamed: Array<{ type: string; from: string; to: string }> = [];
+  for (let index = 0; index < plans.length; index += 1) {
+    for (const entry of phaseEntries[index]) {
+      current = renameElement(current, plans[index].typeName, entry.from, entry.temp).state;
+      renamed.push({ type: plans[index].typeName, from: entry.from, to: entry.to });
+    }
+  }
+  for (let index = 0; index < plans.length; index += 1) {
+    for (const entry of phaseEntries[index]) {
+      current = renameElement(current, plans[index].typeName, entry.temp, entry.to).state;
+    }
+  }
+
+  const planByType = new Map(plans.map((plan, index) => [plan.typeName, phaseEntries[index]]));
+  const nextTypes = current.doc.types.map((type) => {
+    const entries = planByType.get(type.name);
+    if (!entries) return type;
+    const originalLabels = originalLabelsByType.get(type.name);
+    const nextLabels: OptionLabelMap = {};
+    for (const entry of entries) {
+      const oldEntries =
+        originalLabels && hasOwnKey(originalLabels, entry.from) ? originalLabels[entry.from] : undefined;
+      const labels: Record<string, string> = {};
+      if (oldEntries && typeof oldEntries === 'object') {
+        for (const [language, text] of Object.entries(oldEntries)) {
+          if (language === targetSource || language === oldSource) continue;
+          if (!localization.languages.includes(language)) continue;
+          if (typeof text !== 'string' || !text.trim()) continue;
+          labels[language] = text.trim();
+        }
+      }
+      if (localization.languages.includes(oldSource)) labels[oldSource] = entry.from;
+      if (Object.keys(labels).length > 0) nextLabels[entry.to] = labels;
+    }
+    const { elementLabels: _oldElementLabels, ...rest } = type;
+    return {
+      ...rest,
+      ...(Object.keys(nextLabels).length > 0 ? { elementLabels: nextLabels } : {}),
+    };
+  });
+
+  const reconciled = reconcileDoc({
+    ...current.doc,
+    types: nextTypes,
+    localization,
+  });
+  return { state: reconcileEditor({ doc: reconciled, layout: current.layout }), renamed };
+}
+
+/**
  * 更新多语言配置：至少保留 1 个语言；displayLanguage 不在语言列表中时自动加入
- * （未提供显示语言则回退到第一个）。变更后 reconcile 所有元素的多语言默认结构：
- * 新增语言补默认值，不丢旧语言值。
+ * （未提供显示语言则回退到第一个）。解除当前主语言会被拒绝（除非显式给新的合法主语言）。
+ * 主语言切换时原子迁移所有元素键 / 引用 / 布局 / 表格 / 箭头与标签译文。
  */
 export function updateLocalization(
   state: EditorSnapshot,
@@ -2849,9 +3060,25 @@ export function updateLocalization(
   } else {
     displayLanguage = languages[0];
   }
-  const localization = normalizeLocalization({ languages, displayLanguage });
-  const reconciled = reconcileDoc({ ...state.doc, localization });
-  return { state: reconcileEditor({ doc: reconciled, layout: state.layout }) };
+  const explicitSource =
+    typeof input.sourceLanguage === 'string' && input.sourceLanguage.trim()
+      ? input.sourceLanguage.trim()
+      : '';
+  let sourceLanguage = explicitSource || current.sourceLanguage;
+  // 显式给出的新主语言不在列表中时补入列表（与 displayLanguage 的处理一致）；
+  // 但只是“删除当前主语言”而没有真正的新主语言时必须拒绝。
+  if (explicitSource && explicitSource !== current.sourceLanguage && !languages.includes(explicitSource)) {
+    languages = [...languages, explicitSource];
+  }
+  if (!languages.includes(sourceLanguage)) {
+    throw new LoomError('不能从支持的数据语言中移除当前主语言，请先切换主语言');
+  }
+  const localization = normalizeLocalization({ languages, displayLanguage, sourceLanguage });
+  const migrated = migrateElementsToSourceLanguage(state, localization);
+  return {
+    state: migrated.state,
+    ...(migrated.renamed.length > 0 ? { renamed: migrated.renamed } : {}),
+  };
 }
 
 /** 设置 / 清除选择类型图标（null 表示清除）。 */
@@ -2892,6 +3119,50 @@ export function setElementIcon(
   const nextTypes = state.doc.types.map((item) =>
     item.name === typeName ? { ...item, elements: nextElements } : item,
   );
+  return { state: { ...state, doc: { ...state.doc, types: nextTypes } } };
+}
+
+/**
+ * 写入 / 清除元素在非主语言下的显示名称译文（元素键不变）。
+ * 主语言名称必须通过 renameElement 修改；空串提交视为清除译文。
+ */
+export function setElementLabelValue(
+  state: EditorSnapshot,
+  typeName: string,
+  elementName: string,
+  language: string,
+  value: string,
+): MutationResult {
+  const type = getType(state.doc, typeName);
+  if (!type) throw new LoomError(`选择类型「${typeName}」不存在`);
+  if (!hasOwnKey(type.elements, elementName)) throw new LoomError(`元素「${elementName}」不存在`);
+  const localization = normalizeLocalization(state.doc.localization);
+  if (language === localization.sourceLanguage) {
+    throw new LoomError('主语言名称请直接重命名元素');
+  }
+  if (!localization.languages.includes(language)) {
+    throw new LoomError(`语言「${language}」未启用`);
+  }
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text) {
+    const error = checkElementLabelText(value);
+    if (error) throw new LoomError(error);
+  }
+  const existing =
+    type.elementLabels &&
+    hasOwnKey(type.elementLabels, elementName) &&
+    type.elementLabels[elementName] &&
+    typeof type.elementLabels[elementName] === 'object'
+      ? type.elementLabels[elementName][language] ?? ''
+      : '';
+  if (existing === text) return { state };
+  const nextLabels = setElementLabel(type.elementLabels, elementName, language, text, localization.sourceLanguage);
+  const { elementLabels: _oldElementLabels, ...typeWithoutLabels } = type;
+  const nextType = {
+    ...typeWithoutLabels,
+    ...(nextLabels ? { elementLabels: nextLabels } : {}),
+  };
+  const nextTypes = state.doc.types.map((item) => (item.name === typeName ? nextType : item));
   return { state: { ...state, doc: { ...state.doc, types: nextTypes } } };
 }
 
@@ -3678,6 +3949,13 @@ export function duplicateElements(
       values: buildCopiedValues(sourceType, sourceElement.values, copyMap, state.doc),
       ...(sourceElement.icon ? { icon: clonePlain(sourceElement.icon) } : {}),
     };
+    if (sourceType.elementLabels && hasOwnKey(sourceType.elementLabels, source.name)) {
+      const copiedLabels = sourceType.elementLabels[source.name];
+      targetType.elementLabels = {
+        ...(targetType.elementLabels ?? {}),
+        [target.name]: clonePlain(copiedLabels),
+      };
+    }
     // 副本按复制顺序追加到目标类型的稳定元素顺序末尾。
     targetType.elementOrder = [...previousOrder, target.name];
   }
@@ -3891,6 +4169,7 @@ function repairScalarSpec(
   knownTypeNames: Set<string>,
   ownerTypeName: string,
   firstTypeName: string,
+  languages: readonly string[],
 ): ScalarSpec {
   const input = isPlainObject(raw) ? raw : {};
   const rawType = typeof input.type === 'string' && (SCALAR_TYPES as string[]).includes(input.type)
@@ -3975,6 +4254,7 @@ function repairScalarSpec(
     const multiple = input.multiple === true;
     if (input.source === 'inline') {
       const options = normalizeChoiceOptions(input.options);
+      const optionLabels = normalizeOptionLabels(input.optionLabels, options, languages);
       const validSet = new Set(options);
       let defaultOut: string | string[];
       if (multiple) {
@@ -3994,6 +4274,7 @@ function repairScalarSpec(
         enumType: '',
         multiple,
         options,
+        ...(optionLabels ? { optionLabels } : {}),
         autoExtend: false,
         allowCycle: true,
         direction: 'out',
@@ -4128,6 +4409,7 @@ function repairFieldDef(
   knownTypeNames: Set<string>,
   ownerTypeName: string,
   firstTypeName: string,
+  languages: readonly string[],
 ): FieldDef | null {
   if (!isPlainObject(raw)) return null;
   const rawType = raw.type;
@@ -4135,7 +4417,7 @@ function repairFieldDef(
   const type = rawType as FieldType;
 
   if (type === 'array') {
-    const element = repairScalarSpec(raw.element, 'integer', knownTypeNames, ownerTypeName, firstTypeName);
+    const element = repairScalarSpec(raw.element, 'integer', knownTypeNames, ownerTypeName, firstTypeName, languages);
     const defaultList = Array.isArray(raw.default)
       ? raw.default.filter((item): item is ScalarValue => isRepairableScalarValue(element, item))
       : [];
@@ -4146,11 +4428,14 @@ function repairFieldDef(
     let key: DictKeySpec;
     if (rawKey.kind === 'enum') {
       if (rawKey.source === 'inline') {
+        const keyOptions = normalizeChoiceOptions(rawKey.options);
+        const keyLabels = normalizeOptionLabels(rawKey.optionLabels, keyOptions, languages);
         key = {
           kind: 'enum',
           source: 'inline',
           enumType: '',
-          options: normalizeChoiceOptions(rawKey.options),
+          options: keyOptions,
+          ...(keyLabels ? { optionLabels: keyLabels } : {}),
           autoExtend: false,
           allowCycle: true,
           direction: 'out',
@@ -4173,7 +4458,7 @@ function repairFieldDef(
     } else {
       key = { kind: 'string' };
     }
-    const value = repairScalarSpec(raw.value, 'integer', knownTypeNames, ownerTypeName, firstTypeName);
+    const value = repairScalarSpec(raw.value, 'integer', knownTypeNames, ownerTypeName, firstTypeName, languages);
     const valueByKey: Record<string, ScalarSpec> = {};
     if (key.kind === 'enum' && isPlainObject(raw.valueByKey)) {
       for (const [entryKey, rawSpec] of Object.entries(raw.valueByKey)) {
@@ -4182,7 +4467,14 @@ function repairFieldDef(
           typeof rawSpec.type === 'string' && (SCALAR_TYPES as string[]).includes(rawSpec.type)
             ? (rawSpec.type as ScalarType)
             : 'integer';
-        valueByKey[entryKey] = repairScalarSpec(rawSpec, specType, knownTypeNames, ownerTypeName, firstTypeName);
+        valueByKey[entryKey] = repairScalarSpec(
+          rawSpec,
+          specType,
+          knownTypeNames,
+          ownerTypeName,
+          firstTypeName,
+          languages,
+        );
       }
     }
     const defaultRaw = isPlainObject(raw.default) ? raw.default : {};
@@ -4195,7 +4487,7 @@ function repairFieldDef(
   }
 
   return applyRepairedLocalized(
-    { ...repairScalarSpec(raw, type as ScalarType, knownTypeNames, ownerTypeName, firstTypeName), name } as FieldDef,
+    { ...repairScalarSpec(raw, type as ScalarType, knownTypeNames, ownerTypeName, firstTypeName, languages), name } as FieldDef,
     raw,
   );
 }
@@ -4436,6 +4728,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
     fields: FieldDef[];
     elements: PreparedElement[];
     elementOrder: string[];
+    elementLabels?: OptionLabelMap;
   }
 
   const preparedTypes: PreparedType[] = entries.map((entry) => {
@@ -4450,7 +4743,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
       if (!isPlainObject(rawField)) continue;
       const fieldName = typeof rawField.name === 'string' ? rawField.name.trim() : '';
       if (!fieldName || usedFieldNames.has(fieldName)) continue;
-      const repaired = repairFieldDef(rawField, fieldName, knownTypeNames, entry.name, firstTypeName);
+      const repaired = repairFieldDef(rawField, fieldName, knownTypeNames, entry.name, firstTypeName, localization.languages);
       if (!repaired) continue;
       usedFieldNames.add(fieldName);
       fields.push(repaired);
@@ -4521,6 +4814,12 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
           : undefined;
       elements.push({ name, rawValues, ...(elementIcon ? { icon: elementIcon } : {}) });
     }
+    const elementLabels = normalizeElementLabels(
+      raw.elementLabels,
+      elementOrder,
+      localization.languages,
+      localization.sourceLanguage,
+    );
 
     return {
       name: entry.name,
@@ -4532,6 +4831,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
       fields,
       elements,
       elementOrder,
+      ...(elementLabels ? { elementLabels } : {}),
     };
   });
 
@@ -4550,6 +4850,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
       fields: type.fields,
       elements,
       elementOrder: type.elementOrder.slice(),
+      ...(type.elementLabels ? { elementLabels: type.elementLabels } : {}),
     };
   });
   const preliminaryDoc: LoomDoc = {
@@ -4613,6 +4914,7 @@ export function reconcileDoc(doc: LoomDoc): LoomDoc {
       fields: type.fields,
       elements,
       elementOrder: type.elementOrder.slice(),
+      ...(type.elementLabels ? { elementLabels: type.elementLabels } : {}),
     };
   });
 

@@ -18,6 +18,8 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const commands = await jiti.import('../src/application/commands/index.ts');
 const revMod = await jiti.import('../src/application/commands/rev.ts');
 const serialize = await jiti.import('../src/loom/serialize.ts');
+const schemaMod = await jiti.import('../src/loom/schema.ts');
+const documentMod = await jiti.import('../src/loom/document.ts');
 const sample = await jiti.import('../src/loom/sample.ts');
 const guideMod = await jiti.import('../src/cli/guide.ts');
 const rawValidate = await jiti.import('../src/application/commands/rawValidate.ts');
@@ -219,6 +221,81 @@ check('原工程 JSON 严格校验：合法工程通过，缺 source/multiple、
   badTable.editor.sheets[0].tables = 'bad';
   assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badTable)).some((item) => item.includes('tables')));
   assert.ok(blankForValue);
+});
+
+check('原工程 JSON 校验：真实 localization 下的 optionLabels / elementLabels / sourceLanguage', () => {
+  let state = documentMod.createBlankEditorSnapshot();
+  state = documentMod.updateLocalization(state, {
+    languages: ['zh-CN', 'ja-JP'],
+    displayLanguage: 'zh-CN',
+    sourceLanguage: 'zh-CN',
+  }).state;
+  state = documentMod.createEnumType(state, {
+    name: '校验样例',
+    primary: false,
+    cardFields: [],
+    fields: [
+      {
+        ...schemaMod.makeInlineEnumSpec(['甲', '乙'], false),
+        name: '选项',
+        optionLabels: { 甲: { 'ja-JP': 'A' } },
+        default: '',
+      },
+    ],
+  }).state;
+  state = documentMod.addElement(state, '校验样例', '元素一').state;
+  state = documentMod.setElementLabelValue(state, '校验样例', '元素一', 'ja-JP', 'Element 1').state;
+  const view = serialize.buildInitialView(state.layout);
+  const validText = serialize.serializeProject(state, view, true);
+  assert.deepEqual(rawValidate.validateRawProjectText(validText), [], '启用 ja 的合法 optionLabels / elementLabels 应通过');
+
+  // 旧工程缺 sourceLanguage：按规范回退 languages[0] 后仍应通过。
+  const legacy = JSON.parse(validText);
+  delete legacy.editor.localization.sourceLanguage;
+  assert.deepEqual(rawValidate.validateRawProjectText(JSON.stringify(legacy)), [], '缺失 sourceLanguage 的旧工程应兼容通过');
+
+  // 未启用语言的 optionLabels 必须报出，且不得出现“的的”重复前缀。
+  const badOption = JSON.parse(validText);
+  badOption.editor.schema['校验样例'].fields[0].optionLabels = { 甲: { 'fr-FR': 'A' } };
+  const optionProblems = rawValidate.validateRawProjectText(JSON.stringify(badOption));
+  assert.ok(optionProblems.some((item) => item.includes('校验样例') && item.includes('未启用')));
+  assert.ok(!optionProblems.some((item) => item.includes('的的')), '错误文案不应出现“的的”');
+
+  // 未知选项键 / 非法文本也要报出。
+  const badOptionKey = JSON.parse(validText);
+  badOptionKey.editor.schema['校验样例'].fields[0].optionLabels = { 不存在: { 'ja-JP': 'X' } };
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badOptionKey)).some((item) => item.includes('不存在')));
+  const badOptionText = JSON.parse(validText);
+  badOptionText.editor.schema['校验样例'].fields[0].optionLabels = { 甲: { 'ja-JP': 'x'.repeat(61) } };
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badOptionText)).some((item) => item.includes('不能超过 60')));
+
+  // 非法 elementLabels：未知元素 / 主语言 / 未启用语言 / 空文本 / 超长 / 非对象。
+  const badElementKey = JSON.parse(validText);
+  badElementKey.editor.schema['校验样例'].elementLabels = { 未知元素: { 'ja-JP': 'X' } };
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badElementKey)).some((item) => item.includes('未知元素')));
+  const badElementSource = JSON.parse(validText);
+  badElementSource.editor.schema['校验样例'].elementLabels = { 元素一: { 'zh-CN': '主语言不应出现' } };
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badElementSource)).some((item) => item.includes('主语言')));
+  const badElementLanguage = JSON.parse(validText);
+  badElementLanguage.editor.schema['校验样例'].elementLabels = { 元素一: { 'fr-FR': 'X' } };
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badElementLanguage)).some((item) => item.includes('未启用')));
+  const badElementText = JSON.parse(validText);
+  badElementText.editor.schema['校验样例'].elementLabels = { 元素一: { 'ja-JP': '   ' } };
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badElementText)).some((item) => item.includes('不能为空')));
+  const badElementShape = JSON.parse(validText);
+  badElementShape.editor.schema['校验样例'].elementLabels = 'bad';
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badElementShape)).some((item) => item.includes('elementLabels')));
+
+  // 非法 sourceLanguage：非字符串 / 格式非法 / 不在 languages 中。
+  const badSourceType = JSON.parse(validText);
+  badSourceType.editor.localization.sourceLanguage = 123;
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badSourceType)).some((item) => item.includes('sourceLanguage')));
+  const badSourceFormat = JSON.parse(validText);
+  badSourceFormat.editor.localization.sourceLanguage = 'zh CN';
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badSourceFormat)).some((item) => item.includes('有效的语言代码')));
+  const badSourceMissing = JSON.parse(validText);
+  badSourceMissing.editor.localization.sourceLanguage = 'fr-FR';
+  assert.ok(rawValidate.validateRawProjectText(JSON.stringify(badSourceMissing)).some((item) => item.includes('必须存在于 languages')));
 });
 
 check('文件模式原子写 CAS：磁盘内容与读取时不一致时拒绝覆盖（CONFLICT），原文件字节不变', () => {

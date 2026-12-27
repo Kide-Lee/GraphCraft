@@ -22,8 +22,10 @@ import { createPortal } from 'react-dom';
 import type { CommitResult, EnumSpec, LoomDoc, ScalarValue } from '../../types';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
+import { choiceOptionDisplayFor } from '../../schema';
 import {
   choiceOptionsFor,
+  matchChoiceKey,
   multiChoiceValue,
   sameStringList,
   singleChoiceValue,
@@ -38,6 +40,8 @@ export interface TableEnumCellProps {
   onCommit(next: ScalarValue): CommitResult;
   placeholder?: string;
   ariaLabel?: string;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
 }
 
 interface MenuPosition {
@@ -53,11 +57,24 @@ const stopEvent = (event: { stopPropagation(): void }): void => {
 };
 
 /** 单选选择单元格：引用资源时可输入过滤 / 自动扩展，自定义选项只能从列表中选择。 */
-export function EnumCell({ doc, spec, value, onCommit, placeholder, ariaLabel }: TableEnumCellProps) {
+export function EnumCell({
+  doc,
+  spec,
+  value,
+  onCommit,
+  placeholder,
+  ariaLabel,
+  language,
+}: TableEnumCellProps) {
   const t = useT();
   const inline = spec.source === 'inline';
   const currentText = singleChoiceValue(spec, value);
-  const [draft, setDraft] = useState(currentText);
+  const displayLabel = (option: string): string =>
+    choiceOptionDisplayFor(spec, option, doc, language);
+  const displayCurrent = displayLabel(currentText);
+  const [draft, setDraft] = useState(displayCurrent);
+  /** 本次聚焦期间用户是否实际改动过输入（未改动时失焦 / 回车不得提交）。 */
+  const [draftDirty, setDraftDirty] = useState(false);
   const [focused, setFocused] = useState(false);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -69,15 +86,19 @@ export function EnumCell({ doc, spec, value, onCommit, placeholder, ariaLabel }:
   const menuId = useId();
 
   useEffect(() => {
-    if (!focused) setDraft(currentText);
-  }, [currentText, focused]);
+    if (!focused) setDraft(displayCurrent);
+  }, [currentText, focused, displayCurrent]);
 
   const { options: allNames, targetMissing } = useMemo(
     () => choiceOptionsFor(spec, doc),
     [spec, doc],
   );
   const lowered = query.trim().toLowerCase();
-  const filtered = lowered ? allNames.filter((name) => name.toLowerCase().includes(lowered)) : allNames;
+  const filtered = lowered
+    ? allNames.filter(
+        (name) => name.toLowerCase().includes(lowered) || displayLabel(name).toLowerCase().includes(lowered),
+      )
+    : allNames;
   const options = filtered.slice(0, ENUM_OPTION_LIMIT);
   const optionsLengthRef = useRef(options.length);
   optionsLengthRef.current = options.length;
@@ -118,25 +139,33 @@ export function EnumCell({ doc, spec, value, onCommit, placeholder, ariaLabel }:
   }, [activeIndex, open]);
 
   const commitText = (raw: string): boolean => {
-    const next = raw.trim();
+    const rawText = raw.trim();
+    const match = matchChoiceKey(rawText, allNames, displayLabel);
+    let next: string;
+    if (rawText === '') next = '';
+    else if (match.key !== null) next = match.key;
+    else if (match.ambiguous || inline) {
+      setDraft(displayCurrent);
+      setDraftDirty(false);
+      setOpen(false);
+      return false;
+    }
+    else next = rawText;
     if (next === currentText) {
-      setDraft(currentText);
+      setDraft(displayCurrent);
+      setDraftDirty(false);
       setOpen(false);
       return true;
     }
-    // 自定义选项只能从列表中选择：过滤文本不会被当成新值提交。
-    if (inline && next !== '' && !allNames.includes(next)) {
-      setDraft(currentText);
-      setOpen(false);
-      return false;
-    }
     const result = onCommit(next);
     if (!result.ok) {
-      setDraft(currentText);
+      setDraft(displayCurrent);
+      setDraftDirty(false);
       setOpen(false);
       return false;
     }
-    setDraft(next);
+    setDraft(displayLabel(next));
+    setDraftDirty(false);
     setOpen(false);
     return true;
   };
@@ -149,25 +178,35 @@ export function EnumCell({ doc, spec, value, onCommit, placeholder, ariaLabel }:
 
   const handleFocus = (): void => {
     setFocused(true);
-    setDraft(currentText);
+    setDraft(displayCurrent);
+    setDraftDirty(false);
     openMenu();
   };
 
   const handleChange = (raw: string): void => {
     setDraft(raw);
+    setDraftDirty(true);
     setQuery(raw);
     setActiveIndex(-1);
     setOpen(true);
   };
 
+  /** 只有真正编辑过、且内容与当前显示名不同，失焦 / 回车才允许提交。 */
+  const hasEditedDraft = (): boolean => draftDirty && draft.trim() !== displayCurrent.trim();
+
   const handleBlur = (): void => {
     if (suppressBlurRef.current) {
       suppressBlurRef.current = false;
+      setDraftDirty(false);
       setFocused(false);
       setOpen(false);
       return;
     }
-    commitText(draft);
+    if (hasEditedDraft()) commitText(draft);
+    else {
+      setDraft(displayCurrent);
+      setDraftDirty(false);
+    }
     setFocused(false);
     setOpen(false);
   };
@@ -185,8 +224,17 @@ export function EnumCell({ doc, spec, value, onCommit, placeholder, ariaLabel }:
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      const chosen = open && activeIndex >= 0 && options[activeIndex] ? options[activeIndex] : draft;
-      if (commitText(chosen)) finishWithSuccess();
+      const chosen = open && activeIndex >= 0 && options[activeIndex] ? options[activeIndex] : null;
+      if (chosen) {
+        if (commitText(chosen)) finishWithSuccess();
+      } else if (hasEditedDraft()) {
+        if (commitText(draft)) finishWithSuccess();
+      } else {
+        // 未编辑时回车只收起候选，不改写当前值（显示译文可能与别的原始键同名）。
+        setDraft(displayCurrent);
+        setDraftDirty(false);
+        setOpen(false);
+      }
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -207,7 +255,8 @@ export function EnumCell({ doc, spec, value, onCommit, placeholder, ariaLabel }:
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      setDraft(currentText);
+      setDraft(displayCurrent);
+      setDraftDirty(false);
       setOpen(false);
       suppressBlurRef.current = true;
       inputRef.current?.blur();
@@ -299,7 +348,7 @@ export function EnumCell({ doc, spec, value, onCommit, placeholder, ariaLabel }:
                       chooseOption(name);
                     }}
                   >
-                    <span className="loom-table-enum-option-text">{name}</span>
+                    <span className="loom-table-enum-option-text">{displayLabel(name)}</span>
                     {name === currentText ? <Icon name="check" size={11} /> : null}
                   </button>
                 ))
@@ -328,9 +377,12 @@ export function MultiEnumCell({
   onCommit,
   placeholder,
   ariaLabel,
+  language,
 }: TableEnumCellProps) {
   const t = useT();
   const inline = spec.source === 'inline';
+  const displayLabel = (option: string): string =>
+    choiceOptionDisplayFor(spec, option, doc, language);
   const selected = useMemo(() => multiChoiceValue(spec, value), [spec, value]);
   const { options: allNames, targetMissing } = useMemo(
     () => choiceOptionsFor(spec, doc),
@@ -346,7 +398,11 @@ export function MultiEnumCell({
   const menuId = useId();
 
   const lowered = query.trim().toLowerCase();
-  const filtered = lowered ? allNames.filter((name) => name.toLowerCase().includes(lowered)) : allNames;
+  const filtered = lowered
+    ? allNames.filter(
+        (name) => name.toLowerCase().includes(lowered) || displayLabel(name).toLowerCase().includes(lowered),
+      )
+    : allNames;
   const options = filtered.slice(0, ENUM_OPTION_LIMIT);
 
   /** 弹层在拿到 fixed 坐标后才真正挂载；首次挂载完成后再聚焦筛选框。 */
@@ -471,8 +527,10 @@ export function MultiEnumCell({
       }
       const raw = query.trim();
       if (raw === '') return;
-      if (allNames.includes(raw)) {
-        toggleOption(raw);
+      const match = matchChoiceKey(raw, allNames, displayLabel);
+      if (match.ambiguous) return;
+      if (match.key !== null) {
+        toggleOption(match.key);
         setQuery('');
         setActiveIndex(-1);
         return;
@@ -511,7 +569,8 @@ export function MultiEnumCell({
         ? t('目标选择类型还没有元素')
         : t('没有匹配的选项');
   const triggerLabel = ariaLabel ? `${ariaLabel} · ${t('选择值')}` : t('选择值');
-  const summaryText = selected.length > 0 ? selected.join('、') : (placeholder ?? '—');
+  const summaryText =
+    selected.length > 0 ? selected.map((name) => displayLabel(name)).join('、') : (placeholder ?? '—');
 
   return (
     <>
@@ -614,7 +673,7 @@ export function MultiEnumCell({
                       <span className="loom-table-enum-check" aria-hidden="true">
                         {active ? <Icon name="check" size={10} /> : null}
                       </span>
-                      <span className="loom-table-enum-option-text">{name}</span>
+                      <span className="loom-table-enum-option-text">{displayLabel(name)}</span>
                     </button>
                   );
                 })

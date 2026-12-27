@@ -44,6 +44,7 @@ import type {
   ScalarValue,
 } from '../types';
 import {
+  elementLabelFor,
   getElement,
   getType,
   isLocalizedField,
@@ -81,8 +82,11 @@ export interface InspectorProps {
     language: string,
     value: FieldValue,
   ): CommitResult;
-  /** 重命名（共享数据，两栏都可用）。 */
-  onRename(typeName: string, from: string, to: string): CommitResult;
+  /**
+   * 名称提交（带本栏语言，共享数据，两栏都可用）：
+   * 主语言时重命名元素键；非主语言时写入 / 清除该语言的名称译文。
+   */
+  onCommitElementName(typeName: string, elementKey: string, language: string, nextName: string): CommitResult;
   /** 显隐切换；仅右栏渲染该按钮（左栏可不传）。 */
   onToggleVisible?(): void;
   /** 删除；仅右栏渲染该按钮（左栏可不传）。 */
@@ -167,7 +171,7 @@ export function Inspector({
   projectDir,
   projectSaved,
   onCommitFieldValue,
-  onRename,
+  onCommitElementName,
   onToggleVisible,
   onDelete,
   onRevealElement,
@@ -184,6 +188,10 @@ export function Inspector({
 
   const displayLanguage = doc.localization?.displayLanguage ?? 'zh-CN';
   const activeLanguage = language ?? displayLanguage;
+  const sourceLanguage =
+    doc.localization?.sourceLanguage || doc.localization?.languages?.[0] || displayLanguage;
+  // 元素键是主语言名称；本栏显示名按 activeLanguage 解析（缺失回退 displayLanguage / 元素键）。
+  const displayName = elementLabelFor(doc, type, element.name, activeLanguage);
   const activeLanguageLabel = languageDisplayName(activeLanguage) || activeLanguage;
   const languageOptions = useMemo(() => {
     const configured =
@@ -195,7 +203,7 @@ export function Inspector({
     return configured;
   }, [doc.localization, displayLanguage, activeLanguage]);
   const [editingName, setEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState(element.name);
+  const [nameDraft, setNameDraft] = useState(displayName);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
@@ -211,10 +219,15 @@ export function Inspector({
   useEffect(() => {
     editingRef.current = false;
     setEditingName(false);
-    setNameDraft(element.name);
+    setNameDraft(displayName);
     setRenameError(null);
     setIconError(null);
-  }, [element.type, element.name]);
+  }, [element.type, element.name, activeLanguage, sourceLanguage]);
+
+  // 另一栏改了当前语言的名称时，非编辑态同步草稿；编辑中保留用户输入不重置。
+  useEffect(() => {
+    if (!editingRef.current) setNameDraft(displayName);
+  }, [displayName]);
 
   useEffect(() => {
     setIconPickerOpen(false);
@@ -263,7 +276,7 @@ export function Inspector({
 
   const startEditing = () => {
     editingRef.current = true;
-    setNameDraft(element.name);
+    setNameDraft(displayName);
     setRenameError(null);
     setEditingName(true);
   };
@@ -282,8 +295,8 @@ export function Inspector({
   const commitName = (source: 'enter' | 'blur') => {
     if (!editingRef.current) return;
     const next = nameDraft.trim();
-    if (next === element.name) {
-      setNameDraft(element.name);
+    if (next === displayName) {
+      setNameDraft(displayName);
       setRenameError(null);
       stopEditing();
       return;
@@ -292,16 +305,17 @@ export function Inspector({
     const fail = (message: string) => {
       setRenameError(message);
       if (source === 'blur') {
-        setNameDraft(element.name);
+        setNameDraft(displayName);
         stopEditing();
       }
     };
 
-    if (!next) {
+    // 主语言名称不能为空；非主语言留空表示清除该语言译文并回退主语言名称。
+    if (!next && activeLanguage === sourceLanguage) {
       fail(t('元素名称不能为空'));
       return;
     }
-    const result = onRename(element.type, element.name, next);
+    const result = onCommitElementName(element.type, element.name, activeLanguage, next);
     if (!result.ok) {
       fail(result.error || t('重命名失败'));
     } else {
@@ -401,6 +415,7 @@ export function Inspector({
           projectSaved={projectSaved}
           anchorId="field-array"
           ariaLabel={controlLabel}
+          language={activeLanguage}
           onCommit={commit}
           onRevealElement={onRevealElement}
         />
@@ -420,6 +435,7 @@ export function Inspector({
           projectSaved={projectSaved}
           anchorId="field-dict"
           ariaLabel={controlLabel}
+          language={activeLanguage}
           onCommit={commit}
           onRevealElement={onRevealElement}
         />
@@ -436,6 +452,7 @@ export function Inspector({
         anchorId={scalarAnchor(field.type)}
         revealTestId={field.type === 'enum' ? 'field-reveal' : undefined}
         ariaLabel={controlLabel}
+        language={activeLanguage}
         compact={inline}
         inline={inline}
         onCommit={commit}
@@ -475,8 +492,8 @@ export function Inspector({
   const paneTestId = reference ? 'inspector-reference' : 'inspector';
   const paneMode = reference ? 'reference' : 'edit';
   const paneAriaLabel = reference
-    ? t('左栏「{name}」', { name: element.name })
-    : t('编辑「{name}」', { name: element.name });
+    ? t('左栏「{name}」', { name: displayName })
+    : t('编辑「{name}」', { name: displayName });
   const closeText = exitComparison ? t('退出对照模式') : t('关闭检查器');
   const languageAriaLabel = onLanguageChange
     ? reference
@@ -540,7 +557,7 @@ export function Inspector({
                     } else if (event.key === 'Escape') {
                       event.preventDefault();
                       event.stopPropagation();
-                      setNameDraft(element.name);
+                      setNameDraft(displayName);
                       setRenameError(null);
                       stopEditing();
                     }
@@ -550,9 +567,9 @@ export function Inspector({
                 <h2
                   className="panel-title loom-inspector-name"
                   data-testid={nameTextTestId}
-                  title={element.name}
+                  title={displayName}
                 >
-                  {element.name}
+                  {displayName}
                 </h2>
               )}
               {!editingName && (
@@ -561,7 +578,7 @@ export function Inspector({
                   className="icon-btn panel-title-edit loom-title-edit"
                   data-testid={nameEditTestId}
                   onClick={startEditing}
-                  aria-label={t('重命名「{name}」', { name: element.name })}
+                  aria-label={t('重命名「{name}」', { name: displayName })}
                   title={t('重命名')}
                 >
                   <Icon name="edit" size={14} />

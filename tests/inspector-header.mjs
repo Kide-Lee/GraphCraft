@@ -172,8 +172,8 @@ check('A1 只有一个共享 inspectorHead 与一个可写面板；reference 只
     "const paneClassName = reference",
     "const paneTestId = reference ? 'inspector-reference' : 'inspector';",
     "const paneMode = reference ? 'reference' : 'edit';",
-    "t('左栏「{name}」', { name: element.name })",
-    "t('编辑「{name}」', { name: element.name })",
+    "t('左栏「{name}」', { name: displayName })",
+    "t('编辑「{name}」', { name: displayName })",
   ]) {
     assert(INSPECTOR.includes(snippet), `可写面板缺少：${snippet}`);
   }
@@ -238,12 +238,12 @@ check('A4 类型行 / 名称行：两栏都可重命名；编辑按钮、输入�
   assert(/data-testid=\{nameInputTestId\}[\s\S]*?onBlur=\{\(\) => commitName\('blur'\)\}/.test(HEAD), '名称输入框应保留 blur 提交');
   assert(HEAD.includes('data-testid={nameTextTestId}'), '名称 h2 应绑定两栏区分 testid');
   assert(HEAD.includes('className="panel-title loom-inspector-name"'), '名称 h2 应保留 panel-title + loom-inspector-name');
-  assert(HEAD.includes('title={element.name}'), '名称 h2 应保留完整 title');
+  assert(HEAD.includes('title={displayName}') && HEAD.includes('{displayName}'), '名称 h2 应显示本栏解析名并保留完整 title');
   assert(HEAD.includes('{!editingName && ('), '编辑按钮应对两栏都渲染（非编辑态）');
   assert(!/editable\s*&&\s*!editingName/.test(HEAD), '编辑按钮仍被 editable 限制');
   assert(HEAD.includes('data-testid={nameEditTestId}') && HEAD.includes('onClick={startEditing}'), '编辑按钮应绑定两栏 testid 并调用 startEditing');
   assert(HEAD.indexOf('data-testid={nameEditTestId}') > HEAD.indexOf('data-testid={nameTextTestId}'), '编辑按钮应紧邻名称之后');
-  assert(HEAD.includes("aria-label={t('重命名「{name}」', { name: element.name })}") && HEAD.includes("title={t('重命名')}"), '编辑按钮缺少动态可访问名 / title');
+  assert(HEAD.includes("aria-label={t('重命名「{name}」', { name: displayName })}") && HEAD.includes("title={t('重命名')}"), '编辑按钮缺少按本栏名称解析的动态可访问名 / title');
   assert(HEAD.includes('{renameError && (') && HEAD.includes('{iconError && ('), '重命名 / 图标错误应两栏都能显示（不再受 editable 限制）');
   assert(HEAD.includes('data-testid={nameErrorTestId} role="alert"') && HEAD.includes('data-testid={iconErrorTestId} role="alert"'), '两类错误应保留 role=alert 及两栏 testid');
   assert(HEAD.indexOf('data-testid={nameErrorTestId}') > HEAD.indexOf('loom-inspector-title-row'), '错误信息应位于名称行之后');
@@ -390,7 +390,7 @@ check('B5 App JSX：双栏两栏都接字段 / 重命名 / 图标写入；仅右
   assert(refPane.includes('language={activeReferenceLanguage}') && refPane.includes('\n                  reference\n'), '左栏应传 language=activeReferenceLanguage + reference');
   assert(refPane.includes('exitComparison'), '左栏应标记 exitComparison（双栏语言代码 / 退出对照）');
   assert(refPane.includes('onCommitFieldValue={handleInspectorFieldValue}'), '左栏必须接收字段写入回调');
-  assert(refPane.includes('onRename={handleRenameElement}'), '左栏必须接收重命名回调（共享名称）');
+  assert(refPane.includes('onCommitElementName={handleCommitElementName}'), '左栏必须接收带语言名称提交回调（共享名称）');
   assert(refPane.includes('onSetElementIcon={handleSetElementIcon}'), '左栏必须接收图标回调（共享图标）');
   assert(refPane.includes('onLanguageChange={handleSelectReferenceLanguage}'), '左栏语言按钮应接 handleSelectReferenceLanguage');
   assert(refPane.includes('onClose={handleComparisonClose}'), '左栏关闭应退出双栏');
@@ -402,7 +402,7 @@ check('B5 App JSX：双栏两栏都接字段 / 重命名 / 图标写入；仅右
   assert(editorPane.includes('language={activeEditLanguage}'), '右栏应保持当前编辑语言');
   assert(editorPane.includes('exitComparison'), '右栏双栏时也应显示语言代码 / 退出对照语义');
   assert(editorPane.includes('onCommitFieldValue={handleInspectorFieldValue}'), '右栏必须接收字段写入回调');
-  assert(editorPane.includes('onRename={handleRenameElement}'), '右栏必须接收重命名回调');
+  assert(editorPane.includes('onCommitElementName={handleCommitElementName}'), '右栏必须接收带语言名称提交回调');
   assert(editorPane.includes('onSetElementIcon={handleSetElementIcon}'), '右栏必须接收图标回调');
   assert(editorPane.includes('onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}'), '右栏应保留类型感知的显隐回调');
   assert(editorPane.includes('onDelete={() => deleteRefs([primaryRef])}'), '右栏应保留删除回调');
@@ -418,7 +418,7 @@ check('B5 App JSX：双栏两栏都接字段 / 重命名 / 图标写入；仅右
   assert(singlePane.includes('key="inspector-editor-pane"'), '单栏应继续渲染编辑栏');
   assert(singlePane.includes('language={activeEditLanguage}') && singlePane.includes('onLanguageChange={handleSelectEditLanguage}'), '单栏应保留当前编辑语言与语言切换');
   assert(singlePane.includes('onCommitFieldValue={handleInspectorFieldValue}'), '单栏必须接字段写入回调');
-  assert(singlePane.includes('onRename={handleRenameElement}') && singlePane.includes('onSetElementIcon={handleSetElementIcon}'), '单栏应保留重命名 / 图标编辑能力');
+  assert(singlePane.includes('onCommitElementName={handleCommitElementName}') && singlePane.includes('onSetElementIcon={handleSetElementIcon}'), '单栏应保留带语言名称编辑 / 图标编辑能力');
   assert(singlePane.includes('onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}') && singlePane.includes('onDelete={() => deleteRefs([primaryRef])}'), '单栏应保留类型感知的显隐 / 删除按钮');
   assert(!singlePane.includes('exitComparison'), '单栏不应标记 exitComparison（关闭为普通关闭，语言按钮为纯图标）');
   assert(!/\n\s+reference\n/.test(singlePane), '单栏不应标记 reference 左栏');
@@ -427,6 +427,7 @@ check('B5 App JSX：双栏两栏都接字段 / 重命名 / 图标写入；仅右
 
   assert(countOf(APP, '<Inspector') === 3, 'App 应恰好渲染 3 个 Inspector 分支（双栏左 / 双栏右 / 单栏）');
   assert(countOf(APP, 'onCommitFieldValue={handleInspectorFieldValue}') === 3, '三个 Inspector 分支都必须接专属写入回调');
+  assert(countOf(APP, 'onCommitElementName={handleCommitElementName}') === 3, '三个 Inspector 分支都必须接带语言的名称提交回调');
   assert(!/onChangeValue=\{handleChangeValue\}/.test(dual) && !singlePane.includes('onChangeValue='), 'Inspector 不应再使用 Canvas 的 onChangeValue 整值回调');
   assert(APP.includes('onChangeValue={handleChangeValue}'), 'Canvas 的 onChangeValue={handleChangeValue} 必须保留');
 });
@@ -440,17 +441,39 @@ check('B6 非保存的局部状态：不写回 snapshot / serialization；refere
 
 /* ══ C. 写入调用链（静态契约；行为由 tests/inspector-write.mjs 执行回归） ══ */
 
-const HANDLER = sliceBetween(APP, 'function handleInspectorFieldValue(', 'function handleRenameElement(', 'handleInspectorFieldValue');
+const HANDLER = sliceBetween(APP, 'function handleInspectorFieldValue(', 'function handleCommitElementName(', 'handleInspectorFieldValue');
+const NAME_HANDLER = sliceBetween(APP, 'function handleCommitElementName(', 'function handleApplyReferenceWrite(', 'handleCommitElementName');
 const LEGACY_HANDLER = sliceBetween(APP, 'function handleChangeValue(', 'function handleInspectorFieldValue(', 'handleChangeValue');
 
-check('C1 Inspector props 类型安全：onCommitFieldValue / onRename / onSetElementIcon 必填；无旧 onChangeValue / referenceLanguage', () => {
+check('C1 Inspector props 类型安全：onCommitFieldValue / onCommitElementName / onSetElementIcon 必填；无旧 onChangeValue / referenceLanguage', () => {
   assert(/onCommitFieldValue\(\s*typeName: string,\s*elementName: string,\s*fieldName: string,\s*language: string,\s*value: FieldValue,\s*\): CommitResult;/.test(PROPS), 'onCommitFieldValue 应为必填且接收 language + 原始值');
-  assert(/onRename\(typeName: string, from: string, to: string\): CommitResult;/.test(PROPS), 'onRename 应为必填');
+  assert(/onCommitElementName\(typeName: string, elementKey: string, language: string, nextName: string\): CommitResult;/.test(PROPS), 'onCommitElementName 应为必填且接收 language');
   assert(/onSetElementIcon\(typeName: string, elementName: string, icon: IconRef \| null\): CommitResult;/.test(PROPS), 'onSetElementIcon 应为必填');
   assert(/onToggleVisible\?\(\): void;/.test(PROPS) && /onDelete\?\(\): void;/.test(PROPS), '仅显隐 / 删除为可选回调（仅右栏使用）');
   assert(!PROPS.includes('onChangeValue'), 'Inspector 不应保留旧 onChangeValue prop');
   assert(!PROPS.includes('referenceLanguage'), 'Inspector 不应保留旧 referenceLanguage prop');
   assert(!/只读对照|只读栏/.test(PROPS), 'InspectorProps 注释不应再描述只读栏');
+});
+
+check('C1b App 名称提交在最新快照上按主语言分支：主语言 rename / 非主语言写 elementLabels；主语言改名同步 selection', () => {
+  assert(
+    /function handleCommitElementName\(\s*typeName: string,\s*elementName: string,\s*language: string,\s*nextName: string,\s*\): CommitResult/.test(NAME_HANDLER),
+    'handleCommitElementName 签名应显式接收 language + nextName',
+  );
+  assert(
+    NAME_HANDLER.includes('normalizeLocalization(snapshotRef.current.doc.localization).sourceLanguage'),
+    'handler 应从最新快照解析主语言',
+  );
+  assert(NAME_HANDLER.includes('if (language !== sourceLanguage) {'), '非主语言分支必须存在');
+  assert(
+    NAME_HANDLER.includes('runMutation((prev) => setElementLabelValue(prev, typeName, elementName, language, nextName)'),
+    '非主语言必须在最新 state 上写 elementLabels 译文',
+  );
+  assert(
+    NAME_HANDLER.includes('runMutation((prev) => renameElement(prev, typeName, elementName, nextName)'),
+    '主语言必须在最新 state 上 renameElement',
+  );
+  assert(NAME_HANDLER.includes('ref.type === typeName && ref.name === elementName ? { ...ref, name: nextName } : ref'), '主语言改名必须同步 selection');
 });
 
 check('C2 Inspector 提交只传「本栏语言 + 控件原始新值」；绝不在组件内用渲染时 raw 组装整映射', () => {

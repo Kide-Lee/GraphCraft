@@ -4,6 +4,7 @@ import { Icon } from '../Icon';
 import { orderedElementNames } from '../schema';
 import {
   isResourceBigType,
+  resourceCategoryLabelFor,
   resourceBigTypes,
   resourceSubcategories,
   type ResourceSubcategory,
@@ -420,7 +421,9 @@ export function Rail({
               const active = activeSubcategory === category.key;
               const isReal = category.kind === 'sub';
               const isConfig = category.kind === 'config';
-              const label = isConfig ? t(category.label) : category.label;
+              const label = isConfig
+                ? t(category.label)
+                : resourceCategoryLabelFor(doc, activeType, category.key);
               const lifted = isReal && subDrag?.id === category.key;
               return (
                 <button

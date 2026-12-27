@@ -46,7 +46,7 @@ import {
   type ArrowGeometry,
 } from '../geometry';
 import { describeEdge, edgeStringHash, type EdgePresentation } from '../edgePresentation';
-import { cardElementColor, getType } from '../schema';
+import { cardElementColor, elementLabelFor, getType } from '../schema';
 import { useT } from '../i18n';
 import { CreateMenu } from './CreateMenu';
 import { ElementCard } from './ElementCard';
@@ -1708,8 +1708,19 @@ export function Canvas({
           <div className="edge-label-layer loom-arrow-labels">
             {labeledArrowViews.map((view) => {
               const selected = selectedArrowId === view.arrow.id;
-              const title = t(view.presentation.labelTitleKey, view.presentation.labelTitleParams);
-              const ariaLabel = t(view.presentation.labelAriaKey, view.presentation.labelAriaParams);
+              const localizedName = elementLabelFor(
+                doc,
+                view.presentation.referenced.type,
+                view.presentation.referenced.name,
+              );
+              const title = t(view.presentation.labelTitleKey, {
+                ...view.presentation.labelTitleParams,
+                name: localizedName,
+              });
+              const ariaLabel = t(view.presentation.labelAriaKey, {
+                ...view.presentation.labelAriaParams,
+                name: localizedName,
+              });
               return (
                 <button
                   key={view.key}
@@ -1970,6 +1981,7 @@ export function Canvas({
 
       {chooser && (
         <ReferenceChooser
+          doc={doc}
           writes={chooser.writes}
           source={chooser.source}
           target={chooser.target}

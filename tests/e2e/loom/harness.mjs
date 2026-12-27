@@ -24,6 +24,28 @@ const ROOT_FOR_PLACEHOLDER = '__LOOM_REPO_ROOT__';
 const TEMP_FOR_PLACEHOLDER = '__LOOM_SUITE_TEMP__';
 const ASSETS_FOR_PLACEHOLDER = '__LOOM_ASSETS_DIR__';
 
+/** LOOM_PROFILE=1|true 时记录逐 check 墙钟耗时并打印（只在 result.json 的 results 条目里新增 ms 字段）。 */
+function parseProfile(raw = process.env.LOOM_PROFILE) {
+  return raw === '1' || raw === 'true';
+}
+
+/**
+ * 窗口策略（自动化 e2e）：
+ * - show：`--show` / `LOOM_SHOW=1`，沿用原逻辑：窗口可见且聚焦（GRAPHCRAFT_HEADLESS=0）。
+ * - hidden：`LOOM_HIDDEN=1`，旧行为：渲染器加载但窗口完全不显示。
+ * - inactive：默认。headless 启动（GRAPHCRAFT_HEADLESS=1）后再由 harness 调
+ *   `BrowserWindow.showInactive()` 把窗口映射到显示上但不抢焦点：Chromium 合成器持续出帧，
+ *   真实 rAF 恢复（实测约 120fps，随显示器刷新率）；隐藏窗口的真实 rAF 会被节流到约 1fps，而 Playwright 的 click 可操作性
+ *   稳定检查要等两个真实帧（每个 click 约 2s），映射后降到约 20ms。
+ * 环境变量非法/空值一律按未设置处理（默认 inactive）。
+ */
+function parseWindowMode(show) {
+  if (show) return 'show';
+  const truthy = (value) => value === '1' || value === 'true';
+  if (truthy(process.env.LOOM_HIDDEN)) return 'hidden';
+  return 'inactive';
+}
+
 function parseSuiteOptions(meta) {
   const argValue = (flag) => {
     const index = process.argv.indexOf(flag);
@@ -47,6 +69,8 @@ function parseSuiteOptions(meta) {
     updateFixtures: process.argv.includes('--update-fixtures') || process.env.LOOM_UPDATE_FIXTURES === '1',
     noDocs: process.argv.includes('--no-docs') || process.env.LOOM_NO_DOCS === '1',
     json: process.argv.includes('--json'),
+    profile: parseProfile(),
+    windowMode: parseWindowMode(process.argv.includes('--show') || process.env.LOOM_SHOW === '1'),
     enabledSections,
   };
 }
@@ -140,7 +164,7 @@ export function createContext(meta, rawOptions = null) {
     if (docsWrites) fs.mkdirSync(DOCS_SCREENSHOTS_DIR, { recursive: true });
   };
 
-  ctx.record = (name, ok, detail) => {
+  ctx.record = (name, ok, detail, profile) => {
     const entry = {
       suiteId: meta.id,
       sectionId: ctx.currentSection?.id ?? null,
@@ -149,6 +173,7 @@ export function createContext(meta, rawOptions = null) {
       ok: Boolean(ok),
     };
     if (detail !== undefined) entry.detail = detail;
+    if (options.profile && profile && typeof profile.wallMs === 'number') entry.ms = profile.wallMs;
     ctx.results.push(entry);
     if (ok) {
       console.log(`  ✓ ${name}`);
@@ -171,14 +196,15 @@ export function createContext(meta, rawOptions = null) {
       : (index >= 0 ? `${meta.id}/s${section.id}/c${index + 1}` : `${meta.id}/unregistered`);
     const previousCanonical = ctx.currentCanonicalId;
     ctx.currentCanonicalId = canonicalId;
+    const startedAtCheck = Date.now();
     try {
       if (index < 0) throw new Error(`manifest 中段落 ${section.id} 缺少此 check 名称，请同步 manifest 与套件源码`);
       const detail = await fn();
-      ctx.record(name, true, typeof detail === 'string' ? detail : undefined);
+      ctx.record(name, true, typeof detail === 'string' ? detail : undefined, { wallMs: Date.now() - startedAtCheck });
       return true;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      ctx.record(name, false, detail);
+      ctx.record(name, false, detail, { wallMs: Date.now() - startedAtCheck });
       if (ctx.page) {
         const slug = name
           .replace(/[^\p{Letter}\p{Number}]+/gu, '-')
@@ -352,6 +378,118 @@ async function waitForFile(predicate, description, timeoutMs = 8000) {
   );
 }
 
+/**
+ * 等两帧真实渲染落定（默认 inactive 映射窗口后约 2 帧≈16ms）。
+ * 隐藏窗口（LOOM_HIDDEN=1）的 rAF 被节流到 ~1fps，此时最多回退到旧固定等待时长，
+ * 保证旧模式下不会比原来更慢。调用方必须给出旧固定等待时长作为有界上限。
+ */
+async function waitForNextPaint(legacyFallbackMs = 100) {
+  if (!ctx.page) {
+    await sleep(legacyFallbackMs);
+    return;
+  }
+  const frames = ctx.page
+    .evaluate(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+        }),
+    )
+    .catch(() => undefined);
+  let timer = null;
+  const fallback = new Promise((resolve) => {
+    timer = setTimeout(resolve, legacyFallbackMs);
+  });
+  try {
+    await Promise.race([frames, fallback]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+/** 画布卡片/表格位置签名；拖拽/连线进行中返回 null（视为尚未落定）。 */
+async function canvasLayoutSignature() {
+  return ctx.page.evaluate(() => {
+    const canvas = document.querySelector('[data-testid="canvas"]');
+    if (!canvas) return null;
+    if (canvas.classList.contains('is-card-dragging') || canvas.classList.contains('is-connecting')) return null;
+    if (canvas.querySelector('[data-testid="element-card"].is-dragging')) return null;
+    const boxes = Array.from(canvas.querySelectorAll('[data-testid="element-card"], [data-testid="loom-table"]')).map(
+      (element) => {
+        const rect = element.getBoundingClientRect();
+        return `${element.getAttribute('data-testid')}:${Math.round(rect.x * 10)},${Math.round(rect.y * 10)},${Math.round(rect.width * 10)},${Math.round(rect.height * 10)}`;
+      },
+    );
+    return boxes.join('|');
+  });
+}
+
+/** 等画布布局连续两次采样一致（且没有进行中的卡片拖拽/连线），再等两帧渲染。 */
+async function waitForCanvasLayoutStable(description, timeoutMs = 5000, legacyFallbackMs = 100) {
+  let previous = null;
+  await waitFor(
+    async () => {
+      const signature = await canvasLayoutSignature();
+      if (signature === null) {
+        previous = null;
+        return false;
+      }
+      if (previous !== null && signature === previous) return true;
+      previous = signature;
+      return false;
+    },
+    description,
+    timeoutMs,
+    20,
+  );
+  await waitForNextPaint(legacyFallbackMs);
+}
+
+/** 等某个元素 boundingBox 连续两次采样一致（布局提交完成），再等两帧渲染。 */
+async function waitForStableLocatorBox(locator, description, timeoutMs = 5000, legacyFallbackMs = 100) {
+  let previous = null;
+  await waitFor(
+    async () => {
+      const box = await locator.boundingBox();
+      if (!box) return false;
+      if (
+        previous &&
+        Math.abs(box.x - previous.x) < 0.01 &&
+        Math.abs(box.y - previous.y) < 0.01 &&
+        Math.abs(box.width - previous.width) < 0.01 &&
+        Math.abs(box.height - previous.height) < 0.01
+      ) {
+        return true;
+      }
+      previous = box;
+      return false;
+    },
+    description,
+    timeoutMs,
+    20,
+  );
+  await waitForNextPaint(legacyFallbackMs);
+}
+
+/** 等目标子树内所有有限 CSS 动画/过渡跑完（无限循环动画忽略）。 */
+async function waitForFiniteAnimationsFinished(locator, description, timeoutMs = 5000) {
+  // 先过两帧，确保刚挂载元素触发的动画/过渡已经开始，避免在旧渲染上提前通过（隐藏窗口回退到旧 80ms）。
+  await waitForNextPaint(80);
+  await waitFor(
+    () =>
+      locator.evaluate((element) =>
+        element.getAnimations({ subtree: true }).every((animation) => {
+          const timing = animation.effect?.getTiming?.();
+          if (timing?.iterations === Infinity) return true;
+          return animation.playState === 'finished' || animation.playState === 'idle';
+        }),
+      ),
+    description,
+    timeoutMs,
+    25,
+  );
+}
+
 /** 元素字段值；不存在时抛错，方便断言。 */
 function fieldValue(file, typeName, elementName, fieldName) {
   const element = file?.types?.[typeName]?.[elementName];
@@ -365,9 +503,10 @@ function launchEnv() {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   env.GRAPHCRAFT_USER_DATA_DIR = ctx.userDataDir;
-  // 默认无头：窗口不显示，整套 e2e 在后台跑完（应用侧 GRAPHCRAFT_HEADLESS=1
-  // 会跳过 win.show()，并已关闭 backgroundThrottling）。加 --show 可恢复可视窗口。
-  env.GRAPHCRAFT_HEADLESS = ctx.options.show ? '0' : '1';
+  // 默认（windowMode=inactive）用 GRAPHCRAFT_HEADLESS=1 启动（主进程跳过 win.show()），再由 launchApp
+  // 在窗口渲染后调用 showInactive() 映射窗口、不抢焦点，让渲染器持续出帧；LOOM_HIDDEN=1 才是窗口完全
+  // 不显示的旧隐藏路径；加 --show（GRAPHCRAFT_HEADLESS=0）恢复可见且聚焦的窗口。
+  env.GRAPHCRAFT_HEADLESS = ctx.options.windowMode === 'show' ? '0' : '1';
   return env;
 }
 
@@ -468,13 +607,48 @@ async function launchApp(label) {
     }
   });
   await ctx.page.waitForSelector('.topbar', { timeout: 30000 });
-  // 等第一帧就绪后再改窗口尺寸；过早 setContentSize 会被首次 show 的窗口管理覆盖。
-  await ctx.page.waitForTimeout(400);
+  if (ctx.options.windowMode === 'inactive') {
+    // 窗口已渲染出首帧（.topbar）后映射到显示上但不抢焦点：隐藏窗口的真实 rAF 被节流到 ~1fps，
+    // Playwright 的可操作性稳定检查要等两个真实帧（每个 click ~2s）；映射后实测约 120fps（随刷新率）。不改主进程代码。
+    const mapped = await ctx.app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (!win || win.isDestroyed()) return false;
+      if (win.isVisible()) return true;
+      win.showInactive();
+      return true;
+    });
+    if (mapped) console.log(`  · [window] 已映射窗口（showInactive，不抢焦点）以便渲染器持续出帧`);
+    await waitFor(
+      () =>
+        ctx.app.evaluate(({ BrowserWindow }) => {
+          const win = BrowserWindow.getAllWindows()[0];
+          return Boolean(win && !win.isDestroyed() && win.isVisible());
+        }),
+      '窗口映射完成（isVisible 且未销毁）',
+      4000,
+      20,
+    );
+    // 等映射后的真实渲染帧（隐藏窗口的 rAF 只有在映射生效后才会恢复高帧率；最多回退 400ms）。
+    await waitForNextPaint(400);
+  } else {
+    // 隐藏窗口 rAF 被节流、--show 由主进程显示；非默认窗口模式保留原启动缓冲（等第一帧就绪）。
+    await ctx.page.waitForTimeout(400);
+  }
+  // 映射/首帧就绪后再改窗口尺寸；过早 setContentSize 会被首次 show 的窗口管理覆盖。
   await ctx.app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0];
     win.setContentSize(1440, 900);
   });
-  await ctx.page.waitForTimeout(500);
+  await waitFor(
+    async () => {
+      const size = await ctx.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+      return size.width === 1440 && size.height === 900;
+    },
+    '窗口内容视口稳定为 1440×900',
+    5000,
+    20,
+  );
+  await waitForNextPaint(500);
   await installDialogStub();
 }
 
@@ -563,13 +737,41 @@ async function loadExampleProject() {
   await ctx.page.getByRole('menuitem', { name: /打开示例文件/ }).click();
   await waitToast('已载入示例工程', '载入示例工程提示');
   await waitFor(async () => (await ctx.page.locator('.project-name-text').innerText()).trim() === '精密装配 · 示例', '示例工程标题');
-  await ctx.page.waitForTimeout(450);
+  await waitFor(
+    async () => {
+      const state = await ctx.page.evaluate(() => ({
+        sidebarOpen: Boolean(document.querySelector('.app')?.classList.contains('sidebar-open')),
+        cards: document.querySelectorAll('[data-testid="element-card"]').length,
+        arrows: document.querySelectorAll('[data-testid="reference-arrow"]').length,
+        empty: document.querySelectorAll('.empty-state').length,
+      }));
+      return !state.sidebarOpen && state.cards === 27 && state.arrows > 0 && state.empty === 0;
+    },
+    '示例工程画布落定（27 张卡片 / 引用箭头 / 左栏默认收起）',
+    8000,
+    20,
+  );
+  await waitForNextPaint(450);
 }
 
 async function waitForAppReady() {
   await ctx.page.waitForSelector('.topbar', { timeout: 30000 });
   await ctx.page.waitForSelector('.app', { timeout: 30000 });
-  await ctx.page.waitForTimeout(250);
+  await waitFor(
+    async () =>
+      ctx.page.evaluate(() => {
+        const name = document.querySelector('.project-name-text')?.textContent?.trim() ?? '';
+        const fontsReady = !document.fonts || document.fonts.status === 'loaded';
+        return Boolean(name) &&
+          document.title === `${name} · GraphCraft` &&
+          Boolean(document.querySelector('[data-testid="canvas"]')) &&
+          fontsReady;
+      }),
+    '应用首屏就绪（项目名 / 文档标题 / 画布已挂载）',
+    8000,
+    20,
+  );
+  await waitForNextPaint(250);
 }
 
 const RESOURCE_BIG_SET = new Set(RESOURCE_BIG_TYPES);
@@ -586,7 +788,7 @@ async function currentRailMode() {
 
 async function waitForRailCollapsed(description = '收起 Rail') {
   await waitFor(async () => !(await railIsExpanded()), description, 4000);
-  await ctx.page.waitForTimeout(120);
+  await waitForNextPaint(120);
 }
 
 async function waitForSidebarType(typeName) {
@@ -596,7 +798,7 @@ async function waitForSidebarType(typeName) {
     `左栏切换到「${typeName}」`,
     5000,
   );
-  await ctx.page.waitForTimeout(120);
+  await waitForNextPaint(120);
 }
 
 /** 展开枚举 Rail：收起/切回后点「枚举」，等新建类型按钮出现。 */
@@ -604,7 +806,7 @@ async function openEnumRail() {
   if (await railIsExpanded()) {
     if ((await currentRailMode()) === 'enum') {
       await ctx.page.locator('[data-testid="rail-new-type"]').waitFor({ timeout: 5000 });
-      await ctx.page.waitForTimeout(100);
+      await waitForNextPaint(100);
       return;
     }
     // 资源库大类展开 → 先返回四个常驻按钮，再进入枚举列表。
@@ -613,7 +815,7 @@ async function openEnumRail() {
   }
   await ctx.page.locator('[data-testid="rail-kind"][data-rail-kind="枚举"]').click();
   await ctx.page.locator('[data-testid="rail-new-type"]').waitFor({ timeout: 5000 });
-  await ctx.page.waitForTimeout(100);
+  await waitForNextPaint(100);
 }
 
 /**
@@ -710,25 +912,51 @@ async function renameSelectedElement(nextName) {
     `检查器标题重命名为「${nextName}」`,
     5000,
   );
-  await ctx.page.waitForTimeout(120);
+  await waitForNextPaint(120);
 }
 
 async function selectSidebarElement(type, name) {
   const item = sidebarItem(type, name);
   await item.locator('.sidebar-item-main').click();
-  await ctx.page.waitForTimeout(150);
+  await waitFor(
+    async () => {
+      const className = await item.getAttribute('class');
+      if (!className || !className.split(/\s+/).includes('is-selected')) return false;
+      const title = ctx.page.locator('[data-testid="element-name"]');
+      if ((await title.count()) !== 1) return false;
+      return (await title.innerText()).trim() === name;
+    },
+    `侧栏选择 ${type}/${name} 后检查器同步显示`,
+    5000,
+    15,
+  );
+  await waitForNextPaint(150);
 }
 
 async function toggleSidebarVisibility(type, name) {
   const item = sidebarItem(type, name);
-  await item.locator('[data-testid="sidebar-toggle-visible"]').click();
-  await ctx.page.waitForTimeout(200);
+  const toggle = item.locator('[data-testid="sidebar-toggle-visible"]');
+  const before = await toggle.getAttribute('aria-pressed');
+  await toggle.click();
+  await waitFor(
+    async () => {
+      const after = await toggle.getAttribute('aria-pressed');
+      if (after === null) return false;
+      return before === 'true' ? after === 'false' : after === 'true';
+    },
+    `切换 ${type}/${name} 的可见性（aria-pressed 翻转）`,
+    5000,
+    15,
+  );
+  await waitForNextPaint(200);
 }
 
 /** 点击画布空白处（页面 1 底部偏中间，卡片 / 底栏之外）。 */
 async function clickCanvasBlank(x = 720, y = 780) {
   await ctx.page.mouse.click(x, y);
-  await ctx.page.waitForTimeout(120);
+  // 空白点击不保证落在空白（缩放/视图变化后该点可能压到卡片、toast 或箭头），应用也不保证它一定清空全部选中；
+  // 这里只等点击后的两帧渲染落定（隐藏窗口回退旧 120ms），不新增“选中已清空”的更强语义断言。
+  await waitForNextPaint(120);
 }
 
 async function dragBox(from, dx, dy) {
@@ -737,7 +965,7 @@ async function dragBox(from, dx, dy) {
   await ctx.page.mouse.move(from.x + from.width / 2 + dx / 2, from.y + 12 + dy / 2, { steps: 5 });
   await ctx.page.mouse.move(from.x + from.width / 2 + dx, from.y + 12 + dy, { steps: 8 });
   await ctx.page.mouse.up();
-  await ctx.page.waitForTimeout(250);
+  await waitForCanvasLayoutStable('卡片拖拽释放后拖拽状态清除且布局落定', 5000, 250);
 }
 
 /** 模拟真实拖动滑动条到某个值（React 的 value tracker 会忽略直接赋值，需要原生 setter + input 事件）。 */
@@ -747,7 +975,8 @@ async function moveDecimalSlider(slider, value) {
     if (setter) setter.call(element, String(next));
     element.dispatchEvent(new Event('input', { bubbles: true }));
   }, value);
-  await ctx.page.waitForTimeout(90);
+  // 调用方随后都用 waitForFile 等真实落盘（420ms 防抖）；这里只保证本次 input 事件已提交并渲染一帧。
+  await waitForNextPaint(90);
 }
 
 async function rightDrag(fromLocator, toLocator) {
@@ -763,11 +992,28 @@ async function rightDrag(fromLocator, toLocator) {
   await ctx.page.mouse.move(sx + 8, sy + 8, { steps: 4 });
   await ctx.page.mouse.move(tx, ty, { steps: 12 });
   await ctx.page.mouse.up({ button: 'right' });
-  await ctx.page.waitForTimeout(250);
+  await waitFor(
+    () =>
+      ctx.page.evaluate(() => {
+        const canvas = document.querySelector('[data-testid="canvas"]');
+        if (!canvas) return false;
+        return !canvas.classList.contains('is-connecting') && !document.querySelector('.loom-connect-svg');
+      }),
+    '右键拖拽释放后连线预览状态清除',
+    4000,
+    15,
+  );
+  await waitForNextPaint(250);
   // 有多个候选时会弹出 reference-chooser；选择第一个候选，让拖拽语义生效。
   if ((await ctx.page.locator('[data-testid="reference-chooser"]').count()) > 0) {
     await ctx.page.locator('[data-testid="reference-option"]').first().click();
-    await ctx.page.waitForTimeout(200);
+    await waitFor(
+      async () => (await ctx.page.locator('[data-testid="reference-chooser"]').count()) === 0,
+      '选择引用写入候选后选择器关闭',
+      4000,
+      15,
+    );
+    await waitForNextPaint(200);
   }
 }
 
@@ -823,8 +1069,21 @@ async function railSubcategories() {
 }
 
 async function selectSubcategory(key) {
-  await ctx.page.locator(`[data-testid="rail-subcategory"][data-subcategory-key="${key}"]`).click();
-  await ctx.page.waitForTimeout(150);
+  const button = ctx.page.locator(`[data-testid="rail-subcategory"][data-subcategory-key="${key}"]`);
+  const before = await button.getAttribute('aria-pressed');
+  await button.click();
+  await waitFor(
+    async () => {
+      const after = await button.getAttribute('aria-pressed');
+      if (after === null) return false;
+      // 真实小类为切换语义：未选中→选中（展开列表），已选中→取消选中（收起列表）。
+      return before === 'true' ? after === 'false' : after === 'true';
+    },
+    `小类「${key}」选中态切换`,
+    5000,
+    15,
+  );
+  await waitForNextPaint(150);
 }
 
 /** 侧栏头部纯文本（类型 / 小类 / 数量），压缩空白便于断言。 */
@@ -891,7 +1150,7 @@ async function closeCreateMenuIfOpen() {
   if ((await ctx.page.locator('[data-testid="create-menu"]').count()) > 0) {
     await ctx.page.keyboard.press('Escape');
     await ctx.page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 3000 });
-    await ctx.page.waitForTimeout(80);
+    await waitForNextPaint(80);
   }
 }
 
@@ -900,16 +1159,25 @@ async function openCreateMenuAtBlank(prefer) {
   await closeCreateMenuIfOpen();
   const point = await findBlankPoint(prefer);
   await ctx.page.mouse.click(point.x, point.y, { button: 'right' });
-  await ctx.page.locator('[data-testid="create-menu"]').waitFor({ timeout: 5000 });
-  await ctx.page.waitForTimeout(80);
+  const menu = ctx.page.locator('[data-testid="create-menu"]');
+  await menu.waitFor({ timeout: 5000 });
+  // 菜单带 loomMenuIn 0.14s 入场动画；等其 finished 再到稳定终态（后续 click 也需要它已稳定）。
+  await waitForFiniteAnimationsFinished(menu, '创建菜单入场动画结束');
   return point;
 }
 
 async function rightClickCreateCard(typeName, prefer) {
+  const before = await ctx.page.locator('[data-testid="element-card"]').count();
   const point = await openCreateMenuAtBlank(prefer);
   await ctx.page.locator(`[data-testid="create-card-option"][data-create-type="${typeName}"]`).click();
   await ctx.page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 5000 });
-  await ctx.page.waitForTimeout(250);
+  await waitFor(
+    async () => (await ctx.page.locator('[data-testid="element-card"]').count()) === before + 1,
+    `右键新建「${typeName}」卡片`,
+    5000,
+    15,
+  );
+  await waitForCanvasLayoutStable(`右键新建「${typeName}」卡片布局落定`, 5000, 250);
   return point;
 }
 
@@ -923,8 +1191,10 @@ async function rightClickCreateTable(typeName, prefer) {
     `右键新建「${typeName}」表格`,
     5000,
   );
-  await ctx.page.waitForTimeout(250);
-  return { point, table: ctx.page.locator('[data-testid="loom-table"]').nth(before) };
+  const table = ctx.page.locator('[data-testid="loom-table"]').nth(before);
+  await table.waitFor({ state: 'visible', timeout: 5000 });
+  await waitForStableLocatorBox(table, `右键新建「${typeName}」表格布局落定`, 5000, 250);
+  return { point, table };
 }
 
 async function clickTableCorner(table, { shift = false } = {}) {
@@ -932,10 +1202,23 @@ async function clickTableCorner(table, { shift = false } = {}) {
   if (!box) throw new Error('表格标题角不可见');
   const x = box.x + Math.min(48, box.width / 2);
   const y = box.y + box.height / 2;
+  const before = await table.getAttribute('data-selected');
   if (shift) await ctx.page.keyboard.down('Shift');
   await ctx.page.mouse.click(x, y);
   if (shift) await ctx.page.keyboard.up('Shift');
-  await ctx.page.waitForTimeout(200);
+  await waitFor(
+    async () => {
+      const after = await table.getAttribute('data-selected');
+      if (after === null) return false;
+      // Shift 单击是 toggle；普通单击是 replace（目标始终为选中）。
+      if (shift) return before === 'true' ? after === 'false' : after === 'true';
+      return after === 'true';
+    },
+    `点击表格标题角后选中态落定（shift=${shift}）`,
+    4000,
+    15,
+  );
+  await waitForNextPaint(200);
 }
 
 async function shiftClickCard(target) {
@@ -948,6 +1231,7 @@ async function shiftClickCard(target) {
 }
 
 async function dragTableCorner(table, dx, dy) {
+  const origin = await table.boundingBox();
   const box = await table.locator('[data-testid="table-corner"]').boundingBox();
   if (!box) throw new Error('表格标题角不可见');
   const sx = box.x + Math.min(48, box.width / 2);
@@ -957,7 +1241,18 @@ async function dragTableCorner(table, dx, dy) {
   await ctx.page.mouse.move(sx + dx / 2, sy + dy / 2, { steps: 5 });
   await ctx.page.mouse.move(sx + dx, sy + dy, { steps: 8 });
   await ctx.page.mouse.up();
-  await ctx.page.waitForTimeout(300);
+  await waitFor(
+    async () => {
+      if (!origin) return true;
+      const now = await table.boundingBox();
+      if (!now) return false;
+      return Math.abs(now.x - origin.x) > 0.5 || Math.abs(now.y - origin.y) > 0.5;
+    },
+    '表格拖拽位移已提交',
+    4000,
+    15,
+  );
+  await waitForCanvasLayoutStable('表格拖拽释放后布局落定', 5000, 300);
 }
 
 async function sidebarNames() {
@@ -1001,7 +1296,15 @@ async function openProjectFromDialog(filePath, description) {
       + `fileExists=${fs.existsSync(absolutePath)}`,
     );
   }
-  await ctx.page.waitForTimeout(220);
+  // 打开成功以标题 / toast / projectPath 之一为准；Title 由 React effect 在工程状态提交后写入，
+  // 所以再等标题与项目名一致、画布布局连续两帧稳定（旧实现是固定 220ms）。
+  await waitFor(
+    async () => (await ctx.page.title()) === expectedTitle,
+    `${description}：文档标题落定`,
+    6000,
+    20,
+  );
+  await waitForCanvasLayoutStable(`${description}：打开后画布内容落定`, 6000, 220);
 }
 
 /**
@@ -1054,14 +1357,20 @@ async function addFieldInSettings(name, type) {
   await ctx.page.locator('[data-testid="new-field-type"]').selectOption(type);
   await ctx.page.locator('[data-testid="new-field-confirm"]').click();
   await settingsFieldRow(name).waitFor({ timeout: 5000 });
-  await ctx.page.waitForTimeout(80);
+  await waitForNextPaint(80);
 }
 
 async function fillSettingsNumber(fieldName, testId, value) {
   const row = settingsFieldRow(fieldName);
   const input = row.locator(`[data-testid="${testId}"]`);
   await input.fill(String(value));
-  await ctx.page.waitForTimeout(60);
+  await waitFor(
+    async () => (await input.inputValue()) === String(value),
+    `设置项 ${fieldName}/${testId} 填入 ${value}`,
+    3000,
+    15,
+  );
+  await waitForNextPaint(60);
 }
   Object.assign(ctx, { waitFor, storedRecord, storedFile, waitForFile, fieldValue, launchEnv, installDialogStub, setDialogPaths, getDialogCalls, logProcess, launchApp, closeApp, card, sidebarItem, inspectorField, settingsFieldRow, sheetTab, currentSheetName, sheetTabLocator, switchSheet, sheetFromFile, tableFromFile, waitToast, loadExampleProject, waitForAppReady, railIsExpanded, currentRailMode, waitForRailCollapsed, waitForSidebarType, openEnumRail, openTypeFromRail, collapseSidebar, selectedElementName, addElementFromSidebar, createNamedElement, renameSelectedElement, selectSidebarElement, toggleSidebarVisibility, clickCanvasBlank, dragBox, moveDecimalSlider, rightDrag, takeScreenshot, openEnumTypeFromRail, railTypeNames, railSubcategories, selectSubcategory, sidebarHeaderText, selectRailTypeByKind, findBlankPoint, closeCreateMenuIfOpen, openCreateMenuAtBlank, rightClickCreateCard, rightClickCreateTable, clickTableCorner, shiftClickCard, dragTableCorner, sidebarNames, openProjectFromDialog, readTableMetrics, addFieldInSettings, fillSettingsNumber, sleep, sel, RESOURCE_BIG_SET });
 
@@ -1197,7 +1506,16 @@ export async function runSuiteModule(suiteMeta, run) {
       updateFixtures: ctx.options.updateFixtures,
       noDocs: ctx.options.noDocs,
       only: ctx.options.enabledSections ? [...ctx.options.enabledSections] : null,
+      windowMode: ctx.options.windowMode,
+      profile: ctx.options.profile,
     },
+    ...(ctx.options.profile
+      ? {
+        profile: {
+          checkMsTotal: ctx.results.reduce((sum, result) => sum + (typeof result.ms === 'number' ? result.ms : 0), 0),
+        },
+      }
+      : {}),
     fatalError: ctx.fatalError,
     results: ctx.results,
   };
@@ -1210,6 +1528,14 @@ export async function runSuiteModule(suiteMeta, run) {
   if (ctx.options.json) {
     process.stdout.write(`${JSON.stringify(summary)}\n`);
   } else {
+    if (ctx.options.profile) {
+      console.log('\n逐 check 墙钟耗时（LOOM_PROFILE=1，单位 ms）：');
+      for (const result of ctx.results) {
+        if (typeof result.ms !== 'number') continue;
+        console.log(`  ${String(result.ms).padStart(7)}  ${result.ok ? '✓' : '✗'}  [s${result.sectionId ?? '-'}] ${result.name}`);
+      }
+      console.log(`  合计 check ${summary.profile.checkMsTotal} ms / 套件总 ${ctx.elapsedMs} ms（其余为启动/段落开销）`);
+    }
     console.log('\n════════════════════════════════════════════════════════');
     console.log(`GraphCraft v2 E2E · ${info.id}：${passed} 通过 / ${failed.length} 失败 / 共 ${ctx.results.length}（${(ctx.elapsedMs / 1000).toFixed(1)}s）`);
     console.log('════════════════════════════════════════════════════════');

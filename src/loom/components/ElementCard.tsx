@@ -5,8 +5,9 @@ import type {
 } from 'react';
 import type { EnumType, LoomDoc, Point } from '../types';
 import { cardSize, effectiveCardFields } from '../geometry';
-import { cardElementColor, formatFieldValue } from '../schema';
-import { IconDisplay, defaultLibraryIconForType } from './IconChoice';
+import { cardElementColor, elementLabelFor, formatFieldValue } from '../schema';
+import { IconDisplay } from './IconChoice';
+import { cardIconFor } from './cardIcon';
 
 export interface ElementCardProps {
   doc: LoomDoc;
@@ -19,6 +20,8 @@ export interface ElementCardProps {
   connectSource: boolean;
   connectTarget: boolean;
   projectDir?: string;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void;
   /** 双击卡片：收起这张卡片（只隐藏当前页显示，不删除元素与字段值）。 */
@@ -43,6 +46,7 @@ export function ElementCard({
   connectSource,
   connectTarget,
   projectDir = '',
+  language,
   onPointerDown,
   onContextMenu,
   onDoubleClick,
@@ -57,7 +61,9 @@ export function ElementCard({
   const x = Number.isFinite(position.x) ? position.x : 0;
   const y = Number.isFinite(position.y) ? position.y : 0;
   const radius = type.cardStyle?.radius !== undefined ? Math.max(0, type.cardStyle.radius) : 12;
-  const icon = type.icon;
+  // 卡片图标优先级：元素自身图标 > 分类（类型）图标 > 类型默认图标。
+  const icon = cardIconFor(element, type);
+  const displayName = elementLabelFor(doc, type, name, language);
 
   const style = {
     width: size.w,
@@ -87,7 +93,7 @@ export function ElementCard({
       data-element-name={name}
       data-loom-card="1"
       role="group"
-      aria-label={`${type.name}：${name}`}
+      aria-label={`${type.name}：${displayName}`}
       onPointerDown={onPointerDown}
       onContextMenu={onContextMenu}
       onDoubleClick={(event) => {
@@ -98,18 +104,11 @@ export function ElementCard({
       <span className="loom-el-accent" aria-hidden="true" />
       <div className="loom-el-head">
         <span className="loom-el-icon" aria-hidden="true">
-          {icon ? (
-            <IconDisplay icon={icon} size={15} projectDir={projectDir} />
-          ) : (
-            <IconDisplay
-              icon={{ source: 'library', value: defaultLibraryIconForType(type.name) }}
-              size={15}
-            />
-          )}
+          <IconDisplay icon={icon} size={15} projectDir={projectDir} />
         </span>
         <span className="loom-el-eyebrow">{type.name}</span>
-        <span className="loom-el-name" title={name}>
-          {name}
+        <span className="loom-el-name" title={displayName}>
+          {displayName}
         </span>
       </div>
       {fields.length > 0 && (

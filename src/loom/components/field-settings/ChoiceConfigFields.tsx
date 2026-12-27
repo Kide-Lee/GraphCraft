@@ -15,14 +15,20 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ChoiceSource } from '../../types';
+import type { ChoiceSource, OptionLabelMap } from '../../types';
 import { countElementsWithMultipleSelections, countOptionUsageInElements } from './choiceUsage';
-import { useT } from '../../i18n';
+import { dataLanguageLabel, useI18n } from '../../i18n';
 import { Icon } from '../../Icon';
 import { Button, Segmented, SettingsField, Switch } from '../../ui';
 import {
-  coerceChoiceDefault,
+  choiceOptionDisplayFor,
   normalizeChoiceOptions,
+  removeOptionLabelsKey,
+  renameOptionLabelsKey,
+  setOptionLabel,
+} from '../../schema';
+import {
+  coerceChoiceDefault,
   removeChoiceDefault,
   renameChoiceDefault,
   type ChoiceConfigData,
@@ -77,17 +83,20 @@ export function ChoiceConfigFields({
   onOptionRemoved,
   onValidationError,
 }: ChoiceConfigFieldsProps) {
-  const t = useT();
+  const { t, locale } = useI18n();
   const ctx = useSettingsContext();
   const [optionError, setOptionError] = useState<string | null>(null);
   const [multipleError, setMultipleError] = useState<string | null>(null);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+  /** 当前正在编辑译文的语言；空串表示未选择（保持单输入外观）。 */
+  const [translationLanguage, setTranslationLanguage] = useState('');
   const onValidationErrorRef = useRef(onValidationError);
   onValidationErrorRef.current = onValidationError;
 
   // 把当前可见校验错误上抛给面板保存前阻断；错误清空时同步撤回。
   useEffect(() => {
-    onValidationErrorRef.current?.(optionError ?? multipleError ?? null);
-  }, [optionError, multipleError]);
+    onValidationErrorRef.current?.(optionError ?? multipleError ?? translationError ?? null);
+  }, [optionError, multipleError, translationError]);
   // 收起字段 / 切换键类型 / 关闭面板时清掉本槽位的错误，避免残留阻断保存。
   useEffect(
     () => () => {
@@ -105,6 +114,38 @@ export function ChoiceConfigFields({
   const rawOptions = Array.isArray(config.options) ? config.options : [];
   const cleanOptions = useMemo(() => normalizeChoiceOptions(rawOptions), [rawOptions]);
 
+  const displayLanguage = ctx.doc?.localization?.displayLanguage ?? '';
+  const docLanguages = useMemo(() => {
+    const raw = ctx.doc?.localization?.languages;
+    if (!Array.isArray(raw)) return [] as string[];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== 'string' || !item || seen.has(item)) continue;
+      seen.add(item);
+      list.push(item);
+    }
+    return list;
+  }, [ctx.doc?.localization]);
+  const languagesKey = docLanguages.join('\u0000');
+  // 主语言（源语言）就是选项键本身；翻译语言下拉排除它，而不是排除显示语言。
+  const sourceLanguage =
+    ctx.doc?.localization?.sourceLanguage ||
+    docLanguages[0] ||
+    displayLanguage;
+  const translationLanguages = useMemo(
+    () => docLanguages.filter((code) => code !== sourceLanguage),
+    [docLanguages, sourceLanguage],
+  );
+  // 切换主语言 / 语言列表变更导致当前选择的翻译语言失效时，回退为未选择。
+  useEffect(() => {
+    if (!translationLanguage) return;
+    if (translationLanguage === sourceLanguage || !docLanguages.includes(translationLanguage)) {
+      setTranslationLanguage('');
+      setTranslationError(null);
+    }
+  }, [translationLanguage, sourceLanguage, languagesKey]);
+
   const targetDisplay = effectiveSource === 'reference' && config.enumType ? ctx.toDisplayTarget(config.enumType) : '';
   const targetOptions =
     targetDisplay && !ctx.targetOptions.includes(targetDisplay)
@@ -116,6 +157,16 @@ export function ChoiceConfigFields({
     [effectiveSource, config.enumType, ctx],
   );
   const names = effectiveSource === 'inline' ? cleanOptions : targetNames;
+  /** 默认值选择器的显示名：内联取 optionLabels，引用取目标元素名称译文。 */
+  const choiceDisplayLabel = (name: string): string =>
+    choiceOptionDisplayFor(
+      effectiveSource === 'inline'
+        ? { source: 'inline', enumType: '', options: cleanOptions, optionLabels: config.optionLabels }
+        : { source: 'reference', enumType: config.enumType, options: [] },
+      name,
+      ctx.doc,
+      displayLanguage,
+    );
 
   const emit = (patch: Partial<ChoiceConfigData>) => {
     const next: ChoiceConfigData = { ...config, ...patch };
@@ -126,11 +177,20 @@ export function ChoiceConfigFields({
       next.source = 'inline';
       next.multiple = false;
     }
+    const nextSource = categoryLocked ? 'inline' : next.source === 'inline' ? 'inline' : 'reference';
+    if (nextSource !== 'inline' || !next.optionLabels || Object.keys(next.optionLabels).length === 0) {
+      delete next.optionLabels;
+    }
     onChange(next);
   };
 
-  const emitOptions = (nextOptions: string[], nextDefault?: string | string[]) => {
+  const emitOptions = (
+    nextOptions: string[],
+    nextDefault?: string | string[],
+    labelsPatch?: { optionLabels: OptionLabelMap | undefined },
+  ) => {
     const patch: Partial<ChoiceConfigData> = { options: nextOptions };
+    if (labelsPatch) patch.optionLabels = labelsPatch.optionLabels;
     if (mode === 'value') {
       patch.default =
         nextDefault !== undefined
@@ -146,7 +206,10 @@ export function ChoiceConfigFields({
     if (categoryLocked || nextSource === effectiveSource) return;
     setOptionError(null);
     setMultipleError(null);
+    setTranslationError(null);
+    setTranslationLanguage('');
     const nextConfig: ChoiceConfigData = { ...config, source: nextSource };
+    if (nextSource !== 'inline') delete nextConfig.optionLabels;
     if (mode === 'value') {
       const rawNames =
         nextSource === 'inline'
@@ -220,12 +283,19 @@ export function ChoiceConfigFields({
     }
     setOptionError(null);
     const nextOptions = options.map((option, itemIndex) => (itemIndex === index ? nextTrim : option));
+    const nextLabels = renameOptionLabelsKey(config.optionLabels, oldTrim, nextTrim);
+    const labelsPatch =
+      nextLabels !== config.optionLabels ? { optionLabels: nextLabels } : undefined;
     if (oldTrim && mode === 'value') {
       onOptionRename?.(oldTrim, nextTrim);
-      emitOptions(nextOptions, renameChoiceDefault(config.default, oldTrim, nextTrim, effectiveMultiple));
+      emitOptions(
+        nextOptions,
+        renameChoiceDefault(config.default, oldTrim, nextTrim, effectiveMultiple),
+        labelsPatch,
+      );
     } else {
       if (oldTrim) onOptionRename?.(oldTrim, nextTrim);
-      emitOptions(nextOptions);
+      emitOptions(nextOptions, undefined, labelsPatch);
     }
     return true;
   };
@@ -252,14 +322,79 @@ export function ChoiceConfigFields({
       return false;
     }
     setOptionError(null);
+    setTranslationError(null);
     onOptionRemoved?.(oldTrim);
     const nextOptions = options.filter((_, itemIndex) => itemIndex !== index);
+    const nextLabels = removeOptionLabelsKey(config.optionLabels, oldTrim);
+    const labelsPatch =
+      nextLabels !== config.optionLabels ? { optionLabels: nextLabels } : undefined;
     if (mode === 'value') {
-      emitOptions(nextOptions, removeChoiceDefault(config.default, oldTrim, effectiveMultiple));
+      emitOptions(
+        nextOptions,
+        removeChoiceDefault(config.default, oldTrim, effectiveMultiple),
+        labelsPatch,
+      );
     } else {
-      emitOptions(nextOptions);
+      emitOptions(nextOptions, undefined, labelsPatch);
     }
     return true;
+  };
+
+  /** 当前选项键在当前翻译语言下的已存译文。 */
+  const translationFor = (index: number, language: string): string => {
+    if (!language) return '';
+    const labels = config.optionLabels;
+    if (!labels) return '';
+    const optionKey = (rawOptions[index] ?? '').trim();
+    if (!optionKey || !Object.prototype.hasOwnProperty.call(labels, optionKey)) return '';
+    const entries = labels[optionKey];
+    if (!entries || typeof entries !== 'object') return '';
+    const text = entries[language];
+    return typeof text === 'string' ? text : '';
+  };
+
+  /** 设置 / 清空某选项在指定语言下的译文（空串删除译文并回退到选项键）。 */
+  const commitTranslation = (index: number, language: string, raw: string): boolean => {
+    const optionKey = (rawOptions[index] ?? '').trim();
+    if (!optionKey) {
+      setTranslationError(t('选项名称不能为空'));
+      return false;
+    }
+    const nextText = raw.trim();
+    const existing = translationFor(index, language);
+    if (nextText === '') {
+      if (existing === '') {
+        setTranslationError(null);
+        return true;
+      }
+      setTranslationError(null);
+      emit({
+        optionLabels: setOptionLabel(config.optionLabels, optionKey, language, ''),
+      });
+      return true;
+    }
+    if (nextText.length > 60) {
+      setTranslationError(t('译文不能超过 60 个字符'));
+      return false;
+    }
+    if (/[\u0000-\u001f\u007f]/.test(nextText)) {
+      setTranslationError(t('译文不能包含控制字符'));
+      return false;
+    }
+    if (nextText === existing) {
+      setTranslationError(null);
+      return true;
+    }
+    setTranslationError(null);
+    emit({
+      optionLabels: setOptionLabel(config.optionLabels, optionKey, language, nextText),
+    });
+    return true;
+  };
+
+  const changeTranslationLanguage = (code: string) => {
+    setTranslationLanguage(code);
+    setTranslationError(null);
   };
 
   const moveOption = (index: number, delta: number) => {
@@ -336,6 +471,27 @@ export function ChoiceConfigFields({
           </SettingsField>
         ) : null}
       </div>
+
+      {effectiveSource === 'inline' ? (
+        <div className="loom-settings-grid" data-testid={`${prefix}translation-language-row`}>
+          <SettingsField label={t('翻译语言')}>
+            <select
+              className="input"
+              data-testid={`${prefix}translation-language`}
+              value={translationLanguage}
+              onChange={(event) => changeTranslationLanguage(event.target.value)}
+              aria-label={t('翻译语言')}
+            >
+              <option value="">{t('不翻译')}</option>
+              {translationLanguages.map((code) => (
+                <option key={code} value={code}>
+                  {dataLanguageLabel(code, locale) || code}
+                </option>
+              ))}
+            </select>
+          </SettingsField>
+        </div>
+      ) : null}
 
       {mode === 'value' ? (
         <>
@@ -440,6 +596,20 @@ export function ChoiceConfigFields({
                     testId={`${prefix}option-input`}
                     ariaLabel={t('选项 {index}', { index: index + 1 })}
                   />
+                  {translationLanguage ? (
+                    <TranslationRowInput
+                      key={`${translationLanguage}-${index}`}
+                      value={translationFor(index, translationLanguage)}
+                      language={translationLanguage}
+                      disabled={!(rawOptions[index] ?? '').trim()}
+                      onCommit={(raw) => commitTranslation(index, translationLanguage, raw)}
+                      testId={`${prefix}option-translation-input`}
+                      ariaLabel={t('选项 {index} 的 {language} 译文', {
+                        index: index + 1,
+                        language: dataLanguageLabel(translationLanguage, locale) || translationLanguage,
+                      })}
+                    />
+                  ) : null}
                 </div>
                 <button
                   type="button"
@@ -493,6 +663,15 @@ export function ChoiceConfigFields({
               {optionError}
             </span>
           ) : null}
+          {translationError ? (
+            <span
+              className="loom-settings-field-error"
+              data-testid={`${prefix}translation-error`}
+              role="alert"
+            >
+              {translationError}
+            </span>
+          ) : null}
         </div>
       )}
 
@@ -506,6 +685,7 @@ export function ChoiceConfigFields({
               onChange={(next) => emit({ default: next })}
               testId={`${prefix}default`}
               ariaLabel={t(defaultLabel)}
+              labelFor={choiceDisplayLabel}
             />
           </SettingsField>
         ) : (
@@ -518,6 +698,7 @@ export function ChoiceConfigFields({
                 onChange={(next) => emit({ default: next })}
                 testId={`${prefix}default`}
                 ariaLabel={t(defaultLabel)}
+                labelFor={choiceDisplayLabel}
               />
             </SettingsField>
           </div>
@@ -590,6 +771,72 @@ function OptionRowInput({
           event.preventDefault();
           if (draft.trim() === '') return;
           // Enter 直接提交并保留焦点，便于键盘连续编辑；重复/超长错误保留输入待修正。
+          const accepted = onCommit(draft);
+          setKeepInvalidDraft(!accepted);
+          if (accepted) setDraft(draft.trim());
+        }
+      }}
+    />
+  );
+}
+
+/* ── 选项译文输入：本地缓冲，失焦 / Enter 提交；清空即删除译文 ── */
+
+function TranslationRowInput({
+  value,
+  language,
+  onCommit,
+  testId,
+  ariaLabel,
+  disabled = false,
+}: {
+  value: string;
+  language: string;
+  onCommit(raw: string): boolean;
+  testId?: string;
+  ariaLabel: string;
+  disabled?: boolean;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [focused, setFocused] = useState(false);
+  /** 被拒绝的输入（超长 / 控制字符）在失焦后仍保留在行内，供用户修正。 */
+  const [keepInvalidDraft, setKeepInvalidDraft] = useState(false);
+  const lastValueRef = useRef(value);
+
+  useEffect(() => {
+    if (lastValueRef.current !== value) {
+      lastValueRef.current = value;
+      setKeepInvalidDraft(false);
+      if (!focused) setDraft(value);
+      return;
+    }
+    if (!focused && !keepInvalidDraft) setDraft(value);
+  }, [value, focused, keepInvalidDraft]);
+
+  return (
+    <input
+      className="input loom-settings-translation-input"
+      data-testid={testId}
+      data-language={language}
+      value={draft}
+      aria-label={ariaLabel}
+      spellCheck={false}
+      disabled={disabled}
+      onFocus={() => setFocused(true)}
+      onChange={(event) => {
+        // 仅本地缓冲；提示与删除都在失焦 / Enter 时提交，避免逐字写入翻译表。
+        setDraft(event.target.value);
+        setKeepInvalidDraft(false);
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const accepted = onCommit(draft);
+        setKeepInvalidDraft(!accepted);
+        if (accepted) setDraft(draft.trim());
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
           const accepted = onCommit(draft);
           setKeepInvalidDraft(!accepted);
           if (accepted) setDraft(draft.trim());

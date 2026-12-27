@@ -36,6 +36,8 @@ export default {
         'src/loom/components/enum-settings.css',
         'src/loom/components/icon-picker.css',
         'src/loom/components/inspector.css',
+        // 调色盘规则从 inspector.css 原样搬到此处（存量的 20 条 hex 未改写）。
+        'src/loom/components/fields/color.css',
         'src/loom/components/language-settings.css',
         'src/loom/components/nav.css',
         'src/loom/components/table.css',

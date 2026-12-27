@@ -3,7 +3,8 @@
  *
  * 面板直接占用左栏位置，不再是独立弹窗：
  * - 「字段」页签列出并展开编辑所有字段（默认页签）；
- * - 「类型」页签放卡片开关、资源库大类、图标、卡片显示字段、卡片样式与删除；
+ * - 「类型」页签放卡片开关、资源库大类、图标、卡片样式与删除；
+ * - 卡片显示哪些字段由字段行内的「在卡片上显示」切换，顺序跟随字段列表；
  * - 类型名始终在面板标题处就地编辑，新建时无需先切页签。
  *
  * 职责：
@@ -118,8 +119,9 @@ interface Draft {
   /** 卡片样式；仅 card 为 true 时在界面展示，但保存时始终写回已有值。 */
   cardStyle?: CardStyle;
   /**
-   * 卡片显示字段用「字段草稿 key」记录顺序，而不是字段名：
-   * 字段改名时自动跟随；编辑过程中两个字段暂时重名也不会把卡片字段顺序弄乱。
+   * 显示在卡片上的字段集合，用「字段草稿 key」而不是字段名记录成员：
+   * 字段改名时自动跟随；编辑过程中两个字段暂时重名也不会把成员弄乱。
+   * 这里只表达成员、不表达顺序——保存时按 `fields` 的右栏顺序输出 cardFields。
    */
   cardFieldKeys: string[];
   fields: DraftField[];
@@ -538,6 +540,9 @@ export function EnumSettingsPanel({
       if (event.key !== 'Escape') return;
       // 图标选择器是更内层的浮层：让 IconPicker 自己的 Esc 处理关闭它。
       if (iconPickerOpenRef.current) return;
+      // 色板也是更内层的浮层（portal 到 body）：ColorSwatchButton 打开时会在 body
+      // 上留显式标记，据它让路，否则这里的捕获阶段监听会先一步关掉整个面板。
+      if (document.body.dataset.colorPopoverOpen) return;
       // 设置面板打开时优先关闭面板，不再让 App 的全局快捷键处理。
       event.stopImmediatePropagation();
       event.preventDefault();
@@ -892,25 +897,17 @@ export function EnumSettingsPanel({
     }
   };
 
-  const toggleCardField = (key: string, checked: boolean) => {
+  /**
+   * 切换字段是否显示在卡片上。集合本身不承载顺序：保存时按右栏字段顺序输出，
+   * 因此这里只增删成员。
+   */
+  const toggleCardField = (key: string) => {
     updateDraft((prev) => ({
       ...prev,
-      cardFieldKeys: checked
-        ? [...prev.cardFieldKeys.filter((item) => item !== key), key]
-        : prev.cardFieldKeys.filter((item) => item !== key),
+      cardFieldKeys: prev.cardFieldKeys.includes(key)
+        ? prev.cardFieldKeys.filter((item) => item !== key)
+        : [...prev.cardFieldKeys, key],
     }));
-  };
-
-  const moveCardField = (key: string, delta: number) => {
-    updateDraft((prev) => {
-      const index = prev.cardFieldKeys.indexOf(key);
-      const target = index + delta;
-      if (index < 0 || target < 0 || target >= prev.cardFieldKeys.length) return prev;
-      const cardFieldKeys = [...prev.cardFieldKeys];
-      const [item] = cardFieldKeys.splice(index, 1);
-      cardFieldKeys.splice(target, 0, item);
-      return { ...prev, cardFieldKeys };
-    });
   };
 
   const openAddField = () => {
@@ -1074,15 +1071,15 @@ export function EnumSettingsPanel({
       return def;
     });
     const validNames = new Set(fields.map((field) => field.name));
+    // 卡片上的字段顺序继承右栏字段顺序：只保留被勾选在卡片上的字段，
+    // 顺序由 draft.fields 决定（旧数据里存了别的顺序也会在这里被归一化）。
+    const cardKeySet = new Set(draft.cardFieldKeys);
     const cardFields: string[] = [];
-    const keyToName = new Map<string, string>();
-    for (const field of draft.fields) {
-      keyToName.set(field.key, field.def.name.trim());
-    }
-    for (const fieldKey of draft.cardFieldKeys) {
-      const name = keyToName.get(fieldKey) ?? '';
-      if (validNames.has(name) && !cardFields.includes(name)) cardFields.push(name);
-    }
+    fields.forEach((field, index) => {
+      if (!cardKeySet.has(draft.fields[index].key)) return;
+      if (!validNames.has(field.name) || cardFields.includes(field.name)) return;
+      cardFields.push(field.name);
+    });
     // 编辑既有类型时，草稿字段保留 originalName；把明确的旧名→新名交给 core，
     // 这样「改名 + 上下移动」同时发生时不会因位置推断错配而丢元素字段值。
     const fieldRenames: { from: string; to: string }[] = [];
@@ -1290,12 +1287,7 @@ export function EnumSettingsPanel({
 
   const canDelete = mode === 'edit' && Boolean(onDelete);
   const fieldTypeOptions = FIELD_TYPE_OPTIONS;
-  const checkedCardKeySet = new Set(draft.cardFieldKeys);
-  const checkedCardFields = draft.cardFieldKeys
-    .map((fieldKey) => draft.fields.find((field) => field.key === fieldKey))
-    .filter((field): field is DraftField => Boolean(field));
-  const uncheckedCardFields = draft.fields.filter((field) => !checkedCardKeySet.has(field.key));
-  const orderedCardFields = [...checkedCardFields, ...uncheckedCardFields];
+  const cardFieldKeySet = new Set(draft.cardFieldKeys);
   const defaultCardColor = typeColor(draft.name.trim(), draft.builtin);
   const hasCustomCardColor = Boolean(draft.cardStyle?.color && draft.cardStyle.color.trim());
   const cardColorMode: 'auto' | 'custom' = hasCustomCardColor ? 'custom' : 'auto';
@@ -1421,63 +1413,6 @@ export function EnumSettingsPanel({
                   </div>
                 </SettingsField>
               </div>
-
-              <div className="loom-settings-card-fields">
-                  <div className="loom-settings-subtitle">{t('卡片显示字段')}</div>
-                  {draft.fields.length === 0 ? (
-                    <div className="loom-settings-empty">{t('还没有字段。')}</div>
-                  ) : (
-                    <div className="loom-settings-card-field-list">
-                      {orderedCardFields.map((field) => {
-                        const name = field.def.name.trim() || field.def.name || t('（未命名）');
-                        const checked = checkedCardKeySet.has(field.key);
-                        const cardIndex = draft.cardFieldKeys.indexOf(field.key);
-                        return (
-                          <div className="loom-settings-card-field-row" key={field.key}>
-                            <label className="loom-settings-card-field">
-                              <input
-                                type="checkbox"
-                                data-testid="settings-card-field"
-                                data-field-name={name}
-                                checked={checked}
-                                onChange={(event) => toggleCardField(field.key, event.target.checked)}
-                              />
-                              <span>{name}</span>
-                            </label>
-                            {checked ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="loom-settings-icon-btn"
-                                  data-testid="card-field-move-up"
-                                  data-field-name={name}
-                                  disabled={cardIndex <= 0}
-                                  onClick={() => moveCardField(field.key, -1)}
-                                  title={t('上移')}
-                                  aria-label={t('上移卡片字段 {name}', { name })}
-                                >
-                                  <Icon name="arrowUp" size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="loom-settings-icon-btn"
-                                  data-testid="card-field-move-down"
-                                  data-field-name={name}
-                                  disabled={cardIndex < 0 || cardIndex >= draft.cardFieldKeys.length - 1}
-                                  onClick={() => moveCardField(field.key, 1)}
-                                  title={t('下移')}
-                                  aria-label={t('下移卡片字段 {name}', { name })}
-                                >
-                                  <Icon name="arrowDown" size={13} />
-                                </button>
-                              </>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
 
                 <div className="loom-settings-card-style" data-testid="config-card-style">
                   <div className="loom-settings-subtitle">{t('卡片样式')}</div>
@@ -1697,6 +1632,7 @@ export function EnumSettingsPanel({
 
                 {draft.fields.map((field, index) => {
                   const isExpanded = expanded.has(field.key);
+                  const onCard = cardFieldKeySet.has(field.key);
                   return (
                     <div
                       key={field.key}
@@ -1757,6 +1693,21 @@ export function EnumSettingsPanel({
                             aria-label={t('下移字段 {name}', { name: field.def.name })}
                           >
                             <Icon name="arrowDown" size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className={`loom-settings-icon-btn loom-settings-card-toggle${
+                              onCard ? ' is-on' : ''
+                            }`}
+                            data-testid="field-card-toggle"
+                            data-field-name={field.def.name}
+                            data-on-card={onCard ? 'true' : 'false'}
+                            aria-pressed={onCard}
+                            onClick={() => toggleCardField(field.key)}
+                            title={onCard ? t('不在卡片上显示') : t('在卡片上显示')}
+                            aria-label={t('在卡片上显示 {name}', { name: field.def.name })}
+                          >
+                            <Icon name={onCard ? 'eye' : 'eyeOff'} size={14} />
                           </button>
                           <button
                             type="button"

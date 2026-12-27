@@ -6,18 +6,19 @@
  * - 卡片主色（EnumSettingsPanel 的卡片样式）；
  * - 颜色字段的默认值（DefaultValueEditor）。
  *
- * 为什么不用 inspector-ui 的 ColorPickerPanel：设置面板只需要「颜色选择器 + 文本输入 +
- * 清除」这一组轻量控件，直接复用原生 `<input type="color">` 可以避免跨模块并行时
- * 依赖还没落地的接口。文本输入允许暂时保留非法内容（便于用户继续输入），
- * 失焦时自动规范化为 `#rrggbb` / `#rrggbbaa`。
+ * 调色盘与右栏完全一致：色块按钮 + 浮层直接复用 `fields/ColorField` 的
+ * `ColorSwatchButton`（同一个 `ColorPickerPanel`、同一套浮层定位 / Esc 关闭 / 焦点归还），
+ * 这里只额外保留设置面板需要的 hex 文本输入与清除按钮。文本输入允许暂时保留非法内容
+ * （便于用户继续输入），失焦时自动规范化为 `#rrggbb` / `#rrggbbaa`。
  */
 
 import type { CSSProperties, ReactNode } from 'react';
 import type { FieldDef, FieldType, LoomDoc } from '../../types';
-import { formatColor, normalizeColor, parseColor } from '../../color';
+import { normalizeColor } from '../../color';
 import { isValidColorString, makeDefaultField } from '../../schema';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
+import { ColorSwatchButton } from '../fields/ColorField';
 
 /** 颜色文本是否合法（与 schema / color.ts 的解析范围一致）。 */
 export function isValidColorText(raw: unknown): boolean {
@@ -27,15 +28,6 @@ export function isValidColorText(raw: unknown): boolean {
 /** 规范化为 #rrggbb / #rrggbbaa；非法时返回 fallback。 */
 export function normalizeColorText(raw: unknown, fallback = '#ffffff'): string {
   return normalizeColor(raw, fallback);
-}
-
-/**
- * `<input type="color">` 只认 6 位不透明 hex；把任意值转成它可用的格式。
- * 非法 / 空时使用 fallback。
- */
-export function toPickerHex(raw: unknown, fallback = '#ffffff'): string {
-  const rgba = parseColor(typeof raw === 'string' && raw.trim() ? raw : fallback, fallback);
-  return formatColor({ ...rgba, a: 1 }).slice(0, 7);
 }
 
 /** 新建 color 字段时使用的参考色快捷添加候选。 */
@@ -74,7 +66,7 @@ export interface ColorInputProps {
   value: string;
   onChange(next: string): void;
   testId?: string;
-  /** `<input type="color">` 的 data-testid。 */
+  /** 色块按钮（调色盘入口）的 data-testid；缺省按 testId 派生。 */
   pickerTestId?: string;
   clearTestId?: string;
   /** 传入即显示「清除」按钮。 */
@@ -82,8 +74,10 @@ export interface ColorInputProps {
   clearLabel?: string;
   ariaLabel: string;
   placeholder?: string;
-  /** 文本为空 / 非法时原生颜色选择器使用的兜底色。 */
+  /** 文本为空 / 非法时色块与调色盘使用的兜底色。 */
   fallbackColor?: string;
+  /** 可选参考色，渲染在调色盘底部。 */
+  swatches?: string[];
   disabled?: boolean;
   errorTestId?: string;
   /** true 时不显示内置的非法颜色提示（调用方自己展示错误）。 */
@@ -95,7 +89,7 @@ export interface ColorInputProps {
   children?: ReactNode;
 }
 
-/** 颜色文本输入 + 原生颜色选择器 + 可选清除按钮。 */
+/** 色块调色盘 + 颜色文本输入 + 可选清除按钮。 */
 export function ColorInput({
   value,
   onChange,
@@ -107,6 +101,7 @@ export function ColorInput({
   ariaLabel,
   placeholder,
   fallbackColor = '#ffffff',
+  swatches,
   disabled,
   errorTestId,
   silentInvalid = false,
@@ -120,14 +115,9 @@ export function ColorInput({
   const placeholderText = placeholder ?? t('例如 #ff6b6b');
   const trimmed = value.trim();
   const invalid = Boolean(trimmed) && !isValidColorText(trimmed);
-  const pickerValue = toPickerHex(trimmed, fallbackColor);
-
-  /** 原生取色器只认 6 位 hex；选色后沿用已有值的 alpha，避免透明度被悄悄清掉。 */
-  const handlePickerChange = (raw: string) => {
-    const picked = parseColor(raw, fallbackColor);
-    const alpha = parseColor(trimmed || fallbackColor, fallbackColor).a;
-    onChange(formatColor({ ...picked, a: alpha }));
-  };
+  const anchorId = pickerTestId ?? (testId ? `${testId}-picker` : 'settings-color-picker');
+  /** 调色盘只吃合法颜色：文本框里正输入一半时，色块先用兜底色。 */
+  const swatchValue = normalizeColorText(trimmed, fallbackColor);
 
   const handleBlur = () => {
     if (!normalizeOnBlur) return;
@@ -139,15 +129,15 @@ export function ColorInput({
   return (
     <>
       <div className={`loom-settings-color-control${className ? ` ${className}` : ''}`} style={style}>
-        <input
-          type="color"
-          className="loom-settings-color-picker"
-          data-testid={pickerTestId}
-          value={pickerValue}
-          onChange={(event) => handlePickerChange(event.target.value)}
-          aria-label={t('{label}（选择器）', { label: ariaLabel })}
-          title={t('选择颜色')}
+        <ColorSwatchButton
+          value={swatchValue}
+          onChange={onChange}
+          swatches={swatches}
+          anchorId={anchorId}
+          ariaLabel={ariaLabel}
           disabled={disabled}
+          compact
+          showHex={false}
         />
         <input
           className={`input loom-settings-color-text${

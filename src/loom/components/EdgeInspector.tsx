@@ -3,6 +3,7 @@ import type { ElementRef, LoomDoc, ReferenceArrow } from '../types';
 import { sameElementRef } from '../types';
 import { describeEdge, formatEdgeNumber } from '../edgePresentation';
 import { useT } from '../i18n';
+import { elementLabelFor } from '../schema';
 import { Icon } from '../Icon';
 import './edge.css';
 
@@ -33,8 +34,10 @@ export function EdgeInspector({ doc, arrow, onClose, onSelectElement }: EdgeInsp
     connectorText,
   } = edge;
   const amountText = quantity ? formatEdgeNumber(amount ?? 0) : '';
-  const referencedName = referenced.name || '—';
-  const holderName = holder.name || '—';
+  const referencedName = referenced.name
+    ? elementLabelFor(doc, referencedType ?? referenced.type, referenced.name)
+    : '—';
+  const holderName = holder.name ? elementLabelFor(doc, holderType ?? holder.type, holder.name) : '—';
   const fieldText = field || '—';
 
   const heroSubtitle = quantity
@@ -78,10 +81,22 @@ export function EdgeInspector({ doc, arrow, onClose, onSelectElement }: EdgeInsp
         type="button"
         className={`flow-node${side === 'target' ? ' flow-node-target' : ''}`}
         onClick={() => onSelectElement(ref)}
-        aria-label={t('选择「{name}」', { name: ref.name || '—' })}
+        aria-label={t('选择「{name}」', {
+          name: ref.name
+            ? elementLabelFor(
+                doc,
+                sameElementRef(ref, holder) ? holderType ?? ref.type : referencedType ?? ref.type,
+                ref.name,
+              )
+            : '—',
+        })}
       >
         <span className="flow-node-tag">{t(tag)}</span>
-        <strong>{ref.name || '—'}</strong>
+        <strong>
+          {ref.name
+            ? elementLabelFor(doc, sameElementRef(ref, holder) ? holderType ?? ref.type : referencedType ?? ref.type, ref.name)
+            : '—'}
+        </strong>
         <span className="flow-node-stack">
           <i style={{ background: color }} aria-hidden="true" />
           {nodeStackText(isHolder)}

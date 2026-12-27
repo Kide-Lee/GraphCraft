@@ -2,6 +2,7 @@ import {
   BUILDING_TYPE,
   ITEM_TYPE,
   RECIPE_TYPE,
+  choiceOptionDisplayFor,
   getField,
   getType,
   hasPrimaryCategoryField,
@@ -184,6 +185,23 @@ export function resourceSubcategories(doc: LoomDoc, bigTypeName: string): Resour
 
   result.push({ key: RESOURCE_CONFIG_KEY, label: '配置', count: uncategorized, kind: 'config' });
   return result;
+}
+
+/**
+ * 小类选项的显示名（只影响显示，不改 key / label 语义）：
+ * 取大类分类字段对应选项的当前语言译文（选项键 → displayLanguage → 选项键回退）。
+ */
+export function resourceCategoryLabelFor(
+  doc: LoomDoc,
+  bigTypeName: string | null | undefined,
+  category: string,
+  language?: string,
+): string {
+  if (!bigTypeName) return category;
+  const type = getType(doc, bigTypeName);
+  const field = resourceCategoryField(type);
+  if (!type || !field || field.type !== 'enum') return category;
+  return choiceOptionDisplayFor(field, category, doc, language);
 }
 
 /** 当前大类的「配置」是否为空（没有未分类元素，包括空类型）。类型不存在时也视为空。 */

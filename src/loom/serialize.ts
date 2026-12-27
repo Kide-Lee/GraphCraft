@@ -21,6 +21,7 @@ import {
   type ImportedProject,
   type LayoutState,
   type LoomDoc,
+  type OptionLabelMap,
   type ScalarSpec,
   type ScalarType,
   type ScalarValue,
@@ -93,6 +94,32 @@ function serializeIcon(icon: unknown): Record<string, unknown> | null {
   return normalized ? { source: normalized.source, value: normalized.value } : null;
 }
 
+/** 用户可控键（如选项名 "__proto__"）作为普通自有属性写入，避免原型 setter 丢键。 */
+function setOwnKey<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/** 输出内联选项译文；空映射 / 无有效译文时不写出（保持旧字段键顺序）。 */
+function serializeOptionLabels(labels: OptionLabelMap | undefined): Record<string, Record<string, string>> | undefined {
+  if (!labels || typeof labels !== 'object') return undefined;
+  const out: Record<string, Record<string, string>> = {};
+  for (const [option, entries] of Object.entries(labels)) {
+    if (!isPlainObject(entries)) continue;
+    const map: Record<string, string> = {};
+    for (const [language, text] of Object.entries(entries)) {
+      if (typeof text !== 'string' || !text.trim()) continue;
+      setOwnKey(map, language, text);
+    }
+    if (Object.keys(map).length > 0) setOwnKey(out, option, map);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /* ── 导出 ─────────────────────────────────────────────────── */
 
 function serializeScalarSpec(spec: ScalarSpec): Record<string, unknown> {
@@ -125,18 +152,22 @@ function serializeScalarSpec(spec: ScalarSpec): Record<string, unknown> {
       };
     case 'boolean':
       return { type: 'boolean', default: spec.default };
-    case 'enum':
+    case 'enum': {
+      const optionLabels =
+        spec.source === 'inline' ? serializeOptionLabels(spec.optionLabels) : undefined;
       return {
         type: 'enum',
         source: spec.source,
         enumType: spec.enumType,
         multiple: spec.multiple,
         options: [...spec.options],
+        ...(optionLabels ? { optionLabels } : {}),
         autoExtend: spec.autoExtend,
         allowCycle: spec.allowCycle,
         direction: spec.direction,
         default: Array.isArray(spec.default) ? [...spec.default] : spec.default,
       };
+    }
     case 'file':
       return {
         type: 'file',
@@ -184,6 +215,7 @@ function serializeField(field: FieldDef): Record<string, unknown> {
             source: 'reference' | 'inline';
             enumType: string;
             options: string[];
+            optionLabels?: OptionLabelMap;
             autoExtend: boolean;
             allowCycle: boolean;
             direction: 'in' | 'out';
@@ -195,15 +227,20 @@ function serializeField(field: FieldDef): Record<string, unknown> {
     base.type = 'dict';
     base.key =
       spec.key.kind === 'enum'
-        ? {
-            kind: 'enum',
-            source: spec.key.source,
-            enumType: spec.key.enumType,
-            options: [...spec.key.options],
-            autoExtend: spec.key.autoExtend,
-            allowCycle: spec.key.allowCycle,
-            direction: spec.key.direction,
-          }
+        ? (() => {
+            const optionLabels =
+              spec.key.source === 'inline' ? serializeOptionLabels(spec.key.optionLabels) : undefined;
+            return {
+              kind: 'enum',
+              source: spec.key.source,
+              enumType: spec.key.enumType,
+              options: [...spec.key.options],
+              ...(optionLabels ? { optionLabels } : {}),
+              autoExtend: spec.key.autoExtend,
+              allowCycle: spec.key.allowCycle,
+              direction: spec.key.direction,
+            };
+          })()
         : { kind: 'string' };
     base.value = serializeScalarSpec(spec.value);
     const valueByKey: Record<string, unknown> = {};
@@ -334,11 +371,13 @@ export function exportProject(snapshot: EditorSnapshot, view: ViewState): Record
   const schemaOut: Record<string, Record<string, unknown>> = {};
   for (const type of doc.types) {
     const icon = normalizeIconRef(type.icon);
+    const elementLabels = serializeOptionLabels(type.elementLabels);
     const schemaType: Record<string, unknown> = {
       builtin: Boolean(type.builtin),
       primary: Boolean(type.primary),
       cardFields: Array.isArray(type.cardFields) ? type.cardFields.slice() : [],
       fields: type.fields.map((field) => serializeField(field)),
+      ...(elementLabels ? { elementLabels } : {}),
     };
     // 图标：有图标输出对象；内置类型被显式清除图标时输出 null（与旧文件「缺省补默认图标」区分）。
     if (icon) schemaType.icon = { source: icon.source, value: icon.value };
@@ -601,6 +640,7 @@ export function parseProject(raw: unknown): ImportedProject {
       elementOrder: (elementOrderByType.get(typeName) ?? []).slice(),
     };
     if (typeof meta.primary === 'boolean') rawType.primary = meta.primary;
+    if (isPlainObject(meta.elementLabels)) rawType.elementLabels = meta.elementLabels;
     if (Object.prototype.hasOwnProperty.call(meta, 'icon')) rawType.icon = meta.icon;
     if (isPlainObject(meta.cardStyle)) rawType.cardStyle = meta.cardStyle;
     rawTypes.push(rawType as unknown as EnumType);

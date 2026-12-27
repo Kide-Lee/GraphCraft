@@ -4,12 +4,17 @@ import {
   BUILDING_TYPE,
   ITEM_TYPE,
   RECIPE_TYPE,
+  elementLabelFor,
   formatFieldValue,
   getType,
   orderedElementNames,
   typeColor,
 } from '../schema';
-import { RESOURCE_CONFIG_KEY, isResourceElementInSubcategory } from '../resource';
+import {
+  RESOURCE_CONFIG_KEY,
+  isResourceElementInSubcategory,
+  resourceCategoryLabelFor,
+} from '../resource';
 import type { CommitResult, ElementRef, IconRef, LoomDoc } from '../types';
 import { useT } from '../i18n';
 import { IconDisplay, defaultLibraryIconForType } from './IconChoice';
@@ -60,6 +65,8 @@ export interface SidebarProps {
 
 interface SidebarRow {
   name: string;
+  /** 当前显示语言下的元素显示名（数据 / 引用 / 事件仍用 name）。 */
+  displayName: string;
   /** 卡片字段摘要（最多 2 个字段），没有可读值时回退为字段计数。 */
   summary: string;
   /** 名称 + 全部卡片字段摘要，供搜索匹配。 */
@@ -169,8 +176,9 @@ export function Sidebar({
           : noFieldsLabel;
       return {
         name,
+        displayName: elementLabelFor(doc, type, name),
         summary,
-        searchText: `${name} ${summaries.join(' ')}`.toLocaleLowerCase(),
+        searchText: `${name} ${elementLabelFor(doc, type, name)} ${summaries.join(' ')}`.toLocaleLowerCase(),
         icon: element.icon,
       };
       });
@@ -184,6 +192,11 @@ export function Sidebar({
   // 「配置」只列未分类元素：为空不代表该类型没有元素（可能全部已归类），无搜索时保留图标即可，
   // 不再显示会误导的「还没有元素」（头部「配置 N 个」已说明数量）。搜索无匹配仍给出原提示。
   const configEmptyQuiet = subcategory?.key === RESOURCE_CONFIG_KEY && !normalizedQuery;
+  const subcategoryDisplayLabel = subcategory
+    ? subcategory.editable
+      ? resourceCategoryLabelFor(doc, typeName, subcategory.label)
+      : subcategory.label
+    : '';
 
   // 隐藏引用目标导航：清空本地搜索，等目标行真正出现在列表里再滚入视口。
   useEffect(() => {
@@ -302,9 +315,9 @@ export function Sidebar({
                   <span
                     className="sidebar-head-name"
                     data-testid="sidebar-subcategory"
-                    title={subcategory.label}
+                    title={subcategoryDisplayLabel}
                   >
-                    {subcategory.label}
+                    {subcategoryDisplayLabel}
                   </span>
                 )}
                 {subcategory.editable && !editingSub && (
@@ -419,7 +432,7 @@ export function Sidebar({
                 <button
                   type="button"
                   className="sidebar-item-main"
-                  aria-label={t('选择「{name}」', { name: row.name })}
+                  aria-label={t('选择「{name}」', { name: row.displayName })}
                   onClick={() => onSelect(ref)}
                 >
                   <span className="library-icon">
@@ -436,8 +449,8 @@ export function Sidebar({
                   </span>
                   <span className="sidebar-item-text">
                     <span className="sidebar-item-title-row">
-                      <span className="sidebar-item-title" title={row.name}>
-                        {row.name}
+                      <span className="sidebar-item-title" title={row.displayName}>
+                        {row.displayName}
                       </span>
                       {hidden && <span className="sidebar-hidden-tag">{t('未显示')}</span>}
                     </span>
@@ -453,11 +466,11 @@ export function Sidebar({
                     aria-label={
                       !typeVisible
                         ? hidden
-                          ? t('类型已隐藏，标记为显示「{name}」', { name: row.name })
-                          : t('类型已隐藏，标记为隐藏「{name}」', { name: row.name })
+                          ? t('类型已隐藏，标记为显示「{name}」', { name: row.displayName })
+                          : t('类型已隐藏，标记为隐藏「{name}」', { name: row.displayName })
                         : hidden
-                          ? t('显示「{name}」', { name: row.name })
-                          : t('隐藏「{name}」', { name: row.name })
+                          ? t('显示「{name}」', { name: row.displayName })
+                          : t('隐藏「{name}」', { name: row.displayName })
                     }
                     aria-pressed={!hidden}
                     title={
@@ -478,8 +491,8 @@ export function Sidebar({
                     type="button"
                     className="sidebar-action sidebar-action-delete"
                     data-testid="sidebar-delete"
-                    aria-label={t('删除「{name}」', { name: row.name })}
-                    title={t('删除「{name}」', { name: row.name })}
+                    aria-label={t('删除「{name}」', { name: row.displayName })}
+                    title={t('删除「{name}」', { name: row.displayName })}
                     onClick={(event) => {
                       event.stopPropagation();
                       onDelete(ref);

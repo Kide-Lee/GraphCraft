@@ -6,7 +6,7 @@
  */
 
 import type { ScalarSpec, ScalarValue } from '../../types';
-import { isVector3Value, scalarDefaultValue } from '../../schema';
+import { choiceOptionDisplayFor, isVector3Value, scalarDefaultValue } from '../../schema';
 import { toForwardSlashes } from '../../paths';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
@@ -88,6 +88,9 @@ export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, d
       );
     case 'enum': {
       const names = choiceNamesForSpec(spec, (target) => ctx.resolveElementNames(target));
+      const displayLanguage = ctx.doc.localization?.displayLanguage;
+      const labelFor = (name: string): string =>
+        choiceOptionDisplayFor(spec, name, ctx.doc, displayLanguage);
       return (
         <EnumChoiceInput
           names={names}
@@ -97,6 +100,7 @@ export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, d
           testId={testId}
           ariaLabel={ariaLabel}
           disabled={disabled}
+          labelFor={labelFor}
         />
       );
     }
@@ -125,6 +129,7 @@ export function ScalarValueControl({ spec, value, onChange, testId, ariaLabel, d
           ariaLabel={ariaLabel}
           placeholder="#rrggbb"
           fallbackColor={text}
+          swatches={spec.swatches}
           disabled={disabled}
         />
       );

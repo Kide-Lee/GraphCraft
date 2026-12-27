@@ -22,6 +22,7 @@ import type {
   ScalarValue,
 } from '../../types';
 import {
+  choiceOptionDisplayFor,
   copyScalarSpec,
   dictValueSpec,
   normalizeScalarValue,
@@ -37,7 +38,9 @@ import { makeDefaultFieldSafe } from './ColorControl';
 import { ChoiceConfigFields } from './ChoiceConfigFields';
 import {
   adaptChoiceDefaultValue,
+  applyChoiceConfigToDictKey,
   choiceNamesForKey,
+  choiceConfigFromDictKey,
   detectOptionRename,
   usageFieldNamesFor,
   type ChoiceConfigData,
@@ -273,6 +276,10 @@ function DictConfig({
     keyIsEnum && (spec.key as EnumKeySpec).source === 'inline';
   const keyNamesOf = (key: DictKeySpec): string[] =>
     choiceNamesForKey(key, (target) => ctx.resolveElementNames(target));
+  const keyDisplayOf = (key: DictKeySpec, option: string): string =>
+    key.kind === 'enum'
+      ? choiceOptionDisplayFor(key, option, ctx.doc, ctx.doc.localization?.displayLanguage)
+      : option;
   const keyElementNames = keyIsEnum ? keyNamesOf(spec.key) : [];
   const usedKeys = new Set(rows.map((row) => row.key));
   const unusedElement = keyElementNames.find((name) => !usedKeys.has(name)) ?? null;
@@ -388,15 +395,7 @@ function DictConfig({
 
   const changeKeyConfig = (nextConfig: ChoiceConfigData) => {
     if (spec.key.kind !== 'enum') return;
-    const nextKey: EnumKeySpec = {
-      kind: 'enum',
-      source: nextConfig.source === 'inline' ? 'inline' : 'reference',
-      enumType: nextConfig.enumType ?? '',
-      options: nextConfig.options ?? [],
-      autoExtend: nextConfig.autoExtend === true,
-      allowCycle: nextConfig.allowCycle === true,
-      direction: nextConfig.direction === 'in' ? 'in' : 'out',
-    };
+    const nextKey = applyChoiceConfigToDictKey(spec.key, nextConfig) as EnumKeySpec;
     applyKeyConfig(nextKey, spec.key);
   };
 
@@ -508,14 +507,7 @@ function DictConfig({
   };
 
   const keyConfig: ChoiceConfigData = keyIsEnum
-    ? {
-        source: (spec.key as EnumKeySpec).source === 'inline' ? 'inline' : 'reference',
-        enumType: (spec.key as EnumKeySpec).enumType,
-        options: (spec.key as EnumKeySpec).options,
-        autoExtend: (spec.key as EnumKeySpec).autoExtend === true,
-        allowCycle: (spec.key as EnumKeySpec).allowCycle === true,
-        direction: (spec.key as EnumKeySpec).direction === 'in' ? 'in' : 'out',
-      }
+    ? choiceConfigFromDictKey(spec.key as EnumKeySpec)
     : {
         source: 'reference',
         enumType: '',
@@ -615,7 +607,7 @@ function DictConfig({
                           checked={Boolean(override)}
                           onChange={(event) => setOverride(name, event.target.checked)}
                         />
-                        <span>{name}</span>
+                        <span>{keyDisplayOf(spec.key, name)}</span>
                       </label>
                       {override ? (
                         <select
@@ -624,7 +616,7 @@ function DictConfig({
                           data-key={name}
                           value={override.type}
                           onChange={(event) => changeOverrideType(name, event.target.value as ScalarType)}
-                          aria-label={t('{name} 的覆盖值类型', { name })}
+                          aria-label={t('{name} 的覆盖值类型', { name: keyDisplayOf(spec.key, name) })}
                         >
                           {SCALAR_TYPE_OPTIONS.map((type) => (
                             <option key={type} value={type}>
@@ -698,7 +690,7 @@ function DictConfig({
                   ) : null}
                   {row.key !== '' && !keyElementNames.includes(row.key) ? (
                     <option value={row.key}>
-                      {row.key}
+                      {keyIsEnum ? keyDisplayOf(spec.key, row.key) : row.key}
                       {t('（无效）')}
                     </option>
                   ) : null}
@@ -708,7 +700,7 @@ function DictConfig({
                       value={name}
                       disabled={name !== row.key && rows.some((other) => other.id !== row.id && other.key === name)}
                     >
-                      {name}
+                      {keyIsEnum ? keyDisplayOf(spec.key, name) : name}
                     </option>
                   ))}
                 </select>

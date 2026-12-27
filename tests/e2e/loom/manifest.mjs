@@ -147,6 +147,27 @@ export const SECTIONS = [
 
 export const SECTION_BY_ID = new Map(SECTIONS.map((section) => [section.id, section]));
 
+/**
+ * 套件耗时权重（秒）。仅用于 LPT 启动顺序调度，不影响正确性、断言或等待语义。
+ * 来源：2026-12-26 本机 Linux 24 核 30GB、新默认窗口策略（mapped-inactive）下的逐套单套实测
+ *（`run.mjs <suite> --jobs 1 --no-build --no-docs`，日志 `.tmp/optimization/mapped-single-*.log`，
+ * 汇总 `mapped-single-summary.log`）中 runner 打印的单套墙钟，取一位小数；仅用于调度估算。
+ * 这是随套件结构、等待与窗口策略变化的估算：改动套件流程 / 等待 / 窗口策略后应重测。
+ * 机器性能不同不必精修；只需保持「长时间套件先启动」的相对关系。
+ */
+export const SUITE_SECONDS = {
+  'file-lifecycle': 17.6,
+  'inspector-fields': 17.5,
+  'rail-responsive': 13.4,
+  'boot-builder': 13.1,
+  'docs-css': 10.8,
+  'creation-multiselect': 10.7,
+  'sample-drag': 9.6,
+  'inspector-inline-ticks': 8.6,
+  'refs-copy': 7.5,
+  'table-width': 6.6,
+};
+
 const suites = [
   {
     id: 'boot-builder', title: '首启空画布 → 内置物品 → 自定义枚举 schema',
@@ -203,6 +224,7 @@ const suites = [
   const checks = sections.reduce((sum, section) => sum + section.checks.length, 0);
   return {
     ...suite,
+    estimatedSec: SUITE_SECONDS[suite.id],
     sections,
     sectionIds: suite.sections,
     checkCount: checks,
@@ -299,7 +321,25 @@ export function mapChangedPath(filePath) {
 
 export function defaultJobs() {
   const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  return Math.min(4, Math.max(2, cores - 1));
+  // 按核数自适应（上限 8），并加内存保护：每并发套件约预留 2GB（含多份 Electron / userData）。
+  const byCores = Math.min(8, Math.max(2, cores - 2));
+  const totalGiB = typeof os.totalmem === 'function' ? os.totalmem() / 1024 ** 3 : 0;
+  const byMem = Math.max(2, Math.floor(totalGiB / 2));
+  return Math.min(byCores, byMem);
+}
+
+/**
+ * LPT（Longest Processing Time first）启动顺序：jobs>1 且非串行 / 非 --update-fixtures 时
+ * 按 estimatedSec 降序稳定排序（同值保持输入中的相对顺序）；否则原序返回。
+ * 只决定 worker pool 的启动顺序；结果收集、flush 与 canonical 汇总仍按选择顺序。
+ */
+export function orderForLaunch(suiteIds, { jobs = 1, serial = false } = {}) {
+  const list = [...suiteIds];
+  if (serial || !(jobs > 1)) return list;
+  return list
+    .map((id, index) => ({ id, index, sec: SUITE_BY_ID.get(id)?.estimatedSec ?? 0 }))
+    .sort((a, b) => (b.sec - a.sec) || (a.index - b.index))
+    .map((entry) => entry.id);
 }
 
 export function canonicalIdsFor(suiteId, enabledSectionIds = null) {
@@ -345,6 +385,7 @@ export function buildManifestPublic() {
       produces: suite.produces,
       fixtureMeta: suite.fixtureMeta,
       docs: suite.docs,
+      estimatedSec: suite.estimatedSec,
       file: `tests/e2e/loom/suites/${suite.id}.mjs`,
       checks: suite.checkCount,
       localTotalWithGuard: suite.localCount,

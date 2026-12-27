@@ -7,7 +7,8 @@
  *
  * 覆盖：
  *  - 空类型唯一末尾配置项（key __none__），默认打开该枚举的字段设置；Rail 展开并高亮配置；
- *  - 手动关闭不弹回；设置打开时再点配置只关闭并保持选中；设置关闭后再点配置重开；重新进入大类再次自动打开；
+ *  - 手动关闭不弹回；设置打开时再点配置收起侧栏（Rail 仍展开并高亮配置）；设置关闭后再点配置重开；重新进入大类再次自动打开；
+ *  - 非空配置同样覆盖「设置打开 → 点配置收起（sidebar 移出 DOM、__none__ 仍 aria-pressed）→ 再点配置露出列表且不取消选中、不弹回设置」；
  *  - 配置下新增保持未分类并出现在配置（含分类字段默认值已设为真实选项时）；真实小类仍只展示匹配元素；
  *  - 停留在配置把最后一个未分类归类 → 自动设置；非最后一个不打开；
  *  - 关闭后撤销使配置由空→非空 → 显示侧栏列表；重做回到非空→空 → 再次自动设置；
@@ -312,7 +313,7 @@ async function main() {
       assert.equal(await page.locator('[data-testid="rail-new-subcategory"]').count(), 1, 'Rail 新增入口仍可用');
     });
 
-    await check('手动关闭自动设置：保持配置选中与空 Sidebar，不弹回；设置打开时再点配置只关闭不取消选中', async () => {
+    await check('手动关闭自动设置：保持配置选中与空 Sidebar，不弹回；设置打开时再点配置收起侧栏并保持配置高亮', async () => {
       await closeSettings();
       await assertConfigEmptySidebar('物品');
       await page.waitForTimeout(300);
@@ -323,13 +324,18 @@ async function main() {
       // 设置已关闭且配置仍空：再次点配置 → 重新打开。
       await configRail().click();
       await assertAutoSettings('物品', '设置关闭后再次点配置');
-      // 设置打开时再次点 Rail 配置：先关闭设置回到配置空态，保持选中，不立即弹回。
+      // 设置打开时再次点 Rail 配置：收起左栏侧栏（不回到列表、不取消选中），
+      // Rail 仍展开并高亮配置，空配置的设置不立即弹回。
       await configRail().click();
       await settingsPanel().waitFor({ state: 'detached', timeout: 5000 });
-      await assertConfigEmptySidebar('物品');
+      await waitFor(async () => (await sidebar().count()) === 0, '设置打开时点配置收起侧栏', 5000);
       await page.waitForTimeout(300);
-      assert.equal(await settingsPanel().count(), 0, '设置打开时点配置只关闭设置，不立即弹回');
-      assert.equal(await configRail().getAttribute('aria-pressed'), 'true', '配置仍保持选中');
+      assert.equal(await settingsPanel().count(), 0, '设置打开时点配置只收起，不立即弹回设置');
+      assert.equal(await configRail().getAttribute('aria-pressed'), 'true', 'Rail 仍高亮配置');
+      assert.equal(await page.locator('[data-testid="rail-back"]').count(), 1, 'Rail 保持展开');
+      // 收起后再点配置 = 重新进入：空配置直接重新打开设置（不会被当成再次点击取消选中）。
+      await configRail().click();
+      await assertAutoSettings('物品', '收起侧栏后再点配置');
     });
 
     await check('收起 Rail 后重新进入同一物品大类：再次默认进入空的配置字段设置', async () => {
@@ -414,6 +420,50 @@ async function main() {
       assert.deepEqual(await sidebarNames(), ['甲', '乙'], '配置只展示未分类元素');
       assert.equal(await settingsPanel().count(), 0, '非空配置不自动打开设置');
       assert.equal(await configRail().getAttribute('aria-pressed'), 'true');
+    });
+
+    await check('配置非空时设置打开 → 点配置收起（Rail 仍高亮）→ 再点配置露出列表且不取消选中', async () => {
+      // 前置：配置非空（甲/乙）、配置选中、Sidebar 已展开、设置关闭。
+      assert.deepEqual(await sidebarNames(), ['甲', '乙'], '前置：非空配置列表');
+      assert.equal(await configRail().getAttribute('aria-pressed'), 'true', '前置：配置选中');
+      assert.equal(await sidebar().count(), 1, '前置：Sidebar 已展开');
+
+      // 打开设置面板（齿轮）：非空配置下设置同样可打开，Rail 仍高亮配置。
+      await page.locator('[data-testid="sidebar-settings"]').click();
+      await settingsPanel().waitFor({ timeout: 5000 });
+      assert.equal(await configRail().getAttribute('aria-pressed'), 'true', '设置打开时配置仍高亮');
+
+      // 设置打开时点配置：只收起 Sidebar + 关闭设置，不取消选中、不弹回设置。
+      await configRail().click();
+      await settingsPanel().waitFor({ state: 'detached', timeout: 5000 });
+      await waitFor(async () => (await sidebar().count()) === 0, '设置打开时点配置收起侧栏', 5000);
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('[data-testid="sidebar"]').count(), 0, '收起后 sidebar 不在 DOM');
+      assert.equal(
+        await page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').getAttribute('aria-pressed'),
+        'true',
+        '收起后 __none__ 仍 aria-pressed=true（不取消选中）',
+      );
+      assert.equal(await page.locator('[data-testid="rail-back"]').count(), 1, 'Rail 保持展开');
+      assert.equal(await settingsPanel().count(), 0, '收起只收起，不弹回设置');
+
+      // 再点配置：非空配置应「露出列表」，而不是打开设置、也不取消选中。
+      await configRail().click();
+      await waitFor(async () => (await sidebar().count()) === 1, '再点配置露出 Sidebar', 5000);
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('[data-testid="sidebar"]').count(), 1, '再点后 sidebar 出现');
+      assert.deepEqual(await sidebarNames(), ['甲', '乙'], '露出非空配置列表（未分类仍两条）');
+      assert.equal(
+        await page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').getAttribute('aria-pressed'),
+        'true',
+        '再点后 __none__ 仍保持高亮（未被当成取消选中）',
+      );
+      assert.equal(await settingsPanel().count(), 0, '非空配置再点不出现 settings-panel');
+      assert.equal(
+        (await page.locator('[data-testid="sidebar-subcategory"]').innerText()).trim(),
+        '配置',
+        'Sidebar 头部仍是「配置」',
+      );
     });
   });
 

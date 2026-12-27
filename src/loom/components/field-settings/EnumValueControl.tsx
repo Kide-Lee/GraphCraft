@@ -19,6 +19,8 @@ export interface EnumChoiceInputProps {
   testId?: string;
   ariaLabel: string;
   disabled?: boolean;
+  /** 选项键 → 当前语言显示名（只影响文本；value / data-option 永远是原始键）。 */
+  labelFor?: (name: string) => string;
 }
 
 export function EnumChoiceInput({
@@ -29,8 +31,10 @@ export function EnumChoiceInput({
   testId,
   ariaLabel,
   disabled,
+  labelFor,
 }: EnumChoiceInputProps) {
   const t = useT();
+  const displayName = (name: string) => (labelFor ? labelFor(name) : name);
   const uniqueNames: string[] = [];
   const seen = new Set<string>();
   for (const name of names) {
@@ -59,7 +63,7 @@ export function EnumChoiceInput({
         <option value="">{t('（空）')}</option>
         {uniqueNames.map((name) => (
           <option key={name} value={name}>
-            {name}
+            {displayName(name)}
           </option>
         ))}
       </select>
@@ -102,7 +106,7 @@ export function EnumChoiceInput({
               onChange={() => toggle(name)}
               disabled={disabled}
             />
-            <span>{name}</span>
+            <span>{displayName(name)}</span>
           </label>
         ))
       )}

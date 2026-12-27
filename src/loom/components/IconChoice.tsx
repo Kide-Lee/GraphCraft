@@ -19,6 +19,8 @@ import './icon-picker.css';
 // 设置面板打开前就出现，这里显式引入，保证分段控件有完整外观与选中态。
 import './enum-settings.css';
 
+export { defaultLibraryIconForType } from './cardIcon';
+
 const ICON_KEYWORDS: Record<string, string> = {
   anvil: '铁砧 锻造 打铁 forge',
   axe: '斧头 砍伐 木材 chop wood',
@@ -388,14 +390,6 @@ export function IconDisplay({
     }
   }
   return <Icon name="image" size={size} className={className} style={style} />;
-}
-
-/** 类型默认图标名（未显式设置图标时使用）。 */
-export function defaultLibraryIconForType(typeName: string): string {
-  if (typeName === '物品') return 'box';
-  if (typeName === '配方') return 'book';
-  if (typeName === '建筑') return 'factory';
-  return 'layers';
 }
 
 export function IconPicker({

@@ -9,7 +9,7 @@ import type {
   ScalarSpec,
   ScalarValue,
 } from '../types';
-import { dictValueSpec, formatFieldValue, scalarDefaultValue } from '../schema';
+import { choiceOptionDisplayFor, dictValueSpec, formatFieldValue, scalarDefaultValue } from '../schema';
 import { Icon } from '../Icon';
 import { useT } from '../i18n';
 import { TableScalarCell } from './TableScalarCell';
@@ -29,6 +29,8 @@ export interface TableDictCellProps {
   field: FieldDef & DictSpec;
   value: Record<string, ScalarValue>;
   onChange(next: Record<string, ScalarValue>): CommitResult;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
 }
 
 interface DictDraftRow {
@@ -83,7 +85,7 @@ function sameSpec(a: ScalarSpec, b: ScalarSpec): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-export function TableDictCell({ doc, field, value, onChange }: TableDictCellProps) {
+export function TableDictCell({ doc, field, value, onChange, language }: TableDictCellProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [popoverPos, setPopoverPos] = useState<PopoverPosition | null>(null);
@@ -459,7 +461,9 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
 
   /* ── 渲染 ─────────────────────────────────────────────────── */
 
-  const summary = formatFieldValue(field, value, doc);
+  const summary = formatFieldValue(field, value, doc, language);
+  const keyDisplay = (key: string): string =>
+    field.key.kind === 'enum' ? choiceOptionDisplayFor(field.key, key, doc, language) : key;
   const keySpec = field.key;
   const keyEnumSpec: EnumSpec | null =
     keySpec.kind === 'enum'
@@ -470,6 +474,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
           // 字典键恒为单选。
           multiple: false,
           options: keySpec.options,
+          optionLabels: keySpec.optionLabels,
           autoExtend: keySpec.autoExtend,
           allowCycle: keySpec.allowCycle,
           direction: keySpec.direction,
@@ -568,6 +573,7 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                               doc={doc}
                               spec={keyEnumSpec}
                               value={row.committedKey}
+                              language={language}
                               placeholder={t('选择键…')}
                               onCommit={(nextKey) =>
                                 commitEnumKey(row.uid, typeof nextKey === 'string' ? nextKey : '')
@@ -609,7 +615,10 @@ export function TableDictCell({ doc, field, value, onChange }: TableDictCellProp
                               doc={doc}
                               spec={valueSpec}
                               value={row.value}
-                              ariaLabel={t('键「{key}」的值', { key: row.committedKey || row.key })}
+                              ariaLabel={t('键「{key}」的值', {
+                                key: keyDisplay(row.committedKey || row.key),
+                              })}
+                              language={language}
                               onCommit={(nextValue) => commitRowValue(row.uid, nextValue)}
                             />
                           ) : (

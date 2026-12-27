@@ -6,9 +6,13 @@
  *   `onChange` 输出 `color.ts` 规范化字符串（不透明 `#rrggbb`、带透明 `#rrggbbaa`）。
  *   内部维护本地 HSVA 草稿，外部 value 变化时同步；拖拽 / 滑块实时 onChange，
  *   数字输入与 16 进制输入在失焦 / Enter 时提交。
+ * - `ColorSwatchButton`：色块按钮 + 浮层色板（定位 / Esc / 焦点归还 / 外点关闭）。
+ *   右栏紧凑字段与设置面板 `field-settings/ColorControl` 共用，只有这一套调色盘。
  * - `ColorField`：顶层标量控件。compact 模式（数组 / 字典 / 表格）渲染色块按钮 +
  *   hex 文本，点击弹出浮层色板；完整模式内联渲染色板。提交失败用 useCommitFeedback
  *   回滚草稿并显示错误。
+ *
+ * 样式在 `./color.css`（跟着本组件走，供检查器与设置面板两个 chunk 共用）。
  */
 
 import {
@@ -25,9 +29,14 @@ import { formatColor, hsvaToRgba, normalizeColor, parseColor, rgbaToHsva, type H
 import { useT } from '../../i18n';
 import { useCommitFeedback } from './shared';
 import { Button } from '../../ui';
+// 调色盘样式跟着组件走：检查器与设置面板是两个 chunk，谁先打开都不该缺样式。
+import './color.css';
 
 const DEFAULT_COLOR = '#ffffff';
 const HEX_PATTERN = /^#?(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+/** 调色浮层的打开序号：给 body 上的「有浮层打开」标记生成唯一令牌。 */
+let colorPopoverOpenSeq = 0;
 
 function clampValue(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -497,18 +506,24 @@ export function ColorPickerPanel({
         <div className="loom-color-swatches" role="group" aria-label={t('参考颜色')}>
           {swatchList.map((swatch, index) => {
             const normalized = normalizeColor(swatch, currentHex);
+            // 参考色板没写 alpha 时沿用当前透明度（与拖动 SV / 色相一致），
+            // 否则点一下色板就把透明度悄悄清成 100%。
+            const target =
+              normalized.length === 7
+                ? formatColor({ ...parseColor(normalized, currentHex), a: hsva.a })
+                : normalized;
             return (
               <button
                 key={`${swatch}-${index}`}
                 type="button"
-                className={`loom-color-swatch ${normalized === currentHex ? 'is-active' : ''}`}
+                className={`loom-color-swatch ${target === currentHex ? 'is-active' : ''}`}
                 data-testid={`${prefix}-swatch-${index}`}
-                title={normalized}
-                aria-label={`${t('使用参考颜色')} ${normalized}`}
+                title={target}
+                aria-label={`${t('使用参考颜色')} ${target}`}
                 disabled={disabled}
-                onClick={() => emitHex(normalized)}
+                onClick={() => emitHex(target)}
               >
-                <i style={{ backgroundColor: normalized }} />
+                <i style={{ backgroundColor: target }} />
               </button>
             );
           })}
@@ -537,22 +552,43 @@ interface PopoverPosition {
   top: number;
 }
 
-export function ColorField({
-  spec,
+/**
+ * 色块触发按钮 + 调色盘浮层。
+ *
+ * 右栏紧凑颜色字段与设置面板的颜色输入共用这一套：色块按钮、浮层定位、Esc 关闭、
+ * 焦点归还、Tab 圈定都在这里，调用方只决定「用什么触发」和「怎么提交」。
+ * `showHex` 为 false 时按钮只显示色块（设置面板另有 hex 文本输入框）。
+ */
+export interface ColorSwatchButtonProps {
+  /** 当前颜色；空 / 非法文本按白色兜底。 */
+  value: string;
+  /** 调色盘输出规范化 hex；返回 false 表示未接受（色板回到已保存值）。 */
+  onChange(next: string): boolean | void;
+  /** data-testid 前缀：按钮即此前缀，浮层 / 色板为 `${anchorId}-popover` / `-panel`。 */
+  anchorId: string;
+  swatches?: string[];
+  ariaLabel?: string;
+  disabled?: boolean;
+  /** 色板按紧凑形态渲染。 */
+  compact?: boolean;
+  /** 按钮内是否显示 hex 文本；外部另有 hex 输入框时传 false。 */
+  showHex?: boolean;
+}
+
+export function ColorSwatchButton({
   value,
-  anchorId = 'field-color',
+  onChange,
+  swatches,
+  anchorId,
   ariaLabel = '',
-  compact = false,
   disabled = false,
-  onCommit,
-}: ColorFieldProps) {
+  compact = false,
+  showHex = true,
+}: ColorSwatchButtonProps) {
   const t = useT();
-  const feedback = useCommitFeedback();
-  const fallback = safeHex(spec?.default, DEFAULT_COLOR);
-  const current = safeHex(value, fallback);
-  const swatches = Array.isArray(spec?.swatches) ? spec.swatches : [];
+  const current = safeHex(value);
   const [open, setOpen] = useState(false);
-  /** 提交失败时自增，强制重建色板让本地草稿回到已保存值。 */
+  /** 改动被拒时自增，强制重建色板让本地草稿回到已保存值。 */
   const [panelKey, setPanelKey] = useState(0);
   const [popoverPos, setPopoverPos] = useState<PopoverPosition | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -560,13 +596,8 @@ export function ColorField({
 
   const commit = (next: string): boolean => {
     const normalized = normalizeColor(next, current);
-    if (normalized === current) {
-      feedback.clearError();
-      return true;
-    }
-    if (disabled) return false;
-    const result = onCommit(normalized);
-    if (!feedback.apply(result)) {
+    if (normalized === current) return true;
+    if (onChange(normalized) === false) {
       setPanelKey((key) => key + 1);
       return false;
     }
@@ -634,39 +665,25 @@ export function ColorField({
     };
   }, [open]);
 
-  const panel = (
-    <ColorPickerPanel
-      key={panelKey}
-      value={current}
-      onChange={commit}
-      swatches={swatches}
-      compact={compact}
-      disabled={disabled}
-      testIdPrefix={anchorId}
-      ariaLabel={ariaLabel || t('颜色')}
-    />
-  );
-
-  if (!compact) {
-    return (
-      <div className={`loom-color-field ${compact ? 'is-compact' : ''}`} data-testid={anchorId}>
-        {panel}
-        {feedback.error && (
-          <div className="field-error" role="alert">
-            {feedback.error}
-          </div>
-        )}
-      </div>
-    );
-  }
+  // 打开态显式标记在 body 上：更外层的 Esc 处理（设置面板）据此让路。
+  // 标记值是本次打开者的令牌，只有它自己关（Esc / 外点 / 卸载）时才清除。
+  useEffect(() => {
+    if (!open) return;
+    const token = `color-popover-${(colorPopoverOpenSeq += 1)}`;
+    document.body.dataset.colorPopoverOpen = token;
+    return () => {
+      if (document.body.dataset.colorPopoverOpen === token) delete document.body.dataset.colorPopoverOpen;
+    };
+  }, [open]);
 
   return (
-    <div className="loom-color-field is-compact">
+    <>
       <button
         ref={triggerRef}
         type="button"
         className="loom-color-compact"
         data-testid={anchorId}
+        data-value={current}
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -680,7 +697,7 @@ export function ColorField({
         <span className="loom-color-chip" aria-hidden="true">
           <i style={{ backgroundColor: current }} />
         </span>
-        <span className="loom-color-compact-hex">{current}</span>
+        {showHex ? <span className="loom-color-compact-hex">{current}</span> : null}
       </button>
 
       {open && popoverPos
@@ -718,7 +735,16 @@ export function ColorField({
                 }
               }}
             >
-              {panel}
+              <ColorPickerPanel
+                key={panelKey}
+                value={current}
+                onChange={commit}
+                swatches={swatches}
+                compact={compact}
+                disabled={disabled}
+                testIdPrefix={anchorId}
+                ariaLabel={ariaLabel || t('颜色')}
+              />
               <div className="loom-color-popover-foot">
                 <Button
                   variant="subtle"
@@ -734,7 +760,73 @@ export function ColorField({
             document.body,
           )
         : null}
+    </>
+  );
+}
 
+export function ColorField({
+  spec,
+  value,
+  anchorId = 'field-color',
+  ariaLabel = '',
+  compact = false,
+  disabled = false,
+  onCommit,
+}: ColorFieldProps) {
+  const t = useT();
+  const feedback = useCommitFeedback();
+  const fallback = safeHex(spec?.default, DEFAULT_COLOR);
+  const current = safeHex(value, fallback);
+  const swatches = Array.isArray(spec?.swatches) ? spec.swatches : [];
+  const [panelKey, setPanelKey] = useState(0);
+
+  const commit = (next: string): boolean => {
+    const normalized = normalizeColor(next, current);
+    if (normalized === current) {
+      feedback.clearError();
+      return true;
+    }
+    if (disabled) return false;
+    const result = onCommit(normalized);
+    if (!feedback.apply(result)) {
+      setPanelKey((key) => key + 1);
+      return false;
+    }
+    return true;
+  };
+
+  if (!compact) {
+    return (
+      <div className="loom-color-field" data-testid={anchorId}>
+        <ColorPickerPanel
+          key={panelKey}
+          value={current}
+          onChange={commit}
+          swatches={swatches}
+          disabled={disabled}
+          testIdPrefix={anchorId}
+          ariaLabel={ariaLabel || t('颜色')}
+        />
+        {feedback.error && (
+          <div className="field-error" role="alert">
+            {feedback.error}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="loom-color-field is-compact">
+      <ColorSwatchButton
+        value={current}
+        onChange={commit}
+        swatches={swatches}
+        anchorId={anchorId}
+        ariaLabel={ariaLabel}
+        disabled={disabled}
+        compact
+      />
       {feedback.error && (
         <div className="field-error" role="alert">
           {feedback.error}

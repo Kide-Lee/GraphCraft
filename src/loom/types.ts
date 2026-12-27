@@ -60,6 +60,12 @@ export type FieldValue = ScalarValue | ScalarValue[] | Record<string, ScalarValu
 /** 数据语言代码使用 BCP-47 风格字符串，例如 zh-CN / en-US / ja-JP。 */
 export type LanguageCode = string;
 
+/**
+ * 内联选项的翻译文本：选项键 → 语言代码 → 译文。
+ * 仅用于显示标签；存储值、默认值、字典键与分类值永远保持选项键本身。
+ */
+export type OptionLabelMap = Record<string, Record<LanguageCode, string>>;
+
 export interface LocalizationConfig {
   /** 项目启用的数据语言（有序）；至少包含一种。 */
   languages: LanguageCode[];
@@ -68,6 +74,12 @@ export interface LocalizationConfig {
    * UI 仅内置中 / 日 / 英 / 西班牙四种翻译，其它语言回退到英语。
    */
   displayLanguage: LanguageCode;
+  /**
+   * 主语言（源语言）：元素键、元素名与所有内部引用值都以该语言的名称存储；
+   * 其它语言的元素名称作为显示译文存放在 EnumType.elementLabels 中。
+   * 必须存在于 languages 中；与 displayLanguage 相互独立。
+   */
+  sourceLanguage: LanguageCode;
 }
 
 /**
@@ -127,6 +139,11 @@ export interface EnumSpec {
   multiple: boolean;
   /** 内联选项（有序、去重、非空）；`source === 'reference'` 时规范化为 `[]`。 */
   options: string[];
+  /**
+   * 内联选项的翻译文本（仅 `source === 'inline'`）：选项键 → 语言代码 → 译文。
+   * 空映射不写出；引用来源不持有该字段。
+   */
+  optionLabels?: OptionLabelMap;
   /** 允许在输入框中写入新值并自动创建目标元素（仅 reference 生效）。 */
   autoExtend: boolean;
   /** 允许通过该字段形成引用环（仅 reference 生效）。 */
@@ -198,6 +215,8 @@ export type DictKeySpec =
       enumType: string;
       /** 内联选项（有序、去重、非空）；reference 时规范化为 `[]`。 */
       options: string[];
+      /** 内联选项的翻译文本（仅 inline）：选项键 → 语言代码 → 译文。 */
+      optionLabels?: OptionLabelMap;
       autoExtend: boolean;
       allowCycle: boolean;
       direction: ReferenceDirection;
@@ -288,6 +307,11 @@ export interface EnumType {
   icon?: IconRef;
   /** 作为画布卡片时的样式。 */
   cardStyle?: CardStyle;
+  /**
+   * 元素名称的显示译文：元素键（主语言名称）→ 语言代码 → 名称译文。
+   * 不含主语言；仅用于显示，不参与元素键 / 引用 / 查找等内部逻辑。
+   */
+  elementLabels?: OptionLabelMap;
   /**
    * 元素名称 → 元素。
    * 注意：对象键的枚举顺序不可靠（纯数字名称会被提前），遍历元素一律用 `elementOrder`。
@@ -567,6 +591,8 @@ export interface MutationResult {
   state: EditorSnapshot;
   /** 由自动扩展顺带创建的元素（App 负责决定是否放到当前画布上）。 */
   created?: ElementRef[];
+  /** 本次操作实际改名的元素（用于 App 同步不可撤销的选择状态）。 */
+  renamed?: Array<{ type: string; from: string; to: string }>;
 }
 
 /** UI 回调统一返回这个：ok=false 时 error 是给用户看的中文原因。 */

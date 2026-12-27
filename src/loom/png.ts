@@ -22,6 +22,8 @@ import { describeEdge } from './edgePresentation';
 import { elementRefKey, isTypeVisibleOnSheet } from './types';
 import {
   cardElementColor,
+  choiceOptionDisplayFor,
+  elementLabelFor,
   formatScalarValue,
   localizedValueFor,
   typeColor,
@@ -250,7 +252,12 @@ export function formatPngFieldValue(
   language?: string,
   summary: PngSummaryOptions = {},
 ): string {
-  const options: FormatValueOptions = { enumEmptyLabel: '未选择', fileBasename: true, ...summary };
+  const options: FormatValueOptions = {
+    enumEmptyLabel: '未选择',
+    fileBasename: true,
+    ...summary,
+    language: summary.language ?? language,
+  };
   const requested = summary.maxItems ?? 3;
   const limit = requested === Infinity ? Infinity : Number.isFinite(requested) ? Math.max(0, Math.floor(requested)) : 3;
   value = localizedValueFor(field, value, doc, language);
@@ -267,7 +274,11 @@ export function formatPngFieldValue(
     const shown = entries.slice(0, limit).map(([key, entryValue]) => {
       const spec = hasOwn(field.valueByKey, key) ? field.valueByKey[key] : field.value;
       const formatted = formatScalarValue(spec, entryValue, doc, options) || '—';
-      return field.key.kind === 'enum' ? `${key}×${formatted}` : `${key}: ${formatted}`;
+      const keyLabel =
+        field.key.kind === 'enum'
+          ? choiceOptionDisplayFor(field.key, key, doc, options.language)
+          : key;
+      return field.key.kind === 'enum' ? `${keyLabel}×${formatted}` : `${keyLabel}: ${formatted}`;
     });
     return `${shown.join('、')}${entries.length > limit ? '…' : ''}`;
   }
@@ -318,7 +329,8 @@ function drawCard(
   ctx.fillRect(x, y, size.w, 4);
 
   drawText(ctx, type.name, x + 14, y + 17, font(500, 'hint'), palette.headerType, 'left', size.w - 28);
-  drawText(ctx, elementName || '未命名', x + 14, y + 32, font(600, 'body'), palette.headerTitle, 'left', size.w - 28);
+  const displayName = elementLabelFor(doc, type, elementName, language);
+  drawText(ctx, displayName || '未命名', x + 14, y + 32, font(600, 'body'), palette.headerTitle, 'left', size.w - 28);
 
   if (fields.length > 0) {
     ctx.beginPath();
@@ -477,9 +489,10 @@ function drawTable(
     const rowTop = rect.y + TABLE_HEAD_H + rowTops[row];
     const baseline = rowTop + Math.min(rowHeight - 11, Math.max(14, rowHeight / 2 + 4));
     const elementName = rows[row];
+    const displayName = elementLabelFor(doc, type, elementName, language);
     drawText(
       ctx,
-      elementName,
+      displayName,
       rect.x + 12,
       baseline,
       font(500, 'body'),

@@ -14,12 +14,21 @@
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { CommitResult, ElementRef, EnumSpec, LoomDoc, ScalarValue } from '../../types';
+import type {
+  CommitResult,
+  ElementRef,
+  EnumSpec,
+  LoomDoc,
+  OptionLabelMap,
+  ScalarValue,
+} from '../../types';
 import { Icon } from '../../Icon';
 import { useT } from '../../i18n';
+import { choiceOptionDisplayFor } from '../../schema';
 import { useCommitFeedback } from './shared';
 import {
   choiceOptionsFor,
+  matchChoiceKey,
   multiChoiceValue,
   singleChoiceValue,
   type ChoiceSource,
@@ -35,6 +44,10 @@ export interface EnumComboProps {
   source?: ChoiceSource;
   /** 自定义选项列表（仅 source === 'inline' 时使用）。 */
   options?: string[];
+  /** 自定义选项译文（仅 source === 'inline' 时使用）。 */
+  optionLabels?: OptionLabelMap;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
   value: string;
   anchorId: string;
   ariaLabel: string;
@@ -55,6 +68,8 @@ export function EnumCombo({
   enumType,
   source = 'reference',
   options: optionList,
+  optionLabels,
+  language,
   value,
   anchorId,
   ariaLabel,
@@ -71,7 +86,9 @@ export function EnumCombo({
   const inline = source === 'inline';
   const canExtend = !inline && allowNew;
   const placeholderText = placeholder ?? t('未选择');
-  const [draft, setDraft] = useState(value);
+  const [draft, setDraft] = useState('');
+  /** 用户是否在当前聚焦期间改动过输入（未改动时输入框只显示当前值的译文）。 */
+  const [draftDirty, setDraftDirty] = useState(false);
   const [open, setOpen] = useState(false);
   /** 键盘 / 鼠标悬停高亮的候选下标；-1 表示未高亮。 */
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -86,10 +103,13 @@ export function EnumCombo({
     [doc, source, enumType, optionList],
   );
   const hasSource = inline || !targetMissing;
-
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
+  const displayLabel = (option: string): string =>
+    choiceOptionDisplayFor(
+      { source, enumType, options, optionLabels },
+      option,
+      doc,
+      language,
+    );
 
   useEffect(() => {
     if (!autoFocus || disabled) return;
@@ -112,18 +132,23 @@ export function EnumCombo({
     setActiveIndex(-1);
   };
 
-  const commit = (candidate: string = draft, closeAfter = true): boolean => {
+  const resetDraft = (): void => {
+    setDraft('');
+    setDraftDirty(false);
+  };
+
+  const commit = (candidate: string, closeAfter = true): boolean => {
     if (disabled) return false;
     const next = candidate.trim();
     // 自定义选项只能从列表里选：键入的过滤文本不会提交，也不会被 core 当成新选项。
     if (inline && next !== '' && !options.includes(next)) {
-      setDraft(value);
+      resetDraft();
       feedback.clearError();
       if (closeAfter) closeList();
       return false;
     }
     if (next === value) {
-      setDraft(value);
+      resetDraft();
       feedback.clearError();
       if (closeAfter) closeList();
       return true;
@@ -131,18 +156,47 @@ export function EnumCombo({
     const result = onCommit(next);
     const ok = feedback.apply(result);
     if (ok) {
-      setDraft(next);
+      resetDraft();
       if (closeAfter) closeList();
     } else {
-      setDraft(value);
+      resetDraft();
       setActiveIndex(-1);
     }
     return ok;
   };
 
-  const searching = draft.trim() !== value.trim();
-  const query = searching ? draft.trim().toLowerCase() : '';
-  const filtered = query ? options.filter((option) => option.toLowerCase().includes(query)) : options;
+  /** 把输入文本解析回原始键后提交；显示名与键重名时优先按原始键处理。 */
+  const commitTyped = (closeAfter = true): boolean => {
+    if (disabled) return false;
+    const typed = draft.trim();
+    const match = matchChoiceKey(typed, options, displayLabel);
+    if (match.ambiguous) {
+      resetDraft();
+      feedback.clearError();
+      if (closeAfter) closeList();
+      return false;
+    }
+    if (match.key !== null) return commit(match.key, closeAfter);
+    if (inline) {
+      // 自定义选项的输入文本（包括显示名）不能作为新选项提交。
+      resetDraft();
+      feedback.clearError();
+      if (closeAfter) closeList();
+      return false;
+    }
+    // 引用资源且允许自动扩展：按输入原文交给 core 决定是否创建新元素。
+    return commit(typed, closeAfter);
+  };
+
+  const typedText = draftDirty ? draft.trim() : '';
+  const query = typedText.toLowerCase();
+  const filtered = query
+    ? options.filter(
+        (option) =>
+          option.toLowerCase().includes(query) || displayLabel(option).toLowerCase().includes(query),
+      )
+    : options;
+  const inputText = draftDirty ? draft : displayLabel(value);
   const revealId = revealTestId ?? `${anchorId}-reveal`;
   const currentIsOption = value !== '' && options.includes(value);
   const highlightedIndex = activeIndex >= 0 && activeIndex < filtered.length ? activeIndex : -1;
@@ -159,11 +213,11 @@ export function EnumCombo({
       : t('没有匹配的选项')
     : targetMissing
       ? t('目标选择类型「{type}」不存在', { type: enumType })
-      : options.length === 0 && draft.trim() === ''
+        : options.length === 0 && typedText === ''
         ? t('目标选择类型还没有元素')
         : canExtend
-          ? t('按 Enter 新建「{value}」', { value: draft.trim() })
-          : t('目标选择类型中没有「{value}」', { value: draft.trim() });
+          ? t('按 Enter 新建「{value}」', { value: typedText })
+          : t('目标选择类型中没有「{value}」', { value: typedText });
 
   return (
     <div
@@ -179,7 +233,7 @@ export function EnumCombo({
             ref={inputRef}
             className="input loom-combo-input"
             type="text"
-            value={draft}
+            value={inputText}
             disabled={disabled}
             spellCheck={false}
             autoComplete="off"
@@ -199,23 +253,27 @@ export function EnumCombo({
             onChange={(event) => {
               if (!canExtend) return;
               setDraft(event.target.value);
+              setDraftDirty(true);
               setOpen(true);
               setActiveIndex(-1);
               if (feedback.error) feedback.clearError();
             }}
             onFocus={openList}
             onClick={() => openList()}
-            onBlur={() => commit(draft, true)}
+            onBlur={() => {
+              if (draftDirty) commitTyped(true);
+              else closeList();
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
                 event.preventDefault();
-                const chosen =
-                  open && highlightedIndex >= 0 ? filtered[highlightedIndex] : draft;
-                commit(chosen, true);
+                if (open && highlightedIndex >= 0) commit(filtered[highlightedIndex], true);
+                else if (draftDirty) commitTyped(true);
+                else closeList();
               } else if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
-                setDraft(value);
+                resetDraft();
                 feedback.clearError();
                 closeList();
               } else if (event.key === 'ArrowDown') {
@@ -245,7 +303,8 @@ export function EnumCombo({
                 event.preventDefault();
                 setActiveIndex(filtered.length - 1);
               } else if (event.key === 'Tab') {
-                commit(draft, true);
+                if (draftDirty) commitTyped(true);
+                else closeList();
               }
             }}
           />
@@ -274,8 +333,8 @@ export function EnumCombo({
             className="loom-reveal-btn"
             data-testid={revealId}
             disabled={disabled}
-            title={t('查看「{value}」的卡片', { value })}
-            aria-label={t('查看「{value}」的卡片', { value })}
+            title={t('查看「{value}」的卡片', { value: displayLabel(value) })}
+            aria-label={t('查看「{value}」的卡片', { value: displayLabel(value) })}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               closeList();
@@ -320,7 +379,7 @@ export function EnumCombo({
                   }}
                   onMouseEnter={() => setActiveIndex(index)}
                 >
-                  <span className="loom-combo-option-text">{option}</span>
+                  <span className="loom-combo-option-text">{displayLabel(option)}</span>
                   {active && <Icon name="check" size={12} />}
                 </button>
               );
@@ -333,8 +392,8 @@ export function EnumCombo({
               {inline
                 ? t('请从选项中选择')
                 : canExtend
-                  ? t('按 Enter 使用新值「{value}」', { value: draft.trim() })
-                  : t('「{value}」不在可选元素中', { value: draft.trim() })}
+                  ? t('按 Enter 使用新值「{value}」', { value: typedText })
+                  : t('「{value}」不在可选元素中', { value: typedText })}
             </div>
           )}
         </div>
@@ -352,6 +411,8 @@ export interface EnumFieldProps {
   doc: LoomDoc;
   spec: EnumSpec;
   value: ScalarValue;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
   anchorId: string;
   ariaLabel: string;
   revealTestId?: string;
@@ -371,6 +432,8 @@ export function EnumField(props: EnumFieldProps) {
         source={spec.source}
         enumType={spec.enumType}
         options={spec.options}
+        optionLabels={spec.optionLabels}
+        language={props.language}
         value={multiChoiceValue(spec, props.value)}
         anchorId={props.anchorId}
         ariaLabel={props.ariaLabel}
@@ -388,6 +451,8 @@ export function EnumField(props: EnumFieldProps) {
       source={spec.source}
       enumType={spec.enumType}
       options={spec.options}
+      optionLabels={spec.optionLabels}
+      language={props.language}
       value={singleChoiceValue(spec, props.value)}
       anchorId={props.anchorId}
       ariaLabel={props.ariaLabel}

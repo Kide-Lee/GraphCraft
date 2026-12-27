@@ -55,11 +55,15 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
       ? [...doc.localization.languages]
       : ['zh-CN', 'en-US'];
     const displayLanguage = doc.localization?.displayLanguage || languages[0];
-    return { languages, displayLanguage };
+    const configuredSource = doc.localization?.sourceLanguage;
+    const sourceLanguage =
+      configuredSource && languages.includes(configuredSource) ? configuredSource : languages[0];
+    return { languages, displayLanguage, sourceLanguage };
   }, [doc.localization]);
 
   const [languages, setLanguages] = useState<string[]>(initial.languages);
   const [displayLanguage, setDisplayLanguage] = useState(initial.displayLanguage);
+  const [sourceLanguage, setSourceLanguage] = useState(initial.sourceLanguage);
   const [customCode, setCustomCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -86,12 +90,19 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
     if (!map.has(displayLanguage)) {
       map.set(displayLanguage, { code: displayLanguage, zhLabel: displayLanguage, nativeLabel: displayLanguage, hasUi: false });
     }
+    if (!map.has(sourceLanguage)) {
+      map.set(sourceLanguage, { code: sourceLanguage, zhLabel: sourceLanguage, nativeLabel: sourceLanguage, hasUi: false });
+    }
     return [...map.values()];
-  }, [languages, displayLanguage]);
+  }, [languages, displayLanguage, sourceLanguage]);
 
   const toggleLanguage = (code: string) => {
     setError(null);
     if (languages.includes(code)) {
+      if (code === sourceLanguage) {
+        setError(t('不能取消勾选主语言，请先切换主语言'));
+        return;
+      }
       if (languages.length <= 1) {
         setError(t('至少需要保留一种语言'));
         return;
@@ -131,7 +142,12 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
       return;
     }
     const finalDisplay = languages.includes(displayLanguage) ? displayLanguage : languages[0];
-    const result = onApply({ languages: [...languages], displayLanguage: finalDisplay });
+    const finalSource = languages.includes(sourceLanguage) ? sourceLanguage : languages[0];
+    const result = onApply({
+      languages: [...languages],
+      displayLanguage: finalDisplay,
+      sourceLanguage: finalSource,
+    });
     if (!result.ok) {
       setError(result.error || t('保存语言设置失败'));
       return;
@@ -227,6 +243,29 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
             ) : null}
           </section>
 
+          <section className="language-settings-section" data-testid="language-source-section">
+            <h3>{t('主语言')}</h3>
+            <select
+              className="input"
+              data-testid="language-source-select"
+              value={sourceLanguage}
+              aria-label={t('主语言')}
+              onChange={(event) => {
+                setSourceLanguage(event.target.value);
+                setError(null);
+              }}
+            >
+              {languages.map((code) => {
+                const known = allKnown.find((item) => item.code === code);
+                return (
+                  <option key={code} value={code}>
+                    {known ? `${known.nativeLabel} (${code})` : code}
+                  </option>
+                );
+              })}
+            </select>
+          </section>
+
           <section className="language-settings-section">
             <h3>
               {t('支持的数据语言')}
@@ -239,6 +278,7 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
               {allKnown.map((item) => {
                 const checked = languages.includes(item.code);
                 const isDisplay = displayLanguage === item.code;
+                const isSource = sourceLanguage === item.code;
                 return (
                   <label
                     key={item.code}
@@ -256,6 +296,7 @@ export function LanguageSettingsDialog({ doc, onApply, onClose }: LanguageSettin
                     <span className="language-check-native">{item.nativeLabel}</span>
                     <span className="language-check-code">{item.code}</span>
                     {isDisplay ? <span className="language-check-tag">{t('显示语言')}</span> : null}
+                    {isSource ? <span className="language-check-tag">{t('主语言')}</span> : null}
                     {UI_LANGUAGES.some((lang) => lang.code === item.code) ? (
                       <span className="language-check-tag is-soft">{t('UI')}</span>
                     ) : null}

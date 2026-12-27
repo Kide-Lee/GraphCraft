@@ -41,6 +41,8 @@ export interface ScalarValueControlProps {
   ariaLabel: string;
   /** 顶层选择字段的「查看卡片」按钮 testid。 */
   revealTestId?: string;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
   compact?: boolean;
   /** true = 控件与标题在同一行（小数控件改为滑动条与数字输入并排）。 */
   inline?: boolean;
@@ -133,6 +135,7 @@ export function ScalarValueControl(props: ScalarValueControlProps) {
           anchorId={anchorId}
           ariaLabel={ariaLabel}
           revealTestId={props.revealTestId}
+          language={props.language}
           compact={compact}
           disabled={disabled}
           onCommit={onCommit}

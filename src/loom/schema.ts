@@ -10,6 +10,7 @@ import {
   LoomError,
   type ArraySpec,
   type BooleanSpec,
+  type ChoiceSource,
   type CardStyle,
   type ColorSpec,
   type DecimalSpec,
@@ -25,10 +26,12 @@ import {
   type FileSpec,
   type IconRef,
   type IntegerSpec,
+  type LanguageCode,
   type LocalizationConfig,
   type LoomDoc,
   type LoomElement,
   type LocalizedValue,
+  type OptionLabelMap,
   type ScalarSpec,
   type ScalarType,
   type ScalarValue,
@@ -148,6 +151,7 @@ export function builtinTypeIcon(typeName: string): IconRef | undefined {
 export const DEFAULT_LOCALIZATION: LocalizationConfig = {
   languages: ['zh-CN', 'en-US'],
   displayLanguage: 'zh-CN',
+  sourceLanguage: 'zh-CN',
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -171,7 +175,11 @@ function cleanLanguageCode(raw: unknown): string {
   return raw.trim().slice(0, 32);
 }
 
-/** 把任意原始多语言配置规范化为合法结构（至少 1 个语言；display 必须存在于语言列表）。 */
+/**
+ * 把任意原始多语言配置规范化为合法结构：
+ * 至少 1 个语言；display 与 source 都必须存在于语言列表。
+ * sourceLanguage 缺失时回退 languages[0]（旧工程首选语言即旧键语言），不能用 displayLanguage 推断。
+ */
 export function normalizeLocalization(raw: unknown): LocalizationConfig {
   const source = isPlainObject(raw) ? raw : {};
   const languages: string[] = [];
@@ -197,7 +205,13 @@ export function normalizeLocalization(raw: unknown): LocalizationConfig {
     languages.push(display);
   }
   if (!display) display = languages[0];
-  return { languages, displayLanguage: display };
+  let sourceLanguage = cleanLanguageCode(source.sourceLanguage);
+  if (sourceLanguage && !seen.has(sourceLanguage)) {
+    seen.add(sourceLanguage);
+    languages.push(sourceLanguage);
+  }
+  if (!sourceLanguage) sourceLanguage = languages[0];
+  return { languages, displayLanguage: display, sourceLanguage };
 }
 
 /** 文档启用的数据语言列表（按顺序，至少 1 个）。 */
@@ -501,6 +515,306 @@ export function normalizeChoiceOptions(raw: unknown): string[] {
   return out;
 }
 
+/** 选项译文的最大长度（与选项名一致）。 */
+export const OPTION_LABEL_MAX_LENGTH = 60;
+
+const OPTION_LABEL_CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+/** 清洗单条译文：非字符串 / trim 后为空 / 超长 / 含控制字符都视为没有译文。 */
+function cleanOptionLabelText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const text = raw.trim();
+  if (!text || text.length > OPTION_LABEL_MAX_LENGTH) return '';
+  if (OPTION_LABEL_CONTROL_CHAR_PATTERN.test(text)) return '';
+  return text;
+}
+
+/**
+ * 清洗内联选项翻译映射：
+ * - 仅保留 options 中存在的选项键（按 options 顺序输出）；
+ * - 提供 languages 时仅保留其中启用的语言（按 languages 顺序输出）；省略时不按语言过滤；
+ * - 译文 trim、空串 / 超长 / 含控制字符的译文丢弃；
+ * - 没有任何译文时返回 undefined（空映射不写出）。
+ */
+export function normalizeOptionLabels(
+  raw: unknown,
+  options: readonly string[],
+  languages?: readonly string[],
+): OptionLabelMap | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: OptionLabelMap = {};
+  for (const option of options) {
+    if (typeof option !== 'string' || !option) continue;
+    if (!hasOwnKey(raw, option)) continue;
+    const rawEntries = raw[option];
+    if (!isPlainObject(rawEntries)) continue;
+    const entries: Record<string, string> = {};
+    const languageOrder = languages ?? Object.keys(rawEntries);
+    for (const language of languageOrder) {
+      if (typeof language !== 'string' || !language) continue;
+      if (!hasOwnKey(rawEntries, language)) continue;
+      const text = cleanOptionLabelText(rawEntries[language]);
+      if (!text) continue;
+      setRecordKey(entries, language, text);
+    }
+    if (Object.keys(entries).length > 0) setRecordKey(out, option, entries);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** 选项改名：把翻译映射的选项键从 from 迁移到 to（to 已有译文时保留 to）。 */
+export function renameOptionLabelsKey(
+  labels: OptionLabelMap | undefined,
+  from: string,
+  to: string,
+): OptionLabelMap | undefined {
+  if (!labels || typeof labels !== 'object' || from === to) return labels;
+  if (!hasOwnKey(labels, from)) return labels;
+  const out: OptionLabelMap = {};
+  for (const [option, entries] of Object.entries(labels)) {
+    if (option === from) {
+      if (!hasOwnKey(out, to)) setRecordKey(out, to, entries);
+      continue;
+    }
+    setRecordKey(out, option, entries);
+  }
+  return out;
+}
+
+/** 删除选项：清理该选项的译文（返回 undefined 表示没有译文）。 */
+export function removeOptionLabelsKey(
+  labels: OptionLabelMap | undefined,
+  option: string,
+): OptionLabelMap | undefined {
+  if (!labels || typeof labels !== 'object' || !hasOwnKey(labels, option)) return labels;
+  const out: OptionLabelMap = {};
+  for (const [key, entries] of Object.entries(labels)) {
+    if (key === option) continue;
+    setRecordKey(out, key, entries);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * 设置某选项某语言的译文；text trim 后为空时删除该条译文。
+ * 返回新的翻译映射（没有译文时为 undefined），不修改传入对象。
+ */
+export function setOptionLabel(
+  labels: OptionLabelMap | undefined,
+  option: string,
+  language: string,
+  raw: unknown,
+): OptionLabelMap | undefined {
+  const out: OptionLabelMap = {};
+  if (labels && typeof labels === 'object') {
+    for (const [key, entries] of Object.entries(labels)) {
+      if (!isPlainObject(entries)) continue;
+      const copy: Record<string, string> = {};
+      for (const [code, text] of Object.entries(entries)) {
+        if (typeof text === 'string') setRecordKey(copy, code, text);
+      }
+      setRecordKey(out, key, copy);
+    }
+  }
+  const text = cleanOptionLabelText(raw);
+  if (!text) {
+    const existing = hasOwnKey(out, option) ? out[option] : undefined;
+    if (existing) {
+      delete existing[language];
+      if (Object.keys(existing).length === 0) delete out[option];
+    }
+  } else {
+    const existing = hasOwnKey(out, option) ? out[option] : {};
+    setRecordKey(existing, language, text);
+    setRecordKey(out, option, existing);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * 内联选项显示文本解析（所有显示位置统一使用）：
+ * 请求语言（缺省 displayLanguage）→ displayLanguage → 选项键本身。
+ * 只读取内联 optionLabels；引用来源应由调用方直接使用选项键。
+ */
+export function optionLabelFor(
+  labels: OptionLabelMap | undefined | null,
+  option: string,
+  doc: Pick<LoomDoc, 'localization'> | null | undefined,
+  language?: LanguageCode,
+): string {
+  if (!labels || typeof labels !== 'object') return option;
+  const rawEntries = hasOwnKey(labels, option) ? labels[option] : undefined;
+  if (!rawEntries || typeof rawEntries !== 'object') return option;
+  const displayLanguage =
+    doc && doc.localization && typeof doc.localization.displayLanguage === 'string'
+      ? doc.localization.displayLanguage.trim()
+      : '';
+  const requested = typeof language === 'string' && language.trim() ? language.trim() : displayLanguage;
+  const pick = (code: string): string => {
+    if (!code || !hasOwnKey(rawEntries, code)) return '';
+    const text = rawEntries[code];
+    if (typeof text !== 'string') return '';
+    return text.trim();
+  };
+  const requestedText = pick(requested);
+  if (requestedText) return requestedText;
+  if (displayLanguage && displayLanguage !== requested) {
+    const displayText = pick(displayLanguage);
+    if (displayText) return displayText;
+  }
+  return option;
+}
+
+/** 选择槽位（EnumSpec 或字典键 enum 分支）的显示文本：仅内联读取译文，其余回退选项键。 */
+export function choiceOptionLabelFor(
+  spec:
+    | {
+        source: ChoiceSource;
+        options: string[];
+        optionLabels?: OptionLabelMap;
+      }
+    | null
+    | undefined,
+  option: string,
+  doc: Pick<LoomDoc, 'localization'> | null | undefined,
+  language?: LanguageCode,
+): string {
+  if (!spec || spec.source !== 'inline') return option;
+  return optionLabelFor(spec.optionLabels, option, doc, language);
+}
+
+/**
+ * 选择槽位（EnumSpec / 字典键 enum 分支）的显示名（统一显示入口）：
+ * - 内联：optionLabels（请求语言 → displayLanguage → 选项键）；
+ * - 引用：目标类型元素名称译文（请求语言 → displayLanguage → 元素键，主语言直接返回键）。
+ * 只影响显示；返回值永远不写回数据。
+ */
+export function choiceOptionDisplayFor(
+  spec:
+    | {
+        source: ChoiceSource;
+        enumType?: string;
+        options?: string[];
+        optionLabels?: OptionLabelMap;
+      }
+    | null
+    | undefined,
+  option: string,
+  doc: Pick<LoomDoc, 'localization' | 'types'> | null | undefined,
+  language?: LanguageCode,
+): string {
+  if (!spec) return option;
+  if (spec.source === 'reference') {
+    return elementLabelFor(doc, spec.enumType ?? '', option, language);
+  }
+  return optionLabelFor(spec.optionLabels, option, doc, language);
+}
+
+/* ── 元素名称译文（主语言键 + 其它语言显示） ───────────────── */
+
+/**
+ * 校验单条元素名称译文：非空、≤60、无控制字符。标签（显示译文）不禁止 `__proto__`。
+ * 合法返回 null；非法返回中文原因（文本按 trim 后规范化）。
+ */
+export function checkElementLabelText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return '元素名称不能为空';
+  const text = raw.trim();
+  if (!text) return '元素名称不能为空';
+  if (text.length > OPTION_LABEL_MAX_LENGTH) return `元素名称不能超过 ${OPTION_LABEL_MAX_LENGTH} 个字符`;
+  if (CONTROL_CHAR_PATTERN.test(text)) return '元素名称不能包含控制字符';
+  return null;
+}
+
+/**
+ * 清洗元素名称译文映射：
+ * - 仅保留 elementKeys 中实际存在的元素键（按元素顺序输出）；
+ * - 语言仅保留 languages 中启用且 ≠ sourceLanguage 的（按 languages 顺序输出）；
+ * - 译文 trim、空串 / 超长 / 含控制字符的丢弃；空映射返回 undefined。
+ */
+export function normalizeElementLabels(
+  raw: unknown,
+  elementKeys: readonly string[],
+  languages: readonly string[],
+  sourceLanguage: string,
+): OptionLabelMap | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: OptionLabelMap = {};
+  for (const elementKey of elementKeys) {
+    if (typeof elementKey !== 'string' || !elementKey) continue;
+    if (!hasOwnKey(raw, elementKey)) continue;
+    const rawEntries = raw[elementKey];
+    if (!isPlainObject(rawEntries)) continue;
+    const entries: Record<string, string> = {};
+    for (const language of languages) {
+      if (typeof language !== 'string' || !language || language === sourceLanguage) continue;
+      if (!hasOwnKey(rawEntries, language)) continue;
+      const text = cleanOptionLabelText(rawEntries[language]);
+      if (!text) continue;
+      setRecordKey(entries, language, text);
+    }
+    if (Object.keys(entries).length > 0) setRecordKey(out, elementKey, entries);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * 元素显示名称解析（显示层统一使用）：
+ * 请求语言（缺省 displayLanguage）→ displayLanguage → 元素键本身。
+ * 主语言直接返回元素键（它就是键）；`typeOrTypeName` 可传 EnumType 或类型名。
+ */
+export function elementLabelFor(
+  doc: Pick<LoomDoc, 'localization' | 'types'> | null | undefined,
+  typeOrTypeName: EnumType | string | null | undefined,
+  elementKey: string,
+  language?: LanguageCode,
+): string {
+  let type: EnumType | undefined;
+  if (typeOrTypeName && typeof typeOrTypeName === 'object') type = typeOrTypeName;
+  else if (typeof typeOrTypeName === 'string' && doc && Array.isArray(doc.types)) {
+    type = doc.types.find((candidate) => candidate.name === typeOrTypeName);
+  }
+  if (!type) return elementKey;
+  const localization = normalizeLocalization(doc && doc.localization ? doc.localization : undefined);
+  const sourceLanguage = localization.sourceLanguage;
+  const displayLanguage = localization.displayLanguage;
+  const requested =
+    typeof language === 'string' && language.trim() ? language.trim() : displayLanguage;
+  if (requested === sourceLanguage) return elementKey;
+  const labels = type.elementLabels;
+  if (!labels || typeof labels !== 'object' || !hasOwnKey(labels, elementKey)) return elementKey;
+  const entries = labels[elementKey];
+  if (!entries || typeof entries !== 'object') return elementKey;
+  const pick = (code: string): string => {
+    if (!code || code === sourceLanguage || !hasOwnKey(entries, code)) return '';
+    const text = entries[code];
+    return typeof text === 'string' ? text.trim() : '';
+  };
+  const direct = pick(requested);
+  if (direct) return direct;
+  if (displayLanguage !== requested) {
+    const fallback = pick(displayLanguage);
+    if (fallback) return fallback;
+  }
+  return elementKey;
+}
+
+/**
+ * 写入 / 清除元素在非主语言下的名称译文（纯函数，不修改入参）：
+ * raw trim 后为空 → 删除该译文；指定 sourceLanguage 且 language 正是主语言时不做任何修改。
+ * 文本清洗规则与 option 译文一致（trim、空串、≤60、无控制字符）。
+ */
+export function setElementLabel(
+  labels: OptionLabelMap | undefined,
+  elementKey: string,
+  language: string,
+  raw: unknown,
+  sourceLanguage?: string,
+): OptionLabelMap | undefined {
+  if (!elementKey || !language) return labels;
+  if (sourceLanguage !== undefined && language === sourceLanguage) return labels;
+  return setOptionLabel(labels, elementKey, language, raw);
+}
+
 /** 新建内联选择字段配置（单选默认 ''，多选默认 []）。 */
 export function makeInlineEnumSpec(options: string[] = [], multiple = false): EnumSpec {
   return {
@@ -578,6 +892,7 @@ function clonableScalarSpec(spec: ScalarSpec): ScalarSpec {
       return {
         ...spec,
         options: Array.isArray(spec.options) ? [...spec.options] : [],
+        ...(spec.optionLabels ? { optionLabels: clonePlainValue(spec.optionLabels) } : {}),
         default: Array.isArray(spec.default) ? [...spec.default] : spec.default,
       };
     case 'file':
@@ -602,7 +917,11 @@ function cloneField(field: FieldDef): FieldDef {
   if (field.type === 'dict') {
     const key: DictKeySpec =
       field.key.kind === 'enum'
-        ? { ...field.key, options: Array.isArray(field.key.options) ? [...field.key.options] : [] }
+        ? {
+            ...field.key,
+            options: Array.isArray(field.key.options) ? [...field.key.options] : [],
+            ...(field.key.optionLabels ? { optionLabels: clonePlainValue(field.key.optionLabels) } : {}),
+          }
         : { ...field.key };
     const valueByKey: Record<string, ScalarSpec> = {};
     for (const [keyName, valueSpec] of Object.entries(field.valueByKey)) {
@@ -715,6 +1034,7 @@ export function createBlankDoc(): LoomDoc {
     localization: {
       languages: [...DEFAULT_LOCALIZATION.languages],
       displayLanguage: DEFAULT_LOCALIZATION.displayLanguage,
+      sourceLanguage: DEFAULT_LOCALIZATION.sourceLanguage,
     },
   };
 }
@@ -1229,6 +1549,8 @@ export interface FormatValueOptions {
   enumEmptyLabel?: string;
   /** 文件字段是否只显示文件名，而不是相对路径。 */
   fileBasename?: boolean;
+  /** 选择译文 / 元素名称译文使用的语言；缺省为文档显示语言。 */
+  language?: string;
 }
 
 export function formatScalarValue(
@@ -1251,7 +1573,9 @@ export function formatScalarValue(
     case 'boolean':
       return value === true ? '是' : '否';
     case 'enum': {
-      const names = selectedEnumNames(spec, value, doc);
+      const names = selectedEnumNames(spec, value, doc).map((name) =>
+        choiceOptionDisplayFor(spec, name, doc, options.language),
+      );
       if (names.length === 0) return options.enumEmptyLabel ?? '未分类';
       return names.join('、');
     }
@@ -1286,9 +1610,13 @@ function formatDictEntry(
 ): string {
   const spec = dictValueSpec(field, key);
   const text = formatScalarValue(spec, value, doc, options);
-  if (spec.type === 'integer' || spec.type === 'decimal') return `${key} ×${text}`;
-  if (text === '') return key;
-  return `${key} ${text}`;
+  const keyText =
+    field.key.kind === 'enum'
+      ? choiceOptionDisplayFor(field.key, key, doc, options.language)
+      : key;
+  if (spec.type === 'integer' || spec.type === 'decimal') return `${keyText} ×${text}`;
+  if (text === '') return keyText;
+  return `${keyText} ${text}`;
 }
 
 function formatPlainFieldValue(
@@ -1325,11 +1653,15 @@ export function formatFieldValue(
   language?: string,
   options: FormatValueOptions = {},
 ): string {
+  const effectiveOptions: FormatValueOptions =
+    language !== undefined && options.language === undefined
+      ? { ...options, language }
+      : options;
   if (isLocalizedField(field)) {
     const resolved = localizedValueFor(field, value, doc, language);
-    return formatPlainFieldValue(field, resolved, doc, options);
+    return formatPlainFieldValue(field, resolved, doc, effectiveOptions);
   }
-  return formatPlainFieldValue(field, value, doc, options);
+  return formatPlainFieldValue(field, value, doc, effectiveOptions);
 }
 
 /* ── 默认字段 ─────────────────────────────────────────────── */
@@ -1608,6 +1940,36 @@ function validateInlineOptionList(rawOptions: unknown, prefix: string): string[]
   return out;
 }
 
+/**
+ * 校验内联选项翻译映射结构：只允许当前选项键、当前启用的语言与合法译文文本。
+ * 空串 / 仅空白视为未填写（规范化为删除）。
+ */
+function validateOptionLabels(
+  raw: unknown,
+  options: readonly string[],
+  languages: readonly string[],
+  label: string,
+): void {
+  if (raw === undefined || raw === null) return;
+  if (!isPlainObject(raw)) fail(`${label}的译文结构不合法`);
+  for (const [option, entries] of Object.entries(raw)) {
+    if (!options.includes(option)) fail(`${label}的译文引用了不存在的选项「${option}」`);
+    if (!isPlainObject(entries)) fail(`${label}对选项「${option}」的译文不合法`);
+    for (const [language, value] of Object.entries(entries)) {
+      if (!languages.includes(language)) fail(`${label}的译文语言「${language}」未启用`);
+      if (typeof value !== 'string') fail(`${label}对选项「${option}」的译文必须是文本`);
+      const text = value.trim();
+      if (!text) continue;
+      if (text.length > OPTION_LABEL_MAX_LENGTH) {
+        fail(`${label}对选项「${option}」的译文「${text}」不能超过 ${OPTION_LABEL_MAX_LENGTH} 个字符`);
+      }
+      if (CONTROL_CHAR_PATTERN.test(text)) {
+        fail(`${label}对选项「${option}」的译文不能包含控制字符`);
+      }
+    }
+  }
+}
+
 function validateScalarSpecConfig(
   spec: ScalarSpec,
   doc: LoomDoc,
@@ -1690,10 +2052,12 @@ function validateScalarSpecConfig(
       if (spec.source === 'inline') {
         if (spec.enumType !== '') fail(`${label}的内联选项模式不需要指定目标选择类型`);
         const canonical = validateInlineOptionList(spec.options, `${label}的`);
+        validateOptionLabels(spec.optionLabels, canonical, fieldLanguageCodes(doc), label);
         const specForDefault: EnumSpec = { ...spec, options: canonical };
         checkScalarDefault(specForDefault, spec.default, doc, label, targetContext);
         return;
       }
+      if (spec.optionLabels !== undefined) fail(`${label}的引用选择不需要翻译文本`);
       if (typeof spec.enumType !== 'string' || !spec.enumType) fail(`${label}需要选择目标选择类型`);
       if (!checkKnownTargetType(spec.enumType, targetContext.metaName, targetContext.editingTypeName, doc)) {
         fail(`${label}的目标选择类型「${spec.enumType}」不存在`);
@@ -1793,7 +2157,14 @@ function validateFieldDef(
         if (field.key.source === 'inline') {
           if (field.key.enumType !== '') fail(`${label}的字典键内联选项模式不需要指定目标选择类型`);
           canonicalKeyOptions = validateInlineOptionList(field.key.options, `${label}的字典键`);
+          validateOptionLabels(
+            field.key.optionLabels,
+            canonicalKeyOptions,
+            fieldLanguageCodes(doc),
+            `${label}的字典键`,
+          );
         } else {
+          if (field.key.optionLabels !== undefined) fail(`${label}的字典键引用选择不需要翻译文本`);
           if (typeof field.key.enumType !== 'string' || !field.key.enumType) {
             fail(`${label}需要选择字典键的目标选择类型`);
           }

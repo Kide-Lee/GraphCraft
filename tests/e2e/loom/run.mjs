@@ -9,8 +9,9 @@
  *   npm run test:e2e -- --update-fixtures               串行生产链刷新四份仓库 fixtures
  *
  * 退出码：0 全通过 / 无 E2E 关联；1 构建或测试失败；2 用法、选择、未知套件或段落错误。
- * 默认 --all / 多套件并发执行独立子进程 worker pool；--jobs 1 完全串行；
- * --update-fixtures 的生产者链始终 --jobs 1 串行。单套件内所有 Electron check 仍串行。
+ * 默认 --all / 多套件并发执行独立子进程 worker pool：默认并发度按核数自适应（上限 8，含内存保护），
+ * 启动顺序按套件估算耗时的 LPT（长任务先启动），但输出 / 汇总 / JSON 仍按选择顺序；
+ * --jobs 1 完全串行原序；--update-fixtures 的生产者链始终 --jobs 1 串行原序。单套件内所有 Electron check 仍串行。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,6 +23,7 @@ import {
   SOURCE_RULES, TOTAL_EXPLICIT, TOTAL_CANONICAL, GUARD_CANONICAL_ID,
   FIXTURES_DIR, FIXTURE_META_FILE, defaultJobs, mapChangedPath, buildManifestPublic,
   canonicalIdsFor, closureFor, globToRegExp, expandSuiteList,
+  SUITE_SECONDS, orderForLaunch,
 } from './manifest.mjs';
 
 const SUITE_DIR = path.join(ROOT, 'tests', 'e2e', 'loom', 'suites');
@@ -42,10 +44,12 @@ const USAGE = `GraphCraft · loom E2E 增量运行器
 
 选项：
   --all                     全量 10 套件（81 显式检查 + 1 共享渲染守卫 = 82 canonical）
-  --jobs N, --concurrency N 套件级并发度；默认 min(4, max(2, 可用核数-1))（本机默认 ${defaultJobs()}）；
-                            --jobs 1 完全串行回退（资源受限 / 排障）
+  --jobs N, --concurrency N 套件级并发度；默认按核数自适应、上限 8，含内存保护
+                            （min(min(8, max(2, 核数-2)), max(2, floor(总内存GB/2)))；本机默认 ${defaultJobs()}）；
+                            jobs>1 时按估算耗时 LPT 启动（长套件先跑），输出 / 汇总仍按选择顺序；
+                            --jobs 1 完全串行原序回退（资源受限 / 排障）
   --no-build                跳过 npm run build（需自行确保 dist 最新）
-  --show                    透传 --show（GRAPHCRAFT_HEADLESS=0，显示 Electron 窗口）
+  --show                    透传 --show（GRAPHCRAFT_HEADLESS=0，窗口可见且聚焦；默认映射窗口但不抢焦点）
   --no-docs                 docs-css 也写套件 temp（不写 docs/screenshots），仍校验全部截图
   --changed <paths...>      路径命中取套件并集；未知 / 公共源码保守全量；明确文档 / 本地缓存无关联
   --only <ids...>          仅所选套件内有效；自动带 requires；段落 23 是共享守卫，始终自动尾附
@@ -176,6 +180,8 @@ function printList(jsonMode) {
   console.log('\n段落 requires：');
   for (const section of SECTIONS) console.log(`  ${section.id}: ${section.title}${section.requires.length ? `  [requires: ${section.requires.join(',')}]` : ''}`);
   console.log('\n默认并发度（本机）：', defaultJobs(), '；--jobs 1 为串行回退。');
+  console.log('耗时权重（LPT 启动顺序，秒）：', Object.entries(SUITE_SECONDS).map(([id, sec]) => `${id}=${sec}`).join(', '));
+  console.log('LPT 启动顺序（本机默认并发）：', orderForLaunch(SUITES.map((suite) => suite.id), { jobs: defaultJobs() }).join(' → '));
   console.log('生产链（--update-fixtures 始终串行）：', PRODUCER_CHAIN.join(' → '));
   console.log('详细映射：加 --json 查看 sourceRules。');
 }
@@ -224,6 +230,38 @@ function selfCheck(jsonMode) {
     if (/\bawait section\(/.test(fs.existsSync(suiteFile) ? fs.readFileSync(suiteFile, 'utf8') : '')) fail(`${suite.id} 仍有未迁移的 await section(`);
   }
   for (const section of SECTIONS) if (!seenSections.has(section.id)) fail(`段落 ${section.id} 不属于任何套件`);
+  // 耗时权重：覆盖全部 10 套件且为正；与 suite.estimatedSec 一致。
+  for (const suite of SUITES) {
+    if (!(Number.isFinite(suite.estimatedSec) && suite.estimatedSec > 0)) fail(`${suite.id} 缺少为正的耗时权重 estimatedSec`);
+    if (SUITE_SECONDS[suite.id] !== suite.estimatedSec) fail(`SUITE_SECONDS[${suite.id}] 与 estimatedSec 不一致`);
+  }
+  for (const [id, sec] of Object.entries(SUITE_SECONDS)) {
+    if (!SUITE_BY_ID.has(id)) fail(`SUITE_SECONDS 含未知套件 ${id}`);
+    if (!(Number.isFinite(sec) && sec > 0)) fail(`SUITE_SECONDS[${id}] 应为正数`);
+  }
+  // LPT：输出是输入的排列、按估算耗时降序且同值稳定（未知 id 权重按 0 处理，用于验证稳定性）。
+  const lptInput = [...ALL_IDS].reverse();
+  const lptOrder = orderForLaunch(lptInput, { jobs: 8 });
+  if (lptOrder.length !== lptInput.length || [...lptOrder].sort().join(',') !== [...ALL_IDS].sort().join(',')) {
+    fail('LPT 顺序不是输入套件的排列');
+  }
+  for (let i = 1; i < lptOrder.length; i += 1) {
+    const prev = SUITE_BY_ID.get(lptOrder[i - 1])?.estimatedSec ?? 0;
+    const cur = SUITE_BY_ID.get(lptOrder[i])?.estimatedSec ?? 0;
+    if (prev < cur) fail(`LPT 顺序未按估算耗时降序：${lptOrder[i - 1]}(${prev}) 在 ${lptOrder[i]}(${cur}) 之前`);
+  }
+  const tieOrder = orderForLaunch(['unknown-z', 'refs-copy', 'unknown-a'], { jobs: 8 });
+  if (tieOrder.join(',') !== 'refs-copy,unknown-z,unknown-a') fail(`LPT 同值稳定性错误：${tieOrder.join(',')}`);
+  const originalOrder = ['refs-copy', 'boot-builder', 'docs-css', 'table-width'];
+  if (orderForLaunch(originalOrder, { jobs: 1 }).join(',') !== originalOrder.join(',')) fail('--jobs 1 必须保持选择原序');
+  if (orderForLaunch(originalOrder, { jobs: 8, serial: true }).join(',') !== originalOrder.join(',')) {
+    fail('串行 / --update-fixtures 模式必须保持选择原序');
+  }
+  const fixtureSelection = resolveSelection({ all: true, updateFixtures: true, jobs: 8, jobsExplicit: true, suites: [], changed: false, changedPaths: [], only: [] });
+  if (fixtureSelection.jobs !== 1) fail('--update-fixtures 必须强制 jobs=1');
+  if (fixtureSelection.effective.join(',') !== [...PRODUCER_CHAIN, ...ALL_IDS.filter((id) => !PRODUCER_CHAIN.includes(id))].join(',')) {
+    fail(`--all --update-fixtures 套件顺序应为生产者链在前、其余按 manifest 顺序：${fixtureSelection.effective.join(',')}`);
+  }
   // manifest 与真实套件源码中的段落 / check 名称 / 顺序核对。
   if (fs.existsSync(SUITE_DIR)) {
     for (const suite of SUITES) {
@@ -491,6 +529,9 @@ async function runSuites(options, selection, startedOverall) {
   if (!jsonMode) {
     console.log(`\n▶ loom E2E：${effective.join(', ')}`);
     console.log(`  并发 ${jobs}${jobs === 1 ? '（串行；--jobs 1 或 --update-fixtures 生产者链）' : `（worker pool；默认本机 ${defaultJobs()}，--jobs N 可调）`}；每个套件独立子进程 / userData / temp；套件内 check 串行。`);
+    if (jobs > 1 && !options.updateFixtures) {
+      console.log(`  LPT 启动顺序：${orderForLaunch(effective, { jobs, serial: options.updateFixtures }).join(' → ')}（输出 / 汇总仍按选择顺序）`);
+    }
     if (options.show) console.log('  --show：GRAPHCRAFT_HEADLESS=0，会出现可见 Electron 窗口。');
     if (options.noDocs) console.log('  --no-docs：docs-css 截图写套件 temp，不写 docs/screenshots。');
   }
@@ -508,6 +549,10 @@ async function runSuites(options, selection, startedOverall) {
       ? { ...envBase, LOOM_ONLY: SUITE_BY_ID.get(suiteId).sectionIds.filter((id) => selection.onlyEnabled.has(id)).join(',') }
       : { ...envBase },
   }));
+  // LPT 只决定 worker pool 的启动顺序；tasks / buffered / runs / 输出编号仍按选择顺序（effective 下标）。
+  const launchOrder = orderForLaunch(effective, { jobs, serial: options.updateFixtures });
+  const indexBySuite = new Map(effective.map((suiteId, index) => [suiteId, index]));
+  const launchIndexes = launchOrder.map((suiteId) => indexBySuite.get(suiteId));
   const buffered = new Map();
   let nextToLaunch = 0;
   let nextToFlush = 0;
@@ -533,9 +578,9 @@ async function runSuites(options, selection, startedOverall) {
   };
   await new Promise((resolve) => {
     const launchMore = () => {
-      while (active < jobs && nextToLaunch < tasks.length) {
-        const index = nextToLaunch;
-        const task = tasks[nextToLaunch];
+      while (active < jobs && nextToLaunch < launchIndexes.length) {
+        const index = launchIndexes[nextToLaunch];
+        const task = tasks[index];
         nextToLaunch += 1;
         active += 1;
         runSuiteProcess(task.suiteId, task.env).then((run) => {
@@ -567,6 +612,7 @@ async function runSuites(options, selection, startedOverall) {
     show: options.show,
     noDocs: options.noDocs,
     updateFixtures: options.updateFixtures,
+    launchOrder,
     only: selection.onlyEnabled ? [...selection.onlyEnabled] : null,
     suites: orderedRuns.map((run) => ({
       id: run.suiteId,
@@ -600,7 +646,7 @@ async function runSuites(options, selection, startedOverall) {
     }
     console.log(`\n  canonical（按 id 去重）：${canonical.passed} 通过 / ${canonical.failed} 失败 / 共 ${canonical.total}`
       + (summary.canonical.fullMode ? `（全量 = 显式 ${TOTAL_EXPLICIT} + 共享渲染守卫 1 = ${TOTAL_CANONICAL}）` : '（部分运行：所选显式 + 共享守卫 1）'));
-    console.log(`  套件级并发 ${jobs}${options.updateFixtures ? '（--update-fixtures 强制串行）' : options.jobsExplicit ? '（--jobs）' : `（默认，本机保守值 ${defaultJobs()}）`}；总耗时 ${(elapsedMs / 1000).toFixed(1)}s${options.noBuild ? '；--no-build（未构建）' : '；含一次构建'}。`);
+    console.log(`  套件级并发 ${jobs}${options.updateFixtures ? '（--update-fixtures 强制串行）' : options.jobsExplicit ? '（--jobs）' : `（默认，本机自动 ${defaultJobs()}）`}；总耗时 ${(elapsedMs / 1000).toFixed(1)}s${options.noBuild ? '；--no-build（未构建）' : '；含一次构建'}。`);
     if (failedSuites.length) console.error(`  失败套件：${failedSuites.join(', ')}`); else console.log('  结果：全部通过。');
     if (options.noDocs) console.log('  docs-css：--no-docs，docs/screenshots 未写入。');
   }

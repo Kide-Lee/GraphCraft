@@ -5,6 +5,7 @@ import type {
   EditorSnapshot,
   ElementPositionUpdate,
   ElementRef,
+  EnumType,
   EnumTypeMeta,
   FieldDef,
   IconRef,
@@ -25,6 +26,7 @@ import type {
 import { LoomError, elementRefKey, isElementVisibleOnSheet, isTypeVisibleOnSheet } from './types';
 import {
   CLASSIFIER_FIELD_NAME,
+  elementLabelFor,
   fieldLanguageCodes,
   getField,
   getElement,
@@ -32,6 +34,7 @@ import {
   hasPrimaryCategoryField,
   isLocalizedField,
   makeInlineEnumSpec,
+  normalizeLocalization,
   orderedElementNames,
 } from './schema';
 import {
@@ -59,6 +62,7 @@ import {
   reorderSheets,
   setElementVisible,
   setElementIcon,
+  setElementLabelValue,
   setFieldValue,
   setTypeVisible,
   updateLocalization,
@@ -375,6 +379,12 @@ export default function App({
     ),
   );
   const configAutoRef = useRef<ConfigAutoFlow>({ key: null, empty: false, handled: false });
+  /**
+   * 「设置打开时再点配置」刚刚把侧栏收起：这一击保留了配置高亮、只收起列表，
+   * 所以下一次点配置是「重新进入」（空配置重开设置 / 非空配置露出列表），
+   * 不能当成再次点击去取消选中。任何别的侧栏导航都会把它消费 / 清掉。
+   */
+  const configCollapseRef = useRef(false);
   const [languageSettingsOpen, setLanguageSettingsOpen] = useState(false);
   const [editLanguage, setEditLanguage] = useState<string | null>(null);
   /** 双栏对照时左栏的语言；null = 跟随项目的 displayLanguage（不写回 doc）。 */
@@ -1079,6 +1089,7 @@ export default function App({
   /** 重新进入配置 / 切换大类时清掉上次空配置停留的抑制，让 effect 把新一次进入当作首次。 */
   function resetConfigAutoOffer(): void {
     configAutoRef.current = { key: null, empty: false, handled: false };
+    configCollapseRef.current = false;
   }
 
   /**
@@ -1150,24 +1161,33 @@ export default function App({
     setRailMode('resource');
     // 当前实际选中的小类（失效的非 null key 按渲染一致回退到配置）。
     const selectedKey = activeSubKey;
+    // 这次点击若是接在「设置打开时再点配置」的收起之后，配置仍高亮但侧栏已收起，
+    // 点击语义是重新进入；读完即消费，其它任何一次选小类都会清掉它。
+    const reopenedAfterCollapse = configCollapseRef.current;
+    configCollapseRef.current = false;
     if (key === RESOURCE_CONFIG_KEY) {
-      if (selectedKey === key) {
-        const emptyConfig = configHasNoElements(prev.doc, activeType);
-        if (emptyConfig) {
-          if (settingsRef.current !== null) {
-            // 空配置的设置打开时再点配置：只关闭设置，保持配置选中并露出空 Sidebar；
-            // 本次空配置停留已被用户关闭，不立即弹回。
-            setSettingsState(null);
-            holdEmptyConfigClosed(activeType);
-            updateUI({ sidebarOpen: true, railOpen: true, activeType });
-            return;
-          }
-          // 设置已关闭且配置仍空：再次点击配置（重新进入）才重新打开设置。
-          resetConfigAutoOffer();
-          updateUI({ sidebarOpen: true, railOpen: true, activeType });
-          offerEmptyConfigSettings(prev.doc, activeType);
-          return;
-        }
+      if (selectedKey === key && settingsRef.current !== null) {
+        // 已进入配置并停在设置界面：再点配置 = 收起左栏侧栏（不回到列表、不取消选中），
+        // Rail 仍展开并高亮配置。空配置沿用「本次停留已被用户关闭」的抑制标记，
+        // 否则 effect 会把空配置的设置立刻弹回来。
+        setSettingsState(null);
+        if (configHasNoElements(prev.doc, activeType)) holdEmptyConfigClosed(activeType);
+        updateUI({ sidebarOpen: false, railOpen: true, activeType });
+        configCollapseRef.current = true;
+        return;
+      }
+      if (selectedKey === key && configHasNoElements(prev.doc, activeType)) {
+        // 设置已关闭且配置仍空：再次点击配置（重新进入）才重新打开设置。
+        resetConfigAutoOffer();
+        updateUI({ sidebarOpen: true, railOpen: true, activeType });
+        offerEmptyConfigSettings(prev.doc, activeType);
+        return;
+      }
+      if (selectedKey === key && reopenedAfterCollapse) {
+        // 上一击刚收起侧栏（配置仍高亮）：这一击重新露出配置列表，而不是取消选中。
+        resetConfigAutoOffer();
+        updateUI({ sidebarOpen: true, railOpen: true, activeType });
+        return;
       }
       // 选中空配置（包括从真实小类 / 取消选中 / 失效回退重新进入）→ 默认打开设置；
       // 非空配置保持原有行为：选中 / 再次点击取消选中。
@@ -1221,6 +1241,8 @@ export default function App({
   }
 
   function handleRailCollapse(): void {
+    // 整栏收起后「配置仍高亮」的上下文结束：下次进入按全新的首次进入处理。
+    configCollapseRef.current = false;
     setSettingsState(null);
     updateUI({ sidebarOpen: false, railOpen: false });
   }
@@ -1375,11 +1397,29 @@ export default function App({
   }
 
   function handleApplyLocalization(next: LocalizationConfig): CommitResult {
-    const res = runMutation((prev) => updateLocalization(prev, next), { silent: true });
+    let renamed: Array<{ type: string; from: string; to: string }> = [];
+    const res = runMutation(
+      (prev) => {
+        const result = updateLocalization(prev, next);
+        renamed = result.renamed ?? [];
+        return result;
+      },
+      { silent: true },
+    );
     if (res.ok) {
       const languages = snapshotRef.current.doc.localization?.languages ?? [];
       if (editLanguage && !languages.includes(editLanguage)) setEditLanguage(null);
       if (referenceLanguage && !languages.includes(referenceLanguage)) setReferenceLanguage(null);
+      if (renamed.length > 0 && selectionRef.current.length > 0) {
+        const nextSelection = selectionRef.current.map((ref) => {
+          const match = renamed.find((item) => item.type === ref.type && item.from === ref.name);
+          return match ? { ...ref, name: match.to } : ref;
+        });
+        if (!sameRefList(selectionRef.current, nextSelection)) {
+          selectionRef.current = nextSelection;
+          setSelection(nextSelection);
+        }
+      }
     }
     return res;
   }
@@ -1577,10 +1617,12 @@ export default function App({
     if (rect) centerOnRect(rect, true);
   }
 
-  /** 连线详情里点击节点：关闭连线右栏，选中并居中该元素卡片。 */
+  /**
+   * 连线详情里点击节点也是「跳到某个元素」：与其它定位入口走同一实现
+   * （可见 = 选中并居中卡片，隐藏 = 左栏导航 + 右栏详情），不再自留一条只居中的路径。
+   */
   function handleSelectEdgeElement(ref: ElementRef): void {
-    clearSelectedArrow();
-    handleSelectFromSidebar(ref);
+    locateElement(ref);
   }
 
   /* ── 字段编辑 ────────────────────────────────────────────── */
@@ -1625,13 +1667,30 @@ export default function App({
     );
   }
 
-  function handleRenameElement(typeName: string, from: string, to: string): CommitResult {
-    const res = runMutation((prev) => renameElement(prev, typeName, from, to), {
+  /**
+   * 检查器名称提交（带本栏语言）：
+   * - 主语言：重命名元素键（迁移引用 / 布局 / 选择）；
+   * - 非主语言：写入 / 清除 elementLabels 译文，元素键与选择不变。
+   * 基于 runMutation 的最新快照合并，两栏先后提交不会互相覆盖。
+   */
+  function handleCommitElementName(
+    typeName: string,
+    elementName: string,
+    language: string,
+    nextName: string,
+  ): CommitResult {
+    const sourceLanguage = normalizeLocalization(snapshotRef.current.doc.localization).sourceLanguage;
+    if (language !== sourceLanguage) {
+      return runMutation((prev) => setElementLabelValue(prev, typeName, elementName, language, nextName), {
+        silent: true,
+      });
+    }
+    const res = runMutation((prev) => renameElement(prev, typeName, elementName, nextName), {
       silent: true,
     });
     if (res.ok) {
       const nextSelection = selectionRef.current.map((ref) =>
-        ref.type === typeName && ref.name === from ? { ...ref, name: to } : ref,
+        ref.type === typeName && ref.name === elementName ? { ...ref, name: nextName } : ref,
       );
       if (!sameRefList(selectionRef.current, nextSelection)) {
         selectionRef.current = nextSelection;
@@ -1646,6 +1705,23 @@ export default function App({
   }
 
   /* ── 显隐 / 删除 ─────────────────────────────────────────── */
+  /**
+   * 元素在当前页还没有位置时，为它预占一个空闲位置：以期望点为中心，按已有卡片占用找最近空位。
+   * 三条显式显示路径（行眼睛 / Inspector 眼睛 / 卡片带圈数字）共用这一条摆放规则，
+   * 避免同一条「找空位」逻辑在多处各写一份后漂移。
+   */
+  function freeDisplayPosition(
+    state: EditorSnapshot,
+    ref: ElementRef,
+    type: EnumType,
+    desired: Point,
+  ): Point | undefined {
+    const sheet = sheetFor(state, currentActiveSheetId());
+    if (sheet.positions[ref.type]?.[ref.name]) return undefined;
+    const size = cardSize(type);
+    return findFreePosition(occupiedRects(state.doc, sheet), desired, size.w, size.h);
+  }
+
   function handleToggleVisible(ref: ElementRef): void {
     const snap = snapshotRef.current;
     const activeId = currentActiveSheetId();
@@ -1662,14 +1738,12 @@ export default function App({
     const preview = isTypeVisibleOnSheet(sheet, ref.type)
       ? snap
       : setTypeVisible(snap, activeId, ref.type, true).state;
-    const previewSheet = sheetFor(preview, activeId);
-    let position: Point | undefined;
-    if (!previewSheet.positions[ref.type]?.[ref.name]) {
-      const size = cardSize(type);
-      const occupied = occupiedRects(preview.doc, previewSheet);
-      const desired = activeAreaCenterWorld(snap, activeId, rightPanelOpenNow());
-      position = findFreePosition(occupied, desired, size.w, size.h);
-    }
+    const position = freeDisplayPosition(
+      preview,
+      ref,
+      type,
+      activeAreaCenterWorld(snap, activeId, rightPanelOpenNow()),
+    );
     // 行级眼睛只切换元素自身的显示标记；类型仍隐藏时延迟到类型显示后生效
     // （Sidebar 在类型隐藏时用专门的 tooltip/aria 说明，不误报当前已可见）。
     runMutation((prev) => setElementVisible(prev, activeId, ref, true, position).state);
@@ -1677,20 +1751,33 @@ export default function App({
 
   /**
    * Inspector 头部的「显示 / 隐藏这张卡片」：
-   * 类型被隐藏时等价于 reveal（恢复类型显示 + 确保元素可见 + 定位）；
+   * 类型被隐藏时等价于显式显示（恢复类型显示 + 确保元素可见 + 定位到画布）；
    * 类型可见时切换元素级显隐。
    */
   function handleInspectorToggleVisible(ref: ElementRef): void {
     const snap = snapshotRef.current;
     const activeId = currentActiveSheetId();
     if (!isTypeVisibleOnSheet(sheetFor(snap, activeId), ref.type)) {
-      handleRevealElement(ref);
+      revealElementOnCanvas(ref);
       return;
     }
     handleToggleVisible(ref);
   }
 
-  function handleRevealElement(ref: ElementRef): void {
+  /** 选中目标并居中到可用画布区域：只动选择与视口，不改显隐 / 位置。 */
+  function selectAndCenterElement(ref: ElementRef, state: EditorSnapshot): void {
+    const type = getType(state.doc, ref.type);
+    if (!type) return;
+    replaceSelection([ref], []);
+    const rect = elementRect(sheetFor(state, currentActiveSheetId()), type, ref.name);
+    if (rect) centerOnRect(rect, true);
+  }
+
+  /**
+   * 显式「把这张卡片显示到画布」（Inspector 眼睛在类型隐藏时）：恢复类型与元素的可见性、
+   * 必要时占一个空位，然后选中并居中。只有显式显示动作调用它；「定位」永远不走这里。
+   */
+  function revealElementOnCanvas(ref: ElementRef): void {
     const snap = snapshotRef.current;
     const type = getType(snap.doc, ref.type);
     if (!type) return;
@@ -1702,13 +1789,13 @@ export default function App({
       sheet = sheetFor(working, activeId);
     }
     if (!isElementVisibleOnSheet(sheet, ref)) {
-      let position: Point | undefined;
-      if (!sheet.positions[ref.type]?.[ref.name]) {
-        const size = cardSize(type);
-        const occupied = occupiedRects(working.doc, sheet);
-        const desired = activeAreaCenterWorld(working, activeId, true);
-        position = findFreePosition(occupied, desired, size.w, size.h);
-      }
+      // 显示后会选中该卡片、右栏随之出现，所以按「右栏可见」的可用区域找空位。
+      const position = freeDisplayPosition(
+        working,
+        ref,
+        type,
+        activeAreaCenterWorld(working, activeId, true),
+      );
       try {
         working = setElementVisible(working, activeId, ref, true, position).state;
       } catch (error) {
@@ -1717,25 +1804,24 @@ export default function App({
       }
     }
     if (working !== snap) commitSnapshot(working);
-    replaceSelection([ref], []);
-    const rect = elementRect(sheetFor(working, activeId), type, ref.name);
-    if (rect) centerOnRect(rect, true);
+    selectAndCenterElement(ref, working);
   }
 
   /**
-   * Inspector 引用按钮的「查看卡片」：
-   * - 目标在当前页可见：沿用画布 reveal（选中并居中卡片）；
+   * 所有「定位」入口的唯一实现：表格行首 / 引用单元格的定位、引用单选 / 多选的「查看卡片」、
+   * 字典 / 数组 / 覆盖值中的引用定位、检查器引用字段的「查看卡片」。
+   * - 目标在当前页可见：选中并居中卡片（画布 reveal）；
    * - 目标因类型或元素被隐藏：不改任何显隐 / 位置，只打开左栏切到所属类型、
    *   定位到目标实际所属的真实小类（已归类）或「配置」（未分类），清搜索并选中、滚动目标行；
-   *   这是保留既有隐藏目标定位能力的显式导航，不触发空配置自动设置。右栏显示目标元素详情。
+   *   这是显式导航，不触发空配置自动设置。右栏显示目标元素详情。
    */
-  function handleRevealFromInspector(ref: ElementRef): void {
+  function locateElement(ref: ElementRef): void {
     const snap = snapshotRef.current;
     const type = getType(snap.doc, ref.type);
     if (!type || !getElement(snap.doc, ref)) return;
     const sheet = sheetFor(snap, currentActiveSheetId());
     if (isVisibleOnSheet(sheet, ref)) {
-      handleRevealElement(ref);
+      selectAndCenterElement(ref, snap);
       return;
     }
     if (settingsRef.current !== null) setSettingsState(null);
@@ -1786,13 +1872,12 @@ export default function App({
       const currentSheet = sheetFor(working, activeId);
       if (!isTypeVisibleOnSheet(currentSheet, target.type)) continue;
       if (!isElementVisibleOnSheet(currentSheet, target)) {
-        let position: Point | undefined;
-        if (!currentSheet.positions[target.type]?.[target.name]) {
-          const size = cardSize(type);
-          const occupied = occupiedRects(working.doc, currentSheet);
-          const desired = activeAreaCenterWorld(working, activeId, rightPanelOpenNow());
-          position = findFreePosition(occupied, desired, size.w, size.h);
-        }
+        const position = freeDisplayPosition(
+          working,
+          target,
+          type,
+          activeAreaCenterWorld(working, activeId, rightPanelOpenNow()),
+        );
         working = setElementVisible(working, activeId, target, true, position).state;
         changed = true;
       }
@@ -1842,7 +1927,12 @@ export default function App({
         replaceSelection([ref], []);
         // 类型当前页可见且新增元素默认隐藏时才提示如何显示。
         if (isTypeVisibleOnSheet(sheetFor(working, currentActiveSheetId()), typeName)) {
-          showToast(t('已添加「{name}」，默认隐藏；点左侧眼睛显示到画布', { name: ref.name }), { tone: 'info' });
+          showToast(
+            t('已添加「{name}」，默认隐藏；点左侧眼睛显示到画布', {
+              name: elementLabelFor(working.doc, ref.type, ref.name, displayLanguage),
+            }),
+            { tone: 'info' },
+          );
         }
       }
     } catch (error) {
@@ -1883,9 +1973,10 @@ export default function App({
       // 多轮删除后引用计数可能已经变化，不能复用首轮的旧错误文案。
       const details = remaining.map((ref) => {
         const count = countReferences(working.doc, ref.type, ref.name);
+        const displayName = elementLabelFor(working.doc, ref.type, ref.name, displayLanguage);
         return count > 0
-          ? t('「{name}」仍被 {count} 处引用，先移除引用再删除', { name: ref.name, count })
-          : t('「{name}」无法删除', { name: ref.name });
+          ? t('「{name}」仍被 {count} 处引用，先移除引用再删除', { name: displayName, count })
+          : t('「{name}」无法删除', { name: displayName });
       });
       showToast(details[0] ?? [...errors][0] ?? '删除失败', { tone: 'error' });
     }
@@ -1938,9 +2029,10 @@ export default function App({
     if (remaining.length > 0) {
       const details = remaining.map((ref) => {
         const count = countReferences(working.doc, ref.type, ref.name);
+        const displayName = elementLabelFor(working.doc, ref.type, ref.name, displayLanguage);
         return count > 0
-          ? t('「{name}」仍被 {count} 处引用，先移除引用再删除', { name: ref.name, count })
-          : t('「{name}」无法删除', { name: ref.name });
+          ? t('「{name}」仍被 {count} 处引用，先移除引用再删除', { name: displayName, count })
+          : t('「{name}」无法删除', { name: displayName });
       });
       showToast(details[0] ?? [...errors][0] ?? '删除失败', { tone: 'error' });
     } else if (errors.size > 0) {
@@ -2796,7 +2888,7 @@ export default function App({
         onChangeTable={handleChangeTable}
         onDeleteTable={handleDeleteTable}
         onChangeValue={handleChangeValue}
-        onRevealElement={handleRevealElement}
+        onRevealElement={locateElement}
         onHideCard={handleHideCard}
         onRevealHiddenReferences={handleRevealHiddenReferences}
         onDeleteReference={handleDeleteReferenceArrow}
@@ -2959,8 +3051,8 @@ export default function App({
                   reference
                   exitComparison
                   onCommitFieldValue={handleInspectorFieldValue}
-                  onRename={handleRenameElement}
-                  onRevealElement={handleRevealFromInspector}
+                  onCommitElementName={handleCommitElementName}
+                  onRevealElement={locateElement}
                   onLanguageChange={handleSelectReferenceLanguage}
                   onClose={handleComparisonClose}
                   onSetElementIcon={handleSetElementIcon}
@@ -2976,10 +3068,10 @@ export default function App({
                   exitComparison
                   onLanguageChange={handleSelectEditLanguage}
                   onCommitFieldValue={handleInspectorFieldValue}
-                  onRename={handleRenameElement}
+                  onCommitElementName={handleCommitElementName}
                   onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}
                   onDelete={() => deleteRefs([primaryRef])}
-                  onRevealElement={handleRevealFromInspector}
+                  onRevealElement={locateElement}
                   onClose={handleComparisonClose}
                   onSetElementIcon={handleSetElementIcon}
                 />
@@ -2995,10 +3087,10 @@ export default function App({
                 language={activeEditLanguage}
                 onLanguageChange={handleSelectEditLanguage}
                 onCommitFieldValue={handleInspectorFieldValue}
-                onRename={handleRenameElement}
+                onCommitElementName={handleCommitElementName}
                 onToggleVisible={() => handleInspectorToggleVisible(primaryRef)}
                 onDelete={() => deleteRefs([primaryRef])}
-                onRevealElement={handleRevealFromInspector}
+                onRevealElement={locateElement}
                 onClose={clearSelectionUI}
                 onSetElementIcon={handleSetElementIcon}
               />

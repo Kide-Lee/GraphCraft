@@ -23,6 +23,8 @@ export interface ArrayFieldProps {
   anchorId: string;
   /** 无障碍分组名（通常就是字段名，可带当前编辑语言）。数量由检查器标题行展示。 */
   ariaLabel?: string;
+  /** 显示用语言；缺省为文档显示语言。 */
+  language?: string;
   disabled?: boolean;
   onCommit(next: ScalarValue[]): CommitResult;
   onRevealElement?(ref: ElementRef): void;
@@ -36,6 +38,7 @@ export function ArrayField({
   projectSaved,
   anchorId,
   ariaLabel,
+  language,
   disabled = false,
   onCommit,
   onRevealElement,
@@ -98,6 +101,7 @@ export function ArrayField({
                     projectSaved={projectSaved}
                     anchorId={`${anchorId}-item-${index}`}
                     ariaLabel={t('第 {index} 项', { index: index + 1 })}
+                    language={language}
                     compact
                     disabled={disabled}
                     onCommit={(nextValue) => commitItem(index, nextValue)}

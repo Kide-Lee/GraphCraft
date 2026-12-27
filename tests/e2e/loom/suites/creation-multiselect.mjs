@@ -74,9 +74,10 @@ export async function run(ctx) {
     await check('新建空白页并右键创建卡片与两张表格', async () => {
       await collapseSidebar();
       const beforeTabs = await ctx.page.locator('.sheet-tab').count();
+      const previousSheetName = await currentSheetName();
       await ctx.page.locator('.sheet-tab-add').click();
       await waitFor(async () => (await ctx.page.locator('.sheet-tab').count()) === beforeTabs + 1, '新增标签页');
-      await ctx.page.waitForTimeout(250);
+      await waitFor(async () => (await currentSheetName()) !== previousSheetName, '新增标签页成为当前页', 4000);
       ctx.vars.round3.multiSheet = await currentSheetName();
       assert.equal(await ctx.page.locator('[data-testid="loom-table"]').count(), 0);
       const canvasBox = await ctx.page.locator('[data-testid="canvas"]').boundingBox();
@@ -129,7 +130,7 @@ export async function run(ctx) {
 
     await check('Shift 框选空白矩形选中两张表格', async () => {
       await ctx.page.keyboard.press('Escape');
-      await ctx.page.waitForTimeout(180);
+      await ctx.page.locator('.multi-action-bar').waitFor({ state: 'detached', timeout: 3000 });
       assert.equal(await ctx.page.locator('.multi-action-bar').count(), 0, 'Esc 应清空多选');
 
       const recipeTable = ctx.page.locator(`[data-testid="loom-table"][data-table-id="${ctx.vars.round3.recipeTableId}"]`);
@@ -151,7 +152,12 @@ export async function run(ctx) {
       await ctx.page.mouse.move(endX, endY, { steps: 12 });
       await ctx.page.mouse.up();
       await ctx.page.keyboard.up('Shift');
-      await ctx.page.waitForTimeout(300);
+      await ctx.page
+        .locator(`[data-testid="loom-table"][data-table-id="${ctx.vars.round3.recipeTableId}"][data-selected="true"]`)
+        .waitFor({ timeout: 3000 });
+      await ctx.page
+        .locator(`[data-testid="loom-table"][data-table-id="${ctx.vars.round3.buildingTableId}"][data-selected="true"]`)
+        .waitFor({ timeout: 3000 });
 
       assert.equal(await recipeTable.getAttribute('data-selected'), 'true', '框选应选中配方表格');
       assert.equal(await buildingTable.getAttribute('data-selected'), 'true', '框选应选中建筑表格');
@@ -162,11 +168,13 @@ export async function run(ctx) {
 
     await check('卡片 + 表格混选：计数、拖动同步位移、删除所选清空两者', async () => {
       await ctx.page.keyboard.press('Escape');
-      await ctx.page.waitForTimeout(180);
+      await ctx.page.locator('.multi-action-bar').waitFor({ state: 'detached', timeout: 3000 });
       const recipeTable = ctx.page.locator(`[data-testid="loom-table"][data-table-id="${ctx.vars.round3.recipeTableId}"]`);
       const mixedCard = card('科技', ctx.vars.round3.mixedCard);
       await mixedCard.click();
-      await ctx.page.waitForTimeout(150);
+      await ctx.page
+        .locator(`[data-testid="element-card"][data-element-type="科技"][data-element-name="${ctx.vars.round3.mixedCard}"].is-selected`)
+        .waitFor({ timeout: 3000 });
       await clickTableCorner(recipeTable, { shift: true });
       await mixedCard.waitFor({ timeout: 5000 });
       assert.ok((await mixedCard.getAttribute('class')).includes('is-selected'), '卡片应有 .is-selected');
