@@ -37,7 +37,6 @@ import {
   TABLE_FIRST_COL_MAX_W,
   TABLE_FIRST_COL_MIN_W,
   TABLE_HEAD_H,
-  TABLE_MAX_BODY_H,
   TABLE_ROW_H,
   TABLE_ROW_MAX_H,
   TABLE_ROW_MIN_H,
@@ -60,15 +59,15 @@ import './table.css';
  * 画布上的一张表格视图（不拥有数据，直接读写元素的字段值）。
  *
  * 尺寸严格等于 geometry.tableSize（拖拽预览时使用本地预览值，松手提交后一致）：
- * 宽 = 首列宽 + 各可见列宽之和，高 = 34 + min(可见行高之和, 448)。
- * 根节点不加 border（用 box-shadow 画描边），表头固定 34px、表体独立纵向滚动，
- * 横向不滚动（列变宽时根宽 = sum），另画一条 6px 的轻量滚动指示条。
+ * 宽 = 首列宽 + 各可见列宽之和，高 = 34 + 全部可见行高之和（不设高度上限）。
+ * 根节点不加 border（用 box-shadow 画描边），表头固定 34px；整张表随内容自然展开，
+ * 表体没有独立滚动。圆角由内部的裁切层负责，根节点不裁切外侧的行列加号。
  *
  * v3 增补：
  * - 列头 / 行头按钮 hover 才显示（opacity）；
  * - 每列字段设置按钮、integer/decimal 列排序；
  * - 拖拽列宽 / 行高（本地预览，松手一次提交到 TableState）；
- * - 表格线 hover 显示带圈加号，列出隐藏列 / 行并支持新建；
+ * - 表格外侧的行列边界线 hover 显示带圈加号，列出隐藏列 / 行并支持新建；
  * - color 字段用 ColorField，多语言字段用 localizedValueFor / withLocalizedValue 包装。
  */
 export interface TableCardProps {
@@ -233,7 +232,6 @@ export function TableCard(props: TableCardProps) {
   const [dragColumn, setDragColumn] = useState<string | null>(null);
   const [dragRow, setDragRow] = useState<string | null>(null);
   const [settingsAnchor, setSettingsAnchor] = useState<HTMLButtonElement | null>(null);
-  const [scrollTop, setScrollTop] = useState(0);
   const [sortState, setSortState] = useState<SortState | null>(null);
   const [colWidthPreview, setColWidthPreview] = useState<ColWidthPreview | null>(null);
   const [rowHeightPreview, setRowHeightPreview] = useState<RowHeightPreview | null>(null);
@@ -309,7 +307,8 @@ export function TableCard(props: TableCardProps) {
   const rowHeights = rows.map((rowName) => rowHeightOf(rowName));
 
   const contentHeight = rowHeights.reduce((sum, height) => sum + height, 0);
-  const bodyHeight = Math.min(TABLE_MAX_BODY_H, contentHeight);
+  // 不再截断：表体高度 = 全部可见行高之和（含行高拖拽的本地预览）。
+  const bodyHeight = contentHeight;
   const size = {
     w: Math.max(1, firstColWidth + columnWidths.reduce((sum, width) => sum + width, 0)),
     h: TABLE_HEAD_H + bodyHeight,
@@ -318,15 +317,6 @@ export function TableCard(props: TableCardProps) {
   const gridTemplateColumns = [firstColWidth, ...columnWidths]
     .map((width) => `${width}px`)
     .join(' ');
-
-  const scrollable = contentHeight > TABLE_MAX_BODY_H && bodyHeight > 0;
-  const maxScroll = Math.max(0, contentHeight - bodyHeight);
-  const effectiveScrollTop = clampNumber(scrollTop, 0, maxScroll);
-  const thumbHeight = scrollable
-    ? clampNumber((bodyHeight * bodyHeight) / Math.max(1, contentHeight), 26, bodyHeight)
-    : 0;
-  const thumbRange = Math.max(1, bodyHeight - thumbHeight);
-  const thumbTop = scrollable && maxScroll > 0 ? (effectiveScrollTop / maxScroll) * thumbRange : 0;
 
   // 列边界（含首列右边线）：第 i 条在可见列 i-1 之后；最后一条在末尾。
   const columnBoundaries: number[] = [];
@@ -644,13 +634,12 @@ export function TableCard(props: TableCardProps) {
       const body = bodyRef.current;
       if (!body) return;
       const rect = body.getBoundingClientRect();
-      // body 高度在行数多时会被 TABLE_MAX_BODY_H 截断；用 clientHeight 求真实缩放，
-      // 不能拿「全部行数 × 行高」当分母，否则 >14 行时落点会被放大（排序跳格）。
+      // 表体高度 = 全部可见行高之和；用 clientHeight 还原画布缩放，把屏幕指针换算成表体 Y。
       const zoomScale =
         body.clientHeight > 0 && rect.height > 0
           ? rect.height / body.clientHeight
           : 1;
-      const contentY = (moveEvent.clientY - rect.top) / zoomScale + body.scrollTop;
+      const contentY = (moveEvent.clientY - rect.top) / zoomScale;
       // 行高可变：按累计高度找到落点所在的行。
       let targetIndex = baseRows.length - 1;
       let top = 0;
@@ -776,74 +765,6 @@ export function TableCard(props: TableCardProps) {
     );
   };
 
-  /* ── 表体滚动指示条拖动 / 轨道点击 ───────────────────────── */
-
-  const handleThumbPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) return;
-    event.stopPropagation();
-    event.preventDefault();
-    const body = bodyRef.current;
-    if (!body) return;
-    const pointerId = event.pointerId;
-    const startY = event.clientY;
-    const startScroll = body.scrollTop;
-    const scrollRange = Math.max(1, contentHeight - bodyHeight);
-    const range = Math.max(1, thumbRange);
-    const bodyRect = body.getBoundingClientRect();
-    const scale = bodyRect.height > 0 ? bodyRect.height / Math.max(1, bodyHeight) : 1;
-
-    const handleMove = (moveEvent: PointerEvent): void => {
-      if (moveEvent.pointerId !== pointerId) return;
-      const next = clampNumber(
-        startScroll + ((moveEvent.clientY - startY) / scale / range) * scrollRange,
-        0,
-        scrollRange,
-      );
-      body.scrollTop = next;
-      setScrollTop(next);
-    };
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
-      window.removeEventListener('pointercancel', handleUp);
-      if (cancelDragRef.current === cleanup) cancelDragRef.current = null;
-    };
-    const handleUp = (upEvent: PointerEvent): void => {
-      if (upEvent.pointerId !== pointerId) return;
-      cleanup();
-    };
-
-    if (cancelDragRef.current) cancelDragRef.current();
-    cancelDragRef.current = cleanup;
-    window.addEventListener('pointermove', handleMove);
-    window.addEventListener('pointerup', handleUp);
-    window.addEventListener('pointercancel', handleUp);
-  };
-
-  const handleScrollTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) return;
-    if (event.target !== event.currentTarget) return;
-    event.stopPropagation();
-    event.preventDefault();
-    const body = bodyRef.current;
-    if (!body) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const thumbScreen = rect.height * (thumbHeight / Math.max(1, bodyHeight));
-    const rangeScreen = Math.max(1, rect.height - thumbScreen);
-    const ratio = clampNumber((event.clientY - rect.top - thumbScreen / 2) / rangeScreen, 0, 1);
-    const next = ratio * Math.max(1, contentHeight - bodyHeight);
-    body.scrollTop = next;
-    setScrollTop(next);
-  };
-
-  const handleScrollTrackWheel = (event: React.WheelEvent<HTMLDivElement>): void => {
-    event.stopPropagation();
-    const body = bodyRef.current;
-    if (!body) return;
-    body.scrollTop += event.deltaY;
-    setScrollTop(body.scrollTop);
-  };
-
   /* ── 单元格内容 ──────────────────────────────────────────── */
 
   const commitCellValue = (
@@ -937,6 +858,19 @@ export function TableCard(props: TableCardProps) {
     };
   };
 
+  // 行边界（表头下边界 + 每一行底边，含行高拖拽预览）：与行区域共用同一组行高，
+  // 因此覆盖层上的横线与带圈加号始终跟对应行的边界对齐。
+  const rowBoundaries: { top: number; rowName: string | null; height: number }[] = [];
+  {
+    let cursor = TABLE_HEAD_H;
+    rowBoundaries.push({ top: cursor, rowName: null, height: TABLE_ROW_H });
+    rows.forEach((rowName, index) => {
+      const height = rowHeights[index] ?? TABLE_ROW_H;
+      cursor += height;
+      rowBoundaries.push({ top: cursor, rowName, height });
+    });
+  }
+
   return (
     <>
       <div
@@ -964,6 +898,9 @@ export function TableCard(props: TableCardProps) {
         onContextMenu={stopEvent}
         onWheel={stopEvent}
       >
+        {/* 圆角裁切层：只负责表格内容（表头 / 表体）的圆角裁切与尺寸约束，
+            行列边界线和外侧加号必须留在它外面，才能越出表格根节点而不被裁掉。 */}
+        <div className="loom-table-clip">
         <div ref={headerRef} className="loom-table-head" style={{ gridTemplateColumns }}>
           <div
             className="loom-table-head-cell loom-table-head-corner"
@@ -1015,7 +952,7 @@ export function TableCard(props: TableCardProps) {
             </span>
             <button
               type="button"
-              className="loom-table-action-btn"
+              className="loom-table-action-btn loom-table-settings-btn"
               data-testid="table-settings-btn"
               aria-label={t('表格行列设置')}
               title={t('显示 / 隐藏行列与排序')}
@@ -1128,10 +1065,6 @@ export function TableCard(props: TableCardProps) {
             className="loom-table-body"
             data-testid="table-body"
             style={{ height: bodyHeight }}
-            onScroll={(event) => {
-              setScrollTop(event.currentTarget.scrollTop);
-              event.stopPropagation();
-            }}
           >
             {rows.map((rowName, rowIndex) => {
               const element = type.elements[rowName];
@@ -1163,7 +1096,6 @@ export function TableCard(props: TableCardProps) {
                       }
                     }}
                   >
-                    <span className="loom-table-row-dot" aria-hidden="true" />
                     <span className="loom-table-row-name">{elementDisplayName(rowName)}</span>
                     <button
                       type="button"
@@ -1204,81 +1136,59 @@ export function TableCard(props: TableCardProps) {
                     );
                   })}
 
-                  {/* 行边界：hover 显示 cursor: row-resize，底部左端显示带圈加号 */}
-                  <div
-                    className={`loom-table-row-resize${
-                      rowIndex === rows.length - 1 ? ' is-last' : ''
-                    }`}
-                    data-testid="table-row-resize"
-                    data-row={rowName}
-                    data-index={rowIndex + 1}
-                    onPointerDown={(event) =>
-                      handleRowResizePointerDown(event, rowName, rowHeight)
-                    }
-                  >
-                    <button
-                      type="button"
-                      className="loom-table-add-btn"
-                      data-testid="table-add-row"
-                      data-index={rowIndex + 1}
-                      aria-label={t('在此处添加行')}
-                      title={t('添加行 / 显示隐藏元素')}
-                      onPointerDown={stopEvent}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openAddLine('row', rowIndex + 1, event.currentTarget);
-                      }}
-                    >
-                      <Icon name="plus" size={10} />
-                    </button>
-                  </div>
                 </div>
               );
             })}
           </div>
         ) : null}
-
-        {/* 表头下边界（第 0 条横线）：添加行 / 显示隐藏元素 */}
-        <div
-          className="loom-table-row-add-line"
-          style={{ top: rows.length === 0 ? TABLE_HEAD_H - 8 : TABLE_HEAD_H - 4 }}
-          data-testid="table-row-add-line"
-        >
-          <button
-            type="button"
-            className="loom-table-add-btn"
-            data-testid="table-add-row"
-            data-index={0}
-            aria-label={t('在顶部添加行')}
-            title={t('添加行 / 显示隐藏元素')}
-            onPointerDown={stopEvent}
-            onClick={(event) => {
-              event.stopPropagation();
-              openAddLine('row', 0, event.currentTarget);
-            }}
-          >
-            <Icon name="plus" size={10} />
-          </button>
         </div>
 
-        {scrollable ? (
-          <div
-            className="loom-table-scroll"
-            data-testid="table-scroll-track"
-            style={{ top: TABLE_HEAD_H, height: bodyHeight }}
-            onPointerDown={handleScrollTrackPointerDown}
-            onWheel={handleScrollTrackWheel}
-          >
-            <div
-              className="loom-table-scroll-thumb"
-              data-testid="table-scroll-thumb"
-              style={{ height: thumbHeight, transform: `translateY(${thumbTop}px)` }}
-              onPointerDown={handleThumbPointerDown}
-            />
-          </div>
-        ) : null}
+        {/* 行边界覆盖层：在裁切层外，左侧加号与对应横线垂直对齐；顶线 data-index=0，
+            其余线 data-index=行序号（每行底部一条），首尾与中间行边界都包含在内。 */}
+        <div className="loom-table-row-lines" aria-hidden="false">
+          {rowBoundaries.map((boundary, boundaryIndex) => {
+            const isHeaderLine = boundaryIndex === 0;
+            const isLast = boundaryIndex === rowBoundaries.length - 1;
+            const rowName = boundary.rowName;
+            return (
+              <div
+                key={`row-boundary-${boundaryIndex}`}
+                className={
+                  isHeaderLine
+                    ? 'loom-table-row-add-line'
+                    : `loom-table-row-resize${isLast ? ' is-last' : ''}`
+                }
+                style={{ top: boundary.top }}
+                data-testid={isHeaderLine ? 'table-row-add-line' : 'table-row-resize'}
+                data-row={rowName ?? undefined}
+                data-index={boundaryIndex}
+                onPointerDown={
+                  rowName
+                    ? (event) => handleRowResizePointerDown(event, rowName, boundary.height)
+                    : undefined
+                }
+              >
+                <button
+                  type="button"
+                  className="loom-table-add-btn"
+                  data-testid="table-add-row"
+                  data-index={boundaryIndex}
+                  aria-label={isHeaderLine ? t('在顶部添加行') : t('在此处添加行')}
+                  title={t('添加行 / 显示隐藏元素')}
+                  onPointerDown={stopEvent}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openAddLine('row', boundaryIndex, event.currentTarget);
+                  }}
+                >
+                  <Icon name="plus" size={10} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
 
-        {/* 列边界覆盖层：6px 命中区 + 顶部带圈加号（hover 显示） */}
+        {/* 列边界覆盖层：在裁切层外，顶部带圈加号与对应边界竖线水平对齐（hover 显示） */}
         <div className="loom-table-col-lines" aria-hidden="false">
           {columnBoundaries.map((boundaryLeft, boundaryIndex) => {
             const targetFirst = boundaryIndex === 0;

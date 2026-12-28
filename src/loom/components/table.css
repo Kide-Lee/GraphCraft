@@ -2,7 +2,9 @@
    表格视图（TableCard） · 紧凑专业表格式编辑器
    类名统一 loom-table- 前缀；只在 TableCard / TableScalarCell /
    TableDictCell / TableSettingsPopover 内使用。
-   行高 34 / 32 / 448 与 geometry.ts 中的 TABLE_* 常量严格一致；
+   表头高 34、默认行高 32 与 geometry.ts 中的 TABLE_* 常量严格一致；表格高度随
+   可见行完整展开（无高度上限、无内部滚动），圆角裁切只作用于 .loom-table-clip，
+   行列边界线与外侧带圈加号放在根节点里、裁切层之外；
    首列固定 168，其它列宽由 geometry.tableColumnWidthForField 按字段类型
    计算后通过 grid-template-columns 内联给出（本文件不写死列宽）。
    根节点用 box-shadow 画边框，不占内部尺寸。
@@ -33,8 +35,6 @@
   --lt-pop-bg: #141b26;
   --lt-pop-border: rgba(255, 255, 255, 0.13);
   --lt-option-hover: rgba(255, 255, 255, 0.075);
-  --lt-scroll-thumb: rgba(255, 255, 255, 0.24);
-  --lt-scroll-thumb-hover: rgba(255, 255, 255, 0.38);
 }
 
 html[data-theme='light'] .loom-table,
@@ -60,8 +60,6 @@ html[data-theme='light'] .loom-table-popover {
   --lt-pop-bg: #fffefb;
   --lt-pop-border: rgba(24, 35, 52, 0.16);
   --lt-option-hover: rgba(24, 35, 52, 0.07);
-  --lt-scroll-thumb: rgba(24, 35, 52, 0.26);
-  --lt-scroll-thumb-hover: rgba(24, 35, 52, 0.4);
 }
 
 /* ── 表格根节点：尺寸完全由内联 style 提供（与 geometry.tableSize 一致） ── */
@@ -80,10 +78,21 @@ html[data-theme='light'] .loom-table-popover {
   font-family: var(--font, inherit);
   font-size: var(--gc-font-body);
   line-height: 1.2;
-  overflow: hidden;
+  /* 根节点不裁切：外侧行列加号与边界线需要伸出表格（圆角由 .loom-table-clip 裁切）。 */
+  overflow: visible;
   user-select: none;
   touch-action: none;
   z-index: 1;
+}
+
+.loom-table-clip {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: inherit;
+  overflow: hidden;
 }
 
 .loom-table.is-selected {
@@ -251,24 +260,11 @@ html[data-theme='light'] .loom-table-popover {
   color: var(--lt-text);
 }
 
-/* ── 表体（单独固定表头 + 下方滚动体；隐藏原生滚动条以保证列宽精确） ── */
+/* ── 表体（展示全部可见行，不截断、不内部滚动；圆角由 .loom-table-clip 裁切） ── */
 
 .loom-table-body {
   position: relative;
   flex: 0 0 auto;
-  overflow-y: auto;
-  overflow-x: hidden;
-  overflow-anchor: none;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  touch-action: pan-y;
-}
-
-.loom-table-body::-webkit-scrollbar {
-  width: 0;
-  height: 0;
-  display: none;
 }
 
 .loom-table-row {
@@ -312,15 +308,6 @@ html[data-theme='light'] .loom-table-popover {
 .loom-table-row.is-dragging .loom-table-row-head,
 .loom-table-row.is-dragging .loom-table-cell {
   opacity: 0.62;
-}
-
-.loom-table-row-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--lt-type-color);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lt-type-color) 16%, transparent);
 }
 
 .loom-table-row-name {
@@ -434,41 +421,6 @@ html[data-theme='light'] .loom-table-popover {
   flex: none;
   /* 行高可被拖到 20px：开关跟着行高收，不裁切 */
   max-height: 100%;
-}
-
-/* ── 自定义滚动条（原生滚动条隐藏后仍保留可见提示与拖动） ── */
-
-.loom-table-scroll {
-  position: absolute;
-  right: 2px;
-  width: 6px;
-  z-index: 4;
-  border-radius: 99px;
-  background: transparent;
-  cursor: default;
-}
-
-.loom-table-scroll:hover {
-  background: var(--lt-hover-soft);
-}
-
-.loom-table-scroll-thumb {
-  position: absolute;
-  left: 0;
-  width: 100%;
-  border-radius: 99px;
-  background: var(--lt-scroll-thumb);
-  cursor: grab;
-  touch-action: none;
-  transition: background 0.12s;
-}
-
-.loom-table-scroll-thumb:hover {
-  background: var(--lt-scroll-thumb-hover);
-}
-
-.loom-table-scroll-thumb:active {
-  cursor: grabbing;
 }
 
 /* ── 字典单元格与字典弹层 ─────────────────────────────────── */
@@ -1041,17 +993,22 @@ html[data-theme='light'] .loom-table-popover {
   opacity: 1;
 }
 
-/* 类型名 / 色条可点击打开类型设置 */
+/* 类型名 / 色条可点击打开类型设置（色条不再带 ::after 扩展命中区） */
 .loom-table-type-bar {
-  position: relative;
   cursor: pointer;
 }
 
-.loom-table-type-bar::after {
-  /* 不改变布局的扩大命中区（约 11px 宽） */
+/* 角格「表格行列设置」按钮：保留 20×20 视觉盒与常态布局，用不改变布局的伪元素
+   向左 / 上 / 下各扩 4px 宽、3px 高，命中区 24×26。右侧不扩张：设置按钮与删除按钮
+   只有 1px 间隙，向右扩会压进删除按钮最左 3px，故伪元素右缘与视觉盒右缘对齐。 */
+.loom-table-settings-btn {
+  position: relative;
+}
+
+.loom-table-settings-btn::after {
   content: '';
   position: absolute;
-  inset: -3px -4px;
+  inset: -3px 0 -3px -4px;
 }
 
 .loom-table-type-bar:hover {
@@ -1073,9 +1030,10 @@ html[data-theme='light'] .loom-table-popover {
   outline: none;
 }
 
-/* ── v3：列宽 / 行高拖拽命中区 ─────────────────────────────── */
+/* ── v3：列宽 / 行高拖拽命中区（只在表格内部；外侧加号靠按钮自身 ::before 命中桥衔接） ── */
 
-.loom-table-col-lines {
+.loom-table-col-lines,
+.loom-table-row-lines {
   position: absolute;
   inset: 0;
   z-index: 3;
@@ -1084,6 +1042,7 @@ html[data-theme='light'] .loom-table-popover {
 
 .loom-table-col-line {
   position: absolute;
+  /* 命中与高亮只在表格内部（表头到表底）；不得伸到表格上方空白处误触发列宽拖拽。 */
   top: 0;
   bottom: 0;
   width: 7px;
@@ -1110,15 +1069,32 @@ html[data-theme='light'] .loom-table-popover {
   background: color-mix(in srgb, var(--lt-accent) 62%, transparent);
 }
 
-.loom-table-row-resize {
+/* 末尾列高亮线上下各缩进 10px，不沿圆角外缘直穿两个圆角；resize 命中区不变。 */
+.loom-table-col-line.is-last::after {
+  top: 10px;
+  bottom: 10px;
+}
+
+/* 横线命中区：只在表格内部（左缘到右缘）；纵向以边界线为中心上下各 3.5px。
+   外部加号不再是 line 的延伸命中区，外置空白不会被误当作 resize。 */
+.loom-table-row-resize,
+.loom-table-row-add-line {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -3px;
   height: 7px;
   z-index: 3;
-  cursor: row-resize;
+  transform: translateY(-50%);
+  pointer-events: auto;
   touch-action: none;
+}
+
+.loom-table-row-resize {
+  cursor: row-resize;
+}
+
+.loom-table-row-add-line {
+  cursor: default;
 }
 
 .loom-table-row-resize::after {
@@ -1136,6 +1112,12 @@ html[data-theme='light'] .loom-table-popover {
 .loom-table-row-resize:hover::after,
 .loom-table-row-resize:active::after {
   background: color-mix(in srgb, var(--lt-accent) 55%, transparent);
+}
+
+/* 末尾行高亮线左右各缩进 10px，不沿圆角外缘直穿两个圆角；resize 命中区不变。 */
+.loom-table-row-resize.is-last::after {
+  left: 10px;
+  right: 10px;
 }
 
 /* ── v3：表格线带圈加号 ───────────────────────────────────── */
@@ -1160,6 +1142,18 @@ html[data-theme='light'] .loom-table-popover {
   touch-action: none;
 }
 
+/* 透明命中桥：不改变 15×15 视觉盒。按钮 border-box 15×15 含 1px border，padding box 为
+   13×13；::before 的 inset 相对 padding box 计算，故 -7px 使桥相对 border-box 四周各外扩 6px
+   （桥尺寸 27×27），正好贴住表格边缘、不侵入表内。
+   行按钮右缘 -6 + 6 = 0、列按钮底缘 -6 + 6 = 0，分别贴住表格左缘 / 顶缘；
+   指针从表内边界线经过间隙移入按钮时始终命中按钮自身，由下方 :hover 独立保持显示，
+   不依赖父 line 的 hover。点击此处仍是按钮本身（打开浮层），不是 resize。 */
+.loom-table-add-btn::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+
 .loom-table-add-btn:hover {
   opacity: 1;
   color: var(--lt-accent);
@@ -1182,41 +1176,16 @@ html[data-theme='light'] .loom-table-popover {
 }
 
 .loom-table-col-line .loom-table-add-btn {
-  /* 贴住竖线顶部；保持 34px 表头中线（y=17）不被遮挡，便于直接拖拽列宽 */
-  top: 0;
+  /* 完全在表头上方外侧：中心落在边界竖线上（line top=0，按钮 y=-21..-6）。 */
+  top: -21px;
   left: 50%;
 }
 
-.loom-table-col-line.is-last .loom-table-add-btn {
-  left: auto;
-  right: 2px;
-  transform: none;
-}
-
-.loom-table-row-resize .loom-table-add-btn {
-  top: 50%;
-  left: 6px;
-  transform: translateY(-50%);
-}
-
-.loom-table-row-resize.is-last .loom-table-add-btn {
-  top: auto;
-  bottom: 6px;
-  transform: none;
-}
-
-.loom-table-row-add-line {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 8px;
-  z-index: 3;
-  pointer-events: auto;
-}
-
+.loom-table-row-resize .loom-table-add-btn,
 .loom-table-row-add-line .loom-table-add-btn {
+  /* 完全在表格左侧外侧：line left=0，按钮 left=-21 → x=-21..-6，纵向与边界线中心对齐。 */
   top: 50%;
-  left: 6px;
+  left: -21px;
   transform: translateY(-50%);
 }
 

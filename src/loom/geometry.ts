@@ -61,7 +61,6 @@ export const TABLE_ROW_MIN_H = 20;
 export const TABLE_ROW_MAX_H = 220;
 /** 统一列宽 fallback：字段缺失 / 未知类型时使用，也保留给旧代码引用。 */
 export const TABLE_COL_W = 136;
-export const TABLE_MAX_BODY_H = 448;
 
 /** 列头文字按 12.5px 字号估算：左右 padding + 眼睛按钮 + 间隙约 44px。 */
 const TABLE_COL_HEADER_PAD_W = 44;
@@ -306,7 +305,7 @@ export function tableSize(
   for (const rowHeight of tableRowHeights(table, type)) contentHeight += rowHeight;
   return {
     w: Math.max(TABLE_FIRST_COL_MIN_W, Math.round(finiteOr(width, TABLE_FIRST_COL_W))),
-    h: Math.round(TABLE_HEAD_H + Math.min(TABLE_MAX_BODY_H, Math.max(0, contentHeight))),
+    h: Math.round(TABLE_HEAD_H + Math.max(0, finiteOr(contentHeight, 0))),
   };
 }
 
