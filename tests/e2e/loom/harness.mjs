@@ -820,10 +820,9 @@ async function openEnumRail() {
 
 /**
  * 打开左栏类型：物品/配方/建筑走资源库大类；自定义类型走枚举列表。
- * 资源大类的配置为空时会自动进入设置；旧用例要进入元素列表，默认关闭设置露出“配置”空 Sidebar
- * （随后需显式选择真实小类）。要断言自动设置的用例传 keepAutoSettings: true。
+ * 资源大类打开后不再自动打开设置：点击即展开 Sidebar（没有未分类元素时不渲染未分类条目）。
  */
-async function openTypeFromRail(typeName, { keepAutoSettings = false } = {}) {
+async function openTypeFromRail(typeName) {
   if (RESOURCE_BIG_SET.has(typeName)) {
     if (await railIsExpanded()) {
       await ctx.page.locator('[data-testid="rail-back"]').click();
@@ -831,23 +830,10 @@ async function openTypeFromRail(typeName, { keepAutoSettings = false } = {}) {
     }
     await ctx.page.locator(`[data-testid="rail-kind"][data-rail-kind="${typeName}"]`).click();
     await waitFor(
-      async () =>
-        (await ctx.page.locator('[data-testid="settings-panel"]').count()) > 0 ||
-        (await ctx.page.locator('[data-testid="sidebar"]').count()) > 0,
-      `打开「${typeName}」后出现自动设置或侧栏`,
+      async () => (await ctx.page.locator('[data-testid="sidebar"]').count()) > 0,
+      `打开「${typeName}」后出现侧栏`,
       8000,
     );
-    if (
-      !keepAutoSettings &&
-      (await ctx.page.locator('[data-testid="settings-panel"]').count()) > 0
-    ) {
-      await ctx.page.locator('[data-testid="settings-close"]').click();
-      await ctx.page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
-    }
-    if (keepAutoSettings) {
-      await ctx.page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
-      return;
-    }
     await waitForSidebarType(typeName);
     await ctx.page.locator('.library-rail-categories[data-rail-mode="resource"]').waitFor({ timeout: 5000 });
     return;
@@ -1076,7 +1062,7 @@ async function selectSubcategory(key) {
     async () => {
       const after = await button.getAttribute('aria-pressed');
       if (after === null) return false;
-      // 真实小类为切换语义：未选中→选中（展开列表），已选中→取消选中（收起列表）。
+      // 所有小类（真实小类与未分类）统一切换语义：未选中→选中（展开列表），已选中→取消选中（收起列表）。
       return before === 'true' ? after === 'false' : after === 'true';
     },
     `小类「${key}」选中态切换`,

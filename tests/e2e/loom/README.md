@@ -156,7 +156,8 @@ node tests/e2e/loom/suites/sample-drag.mjs --update-fixtures
 
 | 位置 | 等待 | 为何保留 |
 |---|---:|---|
-| `boot-builder` 段 1 关闭空配置设置后确认面板不被 effect 弹回（两次） | 2×250ms | C 类负向观察窗口 |
+| `boot-builder` 段 1 新增未分类元素后确认不自动打开设置 | 250ms | C 类负向观察窗口 |
+| `rail-responsive` 段 16 删除当前小类后确认不自动打开设置 | 250ms | C 类负向观察窗口 |
 | `creation-multiselect` 段 18 双击画布空白后确认不弹创建菜单 | 260ms | C 类负向观察窗口 |
 | `creation-multiselect` 段 18 右键卡片后确认不弹创建菜单 | 280ms | C 类负向观察窗口 |
 | `creation-multiselect` 段 18 右键表格后确认不弹创建菜单 | 280ms | C 类负向观察窗口 |

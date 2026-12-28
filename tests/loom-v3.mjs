@@ -720,16 +720,19 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
         '展开态末项 aria-label 应为「新增」',
       );
 
-      // 点空的资源大类默认进入「配置」设置；Rail 仍展开并高亮配置，设置已打开时无需再点 Sidebar 齿轮。
+      // 点空的资源大类不再自动打开设置；没有未分类元素时不渲染未分类条目，Rail 无高亮。
+      await page.locator('[data-testid="sidebar"]').waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('[data-testid="settings-panel"]').count(), 0, '空资源大类不自动打开设置');
+      assert.equal(
+        await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="none"]').count(),
+        0,
+        '没有未分类元素时不渲染未分类条目',
+      );
+      // 需要设置时显式点 Sidebar 齿轮。
+      await page.locator('[data-testid="sidebar-settings"]').click();
       await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
       assert.equal(await page.locator('[data-testid="settings-name"]').inputValue(), '资源');
       assert.equal(await page.locator('[data-testid="settings-panel"]').getAttribute('data-settings-tab'), 'fields');
-      assert.equal(
-        await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="config"]').getAttribute('aria-pressed'),
-        'true',
-        '空配置自动设置时 Rail 保持展开且高亮配置',
-      );
-      assert.equal(await page.locator('[data-testid="sidebar"]').count(), 0, '设置占左栏时不渲染空 Sidebar');
       // 当前资源模型的归属唯一由合法的「类型」内联单选字段决定（不再有独立大类开关）：
       // 字段页删除该字段并保存 = 从左侧导航移除；再通过末项「新增」菜单的「加回已有类型」恢复。
       assert.equal(await page.locator('[data-testid="config-primary"]').count(), 0, '旧独立大类开关已移除');
@@ -775,11 +778,15 @@ process.env.GRAPHCRAFT_HEADLESS = process.argv.includes('--show') ? '0' : '1';
 
     await check('资源小类可拖拽调整顺序', async () => {
       await page.locator('[data-testid="rail-kind"][data-rail-kind="资源"]').click();
-      // 资源仍没有任何元素，配置为空 → 默认打开资源字段设置（Rail 保持展开）。
-      await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
-      assert.equal(await page.locator('[data-testid="settings-name"]').inputValue(), '资源');
-      assert.equal(await page.locator('[data-testid="settings-panel"]').getAttribute('data-settings-tab'), 'fields');
-      // 在配置设置打开时点 Rail 的新增：关闭设置、新建并选中真实小类，随后可拖拽排序。
+      // 资源仍没有任何元素：不自动打开设置，也不渲染未分类条目；Sidebar 直接展开。
+      await page.locator('[data-testid="sidebar"]').waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('[data-testid="settings-panel"]').count(), 0, '空资源大类不自动打开设置');
+      assert.equal(
+        await page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').count(),
+        0,
+        '没有未分类元素时不渲染未分类条目',
+      );
+      // 直接点 Rail 的新增：新建并选中真实小类，随后可拖拽排序。
       await page.locator('[data-testid="rail-new-subcategory"]').click();
       // 上面经真实字段删除再“加回已有类型”恢复后，旧的分类 options 随字段删除而清空；按当前模型
       // 重新逐个新建到至少两个真实小类，再验证拖拽排序。

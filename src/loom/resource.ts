@@ -36,8 +36,8 @@ import {
  *   - 自定义 primary 类型：字段名为「类型」，由核心在创建 / 更新类型时自动补成 inline 单选。
  * - 分类选项的新增 / 改名 / 删除 / 排序，就是对 primary 类型分类字段 options 的编辑；
  *   元素里保存的仍是选项名称（字符串），改名会同步所有元素值。
- * - 每个大类的小类列表末尾固定有「配置」入口：只展示未分类元素（空值 / 值已失效），
- *   不可当作真实分类编辑。没有分类字段时它仍存在，且此时所有元素都算未分类。
+ * - 真实小类之外，仅当存在未分类元素（空值 / 值已失效）时，小类列表末尾才追加「未分类」入口：
+ *   只展示未分类元素，不可当作真实分类编辑。没有分类字段时所有元素都算未分类。
  *
  * 注意：`RESOURCE_BIG_TYPES` 仅为兼容旧调用保留，不再是唯一真源；
  * 需要当前大类列表请使用 `resourceBigTypes(doc)`。
@@ -55,12 +55,12 @@ export interface ResourceClassifier {
 export const RESOURCE_CATEGORY_FIELD_NAME = '类型';
 
 /**
- * 「配置」伪小类的 key（沿用旧「未分类」入口的字符串保持数据/调用兼容）：
- * 只匹配分类字段为空或指向已不存在小类（未分类）的元素。该入口固定存在。
+ * 「未分类」伪小类的 key：
+ * 只匹配分类字段为空或指向已不存在小类（未分类）的元素。仅当存在未分类元素时才出现。
  */
-export const RESOURCE_CONFIG_KEY = '__none__';
+export const RESOURCE_NONE_KEY = '__none__';
 
-export type ResourceSubcategoryKind = 'sub' | 'config';
+export type ResourceSubcategoryKind = 'sub' | 'none';
 
 export interface ResourceSubcategory {
   key: string;
@@ -158,8 +158,8 @@ export function resourceElementCategory(
 }
 
 /**
- * 小类列表：各真实小类（保持分类字段 options 顺序，含 0 个元素的小类）→ 末尾固定「配置」。
- * 「配置」的 count 是未分类元素数，可以为 0；无真实小类时它是唯一项。
+ * 小类列表：各真实小类（保持分类字段 options 顺序，含 0 个元素的小类），
+ * 仅当未分类元素数 > 0 时在末尾追加「未分类」入口。
  */
 export function resourceSubcategories(doc: LoomDoc, bigTypeName: string): ResourceSubcategory[] {
   const elements = resourceElementNames(doc, bigTypeName);
@@ -183,7 +183,9 @@ export function resourceSubcategories(doc: LoomDoc, bigTypeName: string): Resour
     }
   }
 
-  result.push({ key: RESOURCE_CONFIG_KEY, label: '配置', count: uncategorized, kind: 'config' });
+  if (uncategorized > 0) {
+    result.push({ key: RESOURCE_NONE_KEY, label: '未分类', count: uncategorized, kind: 'none' });
+  }
   return result;
 }
 
@@ -204,11 +206,6 @@ export function resourceCategoryLabelFor(
   return choiceOptionDisplayFor(field, category, doc, language);
 }
 
-/** 当前大类的「配置」是否为空（没有未分类元素，包括空类型）。类型不存在时也视为空。 */
-export function configHasNoElements(doc: LoomDoc, bigTypeName: string): boolean {
-  return resourceElementsInSubcategory(doc, bigTypeName, RESOURCE_CONFIG_KEY).length === 0;
-}
-
 export function isResourceElementInSubcategory(
   doc: LoomDoc,
   bigTypeName: string,
@@ -218,7 +215,7 @@ export function isResourceElementInSubcategory(
   const type = getType(doc, bigTypeName);
   if (!type || !Object.prototype.hasOwnProperty.call(type.elements, elementName)) return false;
   const category = resourceElementCategory(doc, bigTypeName, elementName);
-  if (subcategoryKey === RESOURCE_CONFIG_KEY) return category === null;
+  if (subcategoryKey === RESOURCE_NONE_KEY) return category === null;
   // 真实小类只匹配当前有效选项；未知 key（以及旧的 `__all__`）不匹配任何元素。
   return category !== null && category === subcategoryKey;
 }

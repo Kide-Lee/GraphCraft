@@ -700,20 +700,15 @@ check('7 交互接线守卫：定位统一走 locateElement（可见=画布居�
   );
   assert.ok(
     locate.includes('resourceElementCategory(snap.doc, ref.type, ref.name)'),
-    '隐藏资源目标按实际有效分类定位（已归类 → 真实小类，未分类 → 配置）',
+    '隐藏资源目标按实际有效分类定位（已归类 → 真实小类，未分类 → 未分类 key）',
   );
   assert.ok(
-    locate.includes('setActiveSubcategory(targetCategory ?? RESOURCE_CONFIG_KEY)'),
-    '已归类目标进入真实小类，未分类目标才回到配置；enum 类型仍用配置占位',
+    locate.includes('setActiveSubcategory(targetCategory ?? RESOURCE_NONE_KEY)'),
+    '已归类目标进入真实小类，未分类目标才回到未分类 key；enum 类型仍用未分类 key 占位',
   );
-  // 旧实现把所有隐藏目标一律送去配置，空配置时自动设置会遮住左栏；现在定位到真实小类保留旧定位能力，
-  // 属于显式导航，不得触发空配置自动设置（只有手动进入大类等路径才默认弹设置）。
-  assert.equal(
-    locate.includes('offerEmptyConfigSettings('),
-    false,
-    '隐藏目标定位不调用 offerEmptyConfigSettings（不自动打开设置）',
-  );
-  assert.ok(locate.includes('resetConfigAutoOffer()'), '隐藏目标定位前重置本次空配置自动打开记录');
+  // 空配置自动设置已彻底删除：隐藏目标定位是显式导航，不会打开设置。
+  assert.equal(locate.includes('setSettingsState({'), false, '隐藏目标定位不自动打开设置面板');
+  assert.equal(locate.includes('RESOURCE_CONFIG_KEY'), false, '隐藏目标定位不再引用旧的配置 key');
   assert.ok(
     locate.includes('updateUI({ sidebarOpen: true, railOpen: true, activeType: ref.type })'),
     '隐藏目标打开左栏并切到目标类型',
@@ -752,32 +747,39 @@ check('7 交互接线守卫：定位统一走 locateElement（可见=画布居�
   assert.ok(sidebar.includes("t('类型已隐藏：点击仅切换元素标记，显示类型后生效')"));
 });
 
-check('8 配置项点击契约：设置打开时再点配置收起侧栏并保留高亮；收起后下一击重新进入而不是取消选中', () => {
+check('8 小类点击契约：所有小类（含未分类）统一「选中 → 再次点击取消选中」；无配置特殊分支与空配置自动设置', () => {
   const app = readFileSync(new URL('../src/loom/App.tsx', import.meta.url), 'utf8');
+  // 旧空配置自动设置 / 收起抑制机制已彻底移除：App 中不再存在这些符号。
+  for (const symbol of [
+    'offerEmptyConfigSettings',
+    'resetConfigAutoOffer',
+    'holdEmptyConfigClosed',
+    'configCollapseRef',
+    'configAutoSettings',
+    'configHasNoElements',
+    'RESOURCE_CONFIG_KEY',
+  ]) {
+    assert.equal(app.includes(symbol), false, `App.tsx 不得再引用旧空配置自动设置符号 ${symbol}`);
+  }
   const branch =
     app.match(/\n  function handleRailSelectSubcategory\(key: string\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
   assert.ok(branch, '应能取到 handleRailSelectSubcategory 主体');
-  // 设置打开时再点配置：关设置 + 收起侧栏 + 执行「本次停留已被用户关闭」的抑制，避免空配置弹回。
+  assert.ok(branch.includes('const selectedKey = activeSubKey;'), '按当前实际选中的小类判断点击语义');
+  assert.ok(branch.includes('setSettingsState(null)'), '点击小类先关闭可能打开的设置面板');
+  assert.ok(branch.includes('if (selectedKey === key)'), '再次点击已选中的小类走取消选中分支');
   assert.ok(
-    branch.includes('configHasNoElements(prev.doc, activeType)) holdEmptyConfigClosed(activeType)'),
-    '空配置收起时沿用抑制标记，不立即弹回设置',
+    branch.includes('setActiveSubcategory(null)') &&
+      branch.includes('updateUI({ sidebarOpen: false, railOpen: true, activeType })'),
+    '再次点击已选中的小类：清除高亮并收起 Sidebar（Rail 保持展开）',
   );
   assert.ok(
-    branch.includes('updateUI({ sidebarOpen: false, railOpen: true, activeType })'),
-    '收起侧栏但保留 Rail 展开（配置高亮仍在）',
+    branch.includes('setActiveSubcategory(key)') &&
+      branch.includes('updateUI({ sidebarOpen: true, railOpen: true, activeType })'),
+    '点击未选中的小类：选中并打开 Sidebar',
   );
-  assert.ok(branch.includes('configCollapseRef.current = true'), '记录「刚刚收起」，供下一击判定重新进入');
-  assert.ok(
-    branch.includes('const reopenedAfterCollapse = configCollapseRef.current'),
-    '下一击读取并消费收起标记',
-  );
-  assert.ok(
-    branch.includes('if (selectedKey === key && reopenedAfterCollapse)'),
-    '收起后的下一击走「重新进入」而不是取消选中',
-  );
-  // 设置已关闭时的既有行为：非空配置再次点击仍取消选中并收起侧栏；空配置仍重新打开设置。
-  assert.ok(branch.includes('setActiveSubcategory(null)'), '非空配置在列表打开时再次点击仍取消选中');
-  assert.ok(branch.includes('offerEmptyConfigSettings(prev.doc, activeType)'), '空配置再次点击重新打开设置');
+  assert.equal(branch.includes('RESOURCE_NONE_KEY'), false, '小类点击不再为「未分类」保留特殊分支');
+  assert.equal(branch.includes('settingsRef.current'), false, '小类点击不再按设置是否打开分叉');
+  assert.equal(branch.includes('setSettingsState({'), false, '小类点击不再自动打开设置');
 });
 
 /* ═══════════════════════════════════════════════════════════════

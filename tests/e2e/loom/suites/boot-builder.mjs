@@ -92,60 +92,81 @@ export async function run(ctx) {
       assert.equal(await ctx.page.locator('[data-testid="sidebar"]').count(), 0, '没有自定义类型时 Sidebar 不应出现');
     });
 
-    await check('空白工程打开物品：唯一末尾项「配置」，空配置直接进入物品字段设置且 Rail 保持展开高亮', async () => {
-      await openTypeFromRail('物品', { keepAutoSettings: true });
-      await ctx.page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
+    await check('空白工程打开物品：不自动打开设置、无小类条目、Sidebar 空态；新增未分类元素后出现未分类条目', async () => {
+      await openTypeFromRail('物品');
+      await waitForSidebarType('物品');
+      assert.equal(await ctx.page.locator('[data-testid="settings-panel"]').count(), 0, '打开空物品不再自动打开设置');
       assert.equal(await ctx.page.locator('.library-rail-categories[data-rail-mode="resource"]').count(), 1);
       const subcategories = await railSubcategories();
-      assert.deepEqual(
-        subcategories.map((entry) => [entry.key, entry.kind, entry.count]),
-        [['__none__', 'config', 0]],
-      );
-      assert.deepEqual(subcategories.map((entry) => entry.label), ['配置'], '唯一入口名为「配置」');
+      assert.deepEqual(subcategories, [], '空物品没有任何小类条目（无未分类元素时不渲染未分类条目）');
       assert.equal(await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="all"]').count(), 0, '不再有旧「全部」项');
+      assert.equal(await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="config"]').count(), 0, '不再有配置伪类');
       assert.equal(await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__all__"]').count(), 0);
-      assert.equal(
-        await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').getAttribute('aria-pressed'),
-        'true',
-        '展开 Rail 时配置高亮',
-      );
+      assert.equal(await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').count(), 0);
       assert.equal(await ctx.page.locator('[data-testid="rail-new-subcategory"]').count(), 1);
       assert.equal(await ctx.page.locator('[data-testid="rail-type"]').count(), 0, '资源库模式不应显示枚举 rail-type');
       assert.equal(await ctx.page.locator('[data-testid="rail-kind"]').count(), 0, '展开态常驻按钮被分类列表替换');
-      const panel = ctx.page.locator('[data-testid="settings-panel"]');
-      assert.equal(await panel.getAttribute('data-settings-tab'), 'fields', '默认打开字段页签');
-      assert.equal(await ctx.page.locator('[data-testid="settings-name"]').inputValue(), '物品', '编辑物品枚举类型');
-      assert.equal(await ctx.page.locator('[data-testid="sidebar"]').count(), 0, '自动设置存在时不渲染 Sidebar（无空列表闪现）');
-      assert.ok((await panel.getAttribute('aria-label')).includes('物品'));
-
-      // 手动关闭后保持配置选中与空 Sidebar，不立即弹回；同一空配置再点配置才重新打开。
-      await ctx.page.locator('[data-testid="settings-close"]').click();
-      await panel.waitFor({ state: 'detached', timeout: 5000 });
-      await waitForSidebarType('物品');
-      assert.ok((await sidebarHeaderText()).includes('配置'), `侧栏头部应直接显示「配置」，实际：${await sidebarHeaderText()}`);
+      assert.equal(await ctx.page.locator('[data-testid="sidebar"]').count(), 1, 'Sidebar 直接展开');
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory"]').count(), 0, '不按小类筛选时不显示小类头部');
+      assert.ok((await sidebarHeaderText()).includes('物品'), `侧栏头部显示类型名，实际：${await sidebarHeaderText()}`);
       assert.ok(!(await sidebarHeaderText()).includes(' / '), '侧栏头部不再重复类型名 / 小类前缀');
-      assert.ok((await sidebarHeaderText()).includes('0 个'), '配置空态计数 0');
-      assert.equal(await ctx.page.locator('[data-testid="sidebar-item"]').count(), 0, '空配置不显示任何元素');
-      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-edit"]').count(), 0, '配置不可重命名');
-      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-delete"]').count(), 0, '配置不可删除');
-      await ctx.page.waitForTimeout(250);
-      assert.equal(await panel.count(), 0, '关闭后同一空配置上下文不被 effect 弹回');
-      await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').click();
-      await panel.waitFor({ timeout: 5000 });
-      assert.equal(await ctx.page.locator('[data-testid="settings-name"]').inputValue(), '物品');
-      assert.equal(await panel.getAttribute('data-settings-tab'), 'fields');
-      // 设置打开时再次点配置：收起左栏侧栏（Rail 仍展开并高亮配置），不回到列表、不取消选中。
-      await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').click();
-      await panel.waitFor({ state: 'detached', timeout: 5000 });
-      await waitFor(async () => (await ctx.page.locator('[data-testid="sidebar"]').count()) === 0, '点配置收起侧栏');
+      assert.ok((await sidebarHeaderText()).includes('0 个'), '空态计数 0');
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-item"]').count(), 0, '空物品不显示任何元素');
+      assert.equal(
+        (await ctx.page.locator('.sidebar-empty strong').innerText()).trim(),
+        '还没有元素',
+        '空列表恢复「还没有元素」空态提示',
+      );
+
+      // 在空物品下新增元素：未分类条目出现，未分类视图下新增保持未分类，条目不可重命名 / 删除。
+      const created = await addElementFromSidebar();
+      assert.ok(created.length > 0);
+      await waitFor(
+        async () =>
+          (await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').count()) === 1,
+        '新增未分类元素后出现未分类条目',
+      );
+      const subs = await railSubcategories();
+      assert.deepEqual(
+        subs.map((entry) => [entry.key, entry.kind, entry.label, entry.count]),
+        [['__none__', 'none', '未分类', 1]],
+      );
+      // 无未分类条目时选中态已解析为 null：若未自动高亮则点未分类条目选中。
+      if (
+        (await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').getAttribute('aria-pressed')) !==
+        'true'
+      ) {
+        await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').click();
+      }
+      await waitFor(async () => (await sidebarHeaderText()).includes('未分类'), '选中未分类后侧栏头部显示「未分类」');
       assert.equal(
         await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').getAttribute('aria-pressed'),
         'true',
-        '空配置设置打开时点配置收起侧栏并保持配置高亮',
+        '未分类条目出现后高亮',
       );
-      assert.equal(await ctx.page.locator('[data-testid="rail-back"]').count(), 1, 'Rail 保持展开');
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-edit"]').count(), 0, '未分类不可重命名');
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-subcategory-delete"]').count(), 0, '未分类不可删除');
+      assert.ok((await sidebarHeaderText()).includes('未分类'), `侧栏头部显示「未分类」，实际：${await sidebarHeaderText()}`);
+      assert.ok((await sidebarHeaderText()).includes('1 个'), '未分类计数 1');
       await ctx.page.waitForTimeout(250);
-      assert.equal(await panel.count(), 0, '收起后空配置设置不自动弹开');
+      assert.equal(await ctx.page.locator('[data-testid="settings-panel"]').count(), 0, '新增后不自动打开设置');
+
+      // 删除这个未分类元素，恢复空白物品，供后续段落按原顺序创建三个元素。
+      await ctx.page
+        .locator(`[data-testid="sidebar-item"][data-element-name="${created}"] [data-testid="sidebar-delete"]`)
+        .click();
+      await waitForFile(
+        (file) => !file.types['物品']?.[created],
+        '删除临时未分类元素后物品恢复空白',
+      );
+      await waitFor(
+        async () =>
+          (await ctx.page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').count()) === 0,
+        '删除最后一个未分类元素后未分类条目消失',
+      );
+      assert.deepEqual(await railSubcategories(), [], '空白物品重新没有任何小类条目');
+      assert.equal(await ctx.page.locator('[data-testid="sidebar-item"]').count(), 0, '空白物品不显示任何元素');
+      assert.equal(await ctx.page.locator('[data-testid="settings-panel"]').count(), 0, '删除后不自动打开设置');
     });
   });
 

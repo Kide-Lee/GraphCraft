@@ -147,7 +147,7 @@ async function expandSettingsRow(name) {
   return row;
 }
 
-async function openTypeFromRail(typeName, { keepAutoSettings = false } = {}) {
+async function openTypeFromRail(typeName) {
   const isResource = ['物品', '配方', '建筑'].includes(typeName);
   if (await page.locator('[data-testid="rail-back"]').count()) {
     // 已在展开态：先回常驻按钮，再按名称进入，确保状态确定（展开态不渲染 rail-kind）。
@@ -157,29 +157,14 @@ async function openTypeFromRail(typeName, { keepAutoSettings = false } = {}) {
   }
   if (isResource) {
     await page.locator(`[data-testid="rail-kind"][data-rail-kind="${typeName}"]`).click();
-    // 空白 / 全部已分类的资源大类默认选中配置；配置为空会自动进入设置（挂载前可能无侧栏）。
-    await waitFor(
-      async () =>
-        (await page.locator('[data-testid="sidebar"]').count()) > 0 ||
-        (await page.locator('[data-testid="settings-panel"]').count()) > 0,
-      `打开「${typeName}」后出现侧栏或自动设置`,
-      8000,
-    );
-    if ((await page.locator('[data-testid="settings-panel"]').count()) > 0 && !keepAutoSettings) {
-      // 旧用例要进入元素列表：关闭自动设置后先看到空配置侧栏，再显式选择真实小类。
-      await page.locator('[data-testid="settings-close"]').click();
-      await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
-    }
+    // 资源大类不再自动打开设置：点击即展开 Sidebar（未分类条目仅在存在未分类元素时渲染）。
+    await page.locator('[data-testid="sidebar"]').waitFor({ timeout: 8000 });
   } else {
     if ((await page.locator('[data-testid="rail-back"]').count()) === 0) {
       await page.locator('[data-testid="rail-kind"][data-rail-kind="枚举"]').click();
     }
     await page.locator('[data-testid="rail-new-type"]').waitFor({ timeout: 5000 });
     await page.locator(`[data-testid="rail-type"][data-enum-type="${typeName}"]`).click();
-  }
-  if (isResource && keepAutoSettings) {
-    await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
-    return;
   }
   await page.locator('[data-testid="sidebar"]').waitFor({ timeout: 5000 });
   await waitFor(
@@ -190,7 +175,7 @@ async function openTypeFromRail(typeName, { keepAutoSettings = false } = {}) {
   await page.waitForTimeout(100);
 }
 
-/** 点真实小类，等侧栏显示该大类的筛选列表（不是固定配置项）。 */
+/** 点真实小类，等侧栏显示该大类的筛选列表（不是固定未分类项）。 */
 async function selectResourceCategory(typeName, key) {
   await page.locator(`[data-testid="rail-subcategory"][data-subcategory-key="${key}"]`).click();
   await waitFor(
@@ -1533,8 +1518,8 @@ async function main() {
         '被拒后小类仍存在',
       );
       assert.equal(fieldValue(file, '物品', '分类样本', '类型'), '测试分类', '被拒后元素分类值保持不变');
-      // 新增一个未使用的空小类（自动名「新小类」再次可用），直接删除应成功并回到末尾的「配置」；
-      // 此时物品的元素全部已分类，配置为空 → 默认直接进入物品的字段设置。
+      // 新增一个未使用的空小类（自动名「新小类」再次可用），直接删除应成功并回到「未分类」key；
+      // 此时物品的元素全部已分类，不渲染未分类条目，也不再自动打开设置。
       await page.locator('[data-testid="rail-new-subcategory"]').click();
       await waitFor(async () => (await railSubcategoryKeys()).includes('新小类'), 'Rail 出现第二个新小类', 5000);
       await waitForFile((value) => schemaField(value, '物品', '类型').options.includes('新小类'), '空小类写入 options');
@@ -1547,18 +1532,29 @@ async function main() {
       assert.deepEqual(schemaField(file, '物品', '类型').options, ['矿物', '金属', '零件', '产品', '测试分类']);
       await waitFor(
         async () =>
-          (await page.locator('[data-testid="settings-panel"]').count()) === 1 &&
-          (await page.locator('[data-testid="settings-name"]').inputValue()) === '物品' &&
-          (await page.locator('[data-testid="settings-panel"]').getAttribute('data-settings-tab')) === 'fields',
-        '删除当前空小类后回到物品配置（为空）并默认进入字段设置',
+          (await page.locator('[data-testid="settings-panel"]').count()) === 0 &&
+          (await page.locator('[data-testid="sidebar"]').count()) === 1 &&
+          (await page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').count()) === 0,
+        '删除当前空小类后不打开设置且不渲染未分类条目',
         4000,
       );
-      assert.equal(await page.locator('[data-testid="sidebar"]').count(), 0, '自动设置占左栏时不渲染 Sidebar');
-      const configRail = page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="config"]');
-      assert.equal(await configRail.getAttribute('aria-pressed'), 'true', '删除当前小类后 Rail 保持选中配置');
-      assert.equal(await configRail.getAttribute('data-subcategory-key'), '__none__');
-      assert.equal((await configRail.locator('.library-rail-count').innerText()).trim(), '0', '物品未分类数为 0');
-      assert.equal((await configRail.locator('.library-rail-category-name').innerText()).trim(), '配置');
+      assert.equal(
+        await page.locator('[data-testid="rail-subcategory"][aria-pressed="true"]').count(),
+        0,
+        '删除当前小类后未分类条目不存在 → Rail 无高亮',
+      );
+      assert.equal(
+        await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="config"]').count(),
+        0,
+        '不再渲染配置伪类',
+      );
+      assert.equal(await page.locator('[data-testid="sidebar-subcategory"]').count(), 0, '不按小类筛选时不显示小类头部');
+      const totalItems = Object.keys(file.types['物品']).length;
+      assert.equal(
+        await page.locator('[data-testid="sidebar-item"]').count(),
+        totalItems,
+        'Sidebar 不按小类筛选，展示物品全部元素',
+      );
     });
 
     await check('Rail 小类拖拽排序：顺序写回 物品类型.options，元素值与其它字段不变；不生成独立分类类型', async () => {
@@ -1726,7 +1722,7 @@ async function main() {
         const field = inspectorField('生产建筑');
         await field.waitFor({ timeout: 5000 });
         await field.locator('[data-testid="field-reveal"]').click();
-        // 目标已归类为「生产设施」：左栏切到建筑、定位到目标真实小类并清搜索；不弹出空配置设置，也不再回到旧的「全部」。
+        // 目标已归类为「生产设施」：左栏切到建筑、定位到目标真实小类并清搜索；不弹出设置，也不再回到旧的「全部」。
         await waitFor(
           async () =>
             (await page.locator('[data-testid="sidebar"]').getAttribute('data-current-type')) === '建筑' &&
@@ -1772,12 +1768,12 @@ async function main() {
         assert.ok(scrollState.rowVisible, '目标行应在列表可见区域内');
         assert.equal(scrollState.windowScrollY, 0, '定位不应滚动整页');
         assert.equal(scrollState.sidebarScrollTop, 0, '定位不应滚动整个侧栏容器');
-        // 目标已归类：定位到实际分类「生产设施」，Rail 高亮该真实小类而非配置，且不自动弹出空配置设置；
-        // 这是有意保留的既有隐藏目标定位能力（旧实现此处一律回退「全部」，或把目标送去空配置自动设置而丢失定位）。
+        // 目标已归类：定位到实际分类「生产设施」，Rail 高亮该真实小类，且不弹出设置。
+        // 这是有意保留的既有隐藏目标定位能力（旧实现此处一律回退「全部」而丢失定位）。
         assert.equal(
           (await page.locator('[data-testid="sidebar-subcategory"]').innerText()).trim(),
           '生产设施',
-          '定位时小类筛选为目标实际分类「生产设施」（不再是旧的「全部」或空配置设置）',
+          '定位时小类筛选为目标实际分类「生产设施」（不再是旧的「全部」）',
         );
         assert.equal(
           await page.locator('[data-testid="rail-subcategory"][data-subcategory-key="生产设施"]').getAttribute('aria-pressed'),
@@ -1785,11 +1781,11 @@ async function main() {
           'Rail 高亮目标真实小类生产设施',
         );
         assert.equal(
-          await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="config"]').getAttribute('aria-pressed'),
-          'false',
-          '定位到真实小类时不高亮配置',
+          await page.locator('[data-testid="rail-subcategory"][data-subcategory-kind="none"]').count(),
+          0,
+          '示例建筑全部已分类，不渲染未分类条目',
         );
-        assert.equal(await page.locator('[data-testid="settings-panel"]').count(), 0, '定位到真实小类不得弹出空配置设置');
+        assert.equal(await page.locator('[data-testid="settings-panel"]').count(), 0, '定位到真实小类不得弹出设置');
         // 目标本身与类型都没有被 reveal 改成可见；卡片不会出现在画布，右栏详情切到目标。
         assert.equal(await cardOf('建筑', '装配中心').count(), 0, '隐藏元素不得被 reveal 显示到画布');
         assert.ok(((await hiddenRow.getAttribute('class')) ?? '').includes('is-hidden'));
@@ -1823,22 +1819,24 @@ async function main() {
         });
         await page.locator('[data-testid="rail-back"]').click();
         await page.locator('[data-testid="sidebar"]').waitFor({ state: 'detached', timeout: 3000 });
-        // 重新手动进入大类：空配置照例自动进入设置（手动导航的默认规则，与隐藏目标定位无关）；关闭设置后 Sidebar 以空配置重新挂载。
+        // 重新手动进入大类：不再自动打开设置；未分类条目不存在时 Sidebar 不按小类筛选，重挂并展示全部建筑元素。
         await page.locator('[data-testid="rail-kind"][data-rail-kind="建筑"]').click();
-        await page.locator('[data-testid="settings-panel"]').waitFor({ timeout: 5000 });
-        assert.equal(await page.locator('[data-testid="settings-name"]').inputValue(), '建筑');
-        await page.locator('[data-testid="settings-close"]').click();
-        await page.locator('[data-testid="settings-panel"]').waitFor({ state: 'detached', timeout: 5000 });
         await page.locator('[data-testid="sidebar"]').waitFor({ timeout: 5000 });
+        assert.equal(await page.locator('[data-testid="settings-panel"]').count(), 0, '手动进入大类不再自动打开设置');
+        assert.equal(
+          await page.locator('[data-testid="rail-subcategory"][data-subcategory-key="__none__"]').count(),
+          0,
+          '建筑全部已分类，不渲染未分类条目',
+        );
         await waitFor(
-          async () => (await page.locator('[data-testid="sidebar-item"]').count()) === 0,
-          '关闭空配置设置后 Sidebar 只显示空配置（无定位残留）',
+          async () => (await page.locator('[data-testid="sidebar-item"]').count()) === 7,
+          'Sidebar 不按小类筛选，展示建筑全部 7 个元素',
           5000,
         );
         assert.equal(
           await page.evaluate(() => document.querySelector('.sidebar-list')?.scrollTop ?? -1),
           0,
-          '空配置 Sidebar 重挂后不应自动滚动',
+          'Sidebar 重挂后不应自动滚动（无定位残留）',
         );
         // 再手动切回目标真实小类「生产设施」：装配中心仍是选中行，但已消费的 token 不得让它再次自动滚动到可见区。
         await selectResourceCategory('建筑', '生产设施');
@@ -1855,7 +1853,7 @@ async function main() {
         );
         assert.equal(await page.locator('[data-testid="settings-panel"]').count(), 0, '手动切真实小类不打开设置');
 
-        // 重复点击同一引用目标（token 0→1）仍能再次定位并滚动（已归类目标仍定位到生产设施，不弹空配置设置）。
+        // 重复点击同一引用目标（token 0→1）仍能再次定位并滚动（已归类目标仍定位到生产设施，不弹设置）。
         await openTypeFromRail('配方');
         await selectResourceCategory('配方', '装配');
         await selectSidebarElement('配方', '机械组件装配');
