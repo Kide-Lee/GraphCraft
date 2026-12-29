@@ -5,9 +5,9 @@ import { WindowControls } from '../WindowControls';
 import { useI18n, type UiLocale } from '../i18n';
 
 interface TopBarProps {
-  /** 文件名干名（不含 .json 后缀）——在顶栏正中间只读显示。 */
+  /** 文件名干名（不含 .graft / .json 后缀）——在顶栏正中间只读显示。 */
   fileName: string;
-  /** 文件名后缀（灰色显示）；空串表示非 .json 文件，不显示后缀。 */
+  /** 文件名后缀（灰色显示）；空串表示非 .graft / .json 文件，不显示后缀。 */
   fileSuffix: string;
   saveStatus: 'saved' | 'saving' | 'error';
   savedAt: number | null;
@@ -198,7 +198,7 @@ export function TopBar({
           className="tb-btn"
           onClick={onOpen}
           aria-label={t('打开')}
-          title={t('打开 JSON 文件')}
+          title={t('打开工程文件…')}
         >
           <Icon name="folder" size={15} />
         </button>
@@ -222,7 +222,7 @@ export function TopBar({
                 <span className="menu-icon">
                   <Icon name="fileJson" size={17} />
                 </span>
-                <span className="menu-text">{t('JSON 文件')}</span>
+                <span className="menu-text">{t('工程文件')}</span>
               </button>
               {onExportPng && (
                 <button type="button" role="menuitem" className="menu-item" onClick={() => runMenuAction(onExportPng)}>

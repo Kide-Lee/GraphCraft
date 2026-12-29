@@ -217,7 +217,7 @@ export function FilePathField({
   } else if (!hasRoot) {
     notes.push(t('未取得项目文件目录，路径将以绝对路径保存'));
   } else if (spec.rootMode === 'project' && !projectSaved) {
-    notes.push(t('项目尚未保存为 JSON，路径暂以文档目录为根'));
+    notes.push(t('项目尚未保存为工程文件，路径暂以文档目录为根'));
   }
 
   return (

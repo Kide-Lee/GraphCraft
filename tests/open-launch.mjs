@@ -4,13 +4,13 @@
  *
  * 真实 Electron + Playwright，隔离 GRAPHCRAFT_USER_DATA_DIR / GRAPHCRAFT_HEADLESS=1：
  * 1. 先在应用内打开示例文件并保存本地存档（上次停在示例：projectPath=null）；
- * 2. 退出后以 `electron <appRoot> alpha.json` 启动 → 自动打开 alpha（非示例），标题 / localStorage / projectPath 正确；
- * 3. 运行中再启动第二实例 `electron <appRoot> beta.json` → 原窗口切到 beta，窗口数仍为 1；
- * 4. 运行中带 alpha.json 再启动第二实例 → 原窗口切回 alpha；
- * 5. 第二实例传入非法 JSON 启动文件 → 提示打开失败、保持 alpha 与旧绑定不被破坏；
- * 6. 关闭后不带参数重启 → 恢复上次的 alpha。
- * 7. 多段扩展名 general.graph.json → 顶栏 general.graph + .json，标题 / Toast 用 general.graph；
- *    切回示例工程后恢复 doc.name 标题。
+ * 2. 退出后以 `electron <appRoot> alpha.graft` 启动 → 自动打开 alpha（非示例），标题 / localStorage / projectPath 正确；
+ * 3. 运行中再启动第二实例 `electron <appRoot> beta.json` → 原窗口切到 beta（.json 仍兼容），窗口数仍为 1；
+ * 4. 运行中带 alpha.graft 再启动第二实例 → 原窗口切回 alpha；
+ * 5. 第二实例传入非法 JSON 内容的 .graft 启动文件 → 提示打开失败、保持 alpha 与旧绑定不被破坏；
+ * 6. 关闭后不带参数重启 → 恢复上次的 alpha.graft。
+ * 7. 多段且大写扩展名 General.Graph.GRAFT → 顶栏 General.Graph + .GRAFT，标题 / Toast 用 General.Graph；
+ *    切回示例工程后恢复 doc.name 标题与默认 .graft 后缀。
  *
  * 运行前需 `npm run build`。结束后清理子进程、userData 与临时工程文件。
  */
@@ -89,10 +89,10 @@ function buildProject({ docName, sheetName, typeName, elementName, value }) {
 fs.mkdirSync(path.join(root, '.tmp'), { recursive: true });
 const tempDir = fs.mkdtempSync(path.join(root, '.tmp', 'open-launch-'));
 const userDataDir = path.join(tempDir, 'user-data');
-const alphaPath = path.join(tempDir, 'alpha.json');
+const alphaPath = path.join(tempDir, 'alpha.graft');
 const betaPath = path.join(tempDir, 'beta.json');
-const generalPath = path.join(tempDir, 'general.graph.json');
-const brokenPath = path.join(tempDir, 'broken.json');
+const generalPath = path.join(tempDir, 'General.Graph.GRAFT');
+const brokenPath = path.join(tempDir, 'broken.graft');
 // 显式构造并写出，避免依赖对象键顺序。
 {
   const alpha = buildProject({ docName: 'Alpha 计划', sheetName: 'Alpha 页', typeName: '甲型', elementName: '甲一', value: 11 });
@@ -104,9 +104,9 @@ const brokenPath = path.join(tempDir, 'broken.json');
   fs.writeFileSync(brokenPath, '{"name":"坏工程", 这不是合法 JSON');
 }
 
-const ALPHA = { filePath: alphaPath, docName: 'Alpha 计划', titleName: 'alpha', sheetName: 'Alpha 页', typeName: '甲型', elementName: '甲一', otherType: '乙型', value: 11 };
-const BETA = { filePath: betaPath, docName: 'Beta 蓝图', titleName: 'beta', sheetName: 'Beta 页', typeName: '乙型', elementName: '乙一', otherType: '甲型', value: 22 };
-const GENERAL = { filePath: generalPath, docName: '多层扩展名测试', titleName: 'general.graph', sheetName: 'General 页', typeName: '通用型', elementName: '通一', otherType: '甲型', value: 33 };
+const ALPHA = { filePath: alphaPath, docName: 'Alpha 计划', titleName: 'alpha', suffix: '.graft', sheetName: 'Alpha 页', typeName: '甲型', elementName: '甲一', otherType: '乙型', value: 11 };
+const BETA = { filePath: betaPath, docName: 'Beta 蓝图', titleName: 'beta', suffix: '.json', sheetName: 'Beta 页', typeName: '乙型', elementName: '乙一', otherType: '甲型', value: 22 };
+const GENERAL = { filePath: generalPath, docName: '多层扩展名测试', titleName: 'General.Graph', suffix: '.GRAFT', sheetName: 'General 页', typeName: '通用型', elementName: '通一', otherType: '甲型', value: 33 };
 
 const activeChildren = new Set();
 const results = [];
@@ -173,7 +173,7 @@ async function waitForProject(expected, timeoutMs = 18000) {
     last = await snapshotState(page);
     if (!last || last.title !== expected.titleName) return false;
     if (last.documentTitle !== `${expected.titleName} · GraphCraft`) return false;
-    if (last.suffix !== '.json') return false;
+    if (last.suffix !== expected.suffix) return false;
     if (last.fileName !== expected.docName) return false;
     if (!samePath(last.projectPath, expected.filePath)) return false;
     if (!last.typeKeys.includes(expected.typeName)) return false;
@@ -247,7 +247,7 @@ try {
   await page.waitForTimeout(900); // 等自动保存/localStorage 稳定
   const sampleState = await snapshotState(page);
   assert.equal(sampleState.title, '精密装配 · 示例');
-  assert.equal(sampleState.suffix, '.json');
+  assert.equal(sampleState.suffix, '.graft');
   assert.equal(sampleState.documentTitle, '精密装配 · 示例 · GraphCraft');
   results.push({ name: '预置：应用内打开示例文件（projectPath=null）', ok: true });
   console.log('  ✓ 预置：应用内打开示例文件（projectPath=null），More 菜单含「打开工程文件…」');
@@ -256,8 +256,8 @@ try {
   page = null;
   await sleep(600);
 
-  /* 1. 带启动文件 alpha.json 启动：修复前会打开恢复的示例；修复后应打开 alpha。 */
-  currentStage = '启动参数 alpha.json';
+  /* 1. 带启动文件 alpha.graft 启动：修复前会打开恢复的示例；修复后应打开 alpha。 */
+  currentStage = '启动参数 alpha.graft';
   ({ app, page } = await launchMain([alphaPath]));
   const alphaState = await waitForProject(ALPHA);
   assert.equal(await windowCount(), 1);
@@ -280,18 +280,18 @@ try {
   results.push({ name: '第二实例 beta 在原窗口切换并保持单窗口', ok: true });
   console.log(`  ✓ 第二实例 beta：原窗口切到 title=${betaState.title} projectPath=${betaState.projectPath}，窗口数=1`);
 
-  /* 2.5 多段扩展名 general.graph.json：只去掉末尾 .json，保留 general.graph 干名；再切回示例恢复 doc.name 标题。 */
-  currentStage = '第二实例 general.graph.json（多段扩展名）';
+  /* 2.5 多段且大写扩展名 General.Graph.GRAFT：只去掉末尾一层（保留大小写），保留 General.Graph 干名；再切回示例恢复 doc.name 标题。 */
+  currentStage = '第二实例 General.Graph.GRAFT（多段 + 大写扩展名）';
   await runSecondInstance(generalPath);
-  await toastIncludes('已打开「general.graph」', '多段扩展名打开 toast 应使用实际文件干名');
+  await toastIncludes('已打开「General.Graph」', '多段扩展名打开 toast 应使用实际文件干名');
   const generalState = await waitForProject(GENERAL);
-  assert.equal(generalState.title, 'general.graph', '顶栏应显示 general.graph，不是 general.graph.json 或 doc.name');
-  assert.equal(generalState.suffix, '.json');
-  assert.equal(generalState.documentTitle, 'general.graph · GraphCraft');
+  assert.equal(generalState.title, 'General.Graph', '顶栏应显示 General.Graph，不是 General.Graph.GRAFT 或 doc.name');
+  assert.equal(generalState.suffix, '.GRAFT');
+  assert.equal(generalState.documentTitle, 'General.Graph · GraphCraft');
   assert.equal(generalState.fileName, GENERAL.docName, 'JSON 内部 doc.name 不得被文件名改写');
   assert.equal(await windowCount(), 1);
-  results.push({ name: '多段扩展名 general.graph.json 标题 / Toast 正确且内部 name 不变', ok: true });
-  console.log(`  ✓ 多段扩展名 general.graph.json：title=${generalState.title} + suffix=${generalState.suffix}，内部 name=${generalState.fileName}`);
+  results.push({ name: '多段扩展名 General.Graph.GRAFT 标题 / Toast 正确且内部 name 不变', ok: true });
+  console.log(`  ✓ 多段扩展名 General.Graph.GRAFT：title=${generalState.title} + suffix=${generalState.suffix}，内部 name=${generalState.fileName}`);
 
   currentStage = '切回示例工程恢复 doc.name 标题';
   await page.locator('[aria-label="更多操作"]').click();
@@ -303,14 +303,14 @@ try {
   }, '切回示例工程并恢复 projectPath=null / doc.name 标题', 12000);
   const sampleAgain = await snapshotState(page);
   assert.equal(sampleAgain.title, '精密装配 · 示例');
-  assert.equal(sampleAgain.suffix, '.json');
+  assert.equal(sampleAgain.suffix, '.graft');
   assert.equal(sampleAgain.documentTitle, '精密装配 · 示例 · GraphCraft');
   assert.equal(sampleAgain.fileName, '精密装配 · 示例');
-  results.push({ name: '切回示例工程恢复 doc.name 标题与 .json 后缀', ok: true });
+  results.push({ name: '切回示例工程恢复 doc.name 标题与 .graft 后缀', ok: true });
   console.log('  ✓ 切回示例工程：projectPath=null，标题恢复为精密装配 · 示例');
 
-  /* 3. 再次第二实例带 alpha.json：按序回到 alpha。 */
-  currentStage = '第二实例 alpha.json';
+  /* 3. 再次第二实例带 alpha.graft：按序回到 alpha。 */
+  currentStage = '第二实例 alpha.graft';
   await runSecondInstance(alphaPath);
   const alphaAgain = await waitForProject(ALPHA);
   assert.equal(await windowCount(), 1);
@@ -318,7 +318,7 @@ try {
   console.log(`  ✓ 第二实例 alpha：title=${alphaAgain.title} projectPath=${alphaAgain.projectPath}`);
 
   /* 4. 第二实例传入非法 JSON 工程：提示打开失败，保持当前 alpha 与旧绑定不被破坏。 */
-  currentStage = '第二实例 broken.json（非法内容）';
+  currentStage = '第二实例 broken.graft（非法内容）';
   await runSecondInstance(brokenPath);
   await toastIncludes('打开失败', '非法启动文件应提示打开失败');
   await sleep(500);
@@ -333,7 +333,7 @@ try {
   assert.equal(
     authAfterBroken.some((item) => samePath(item, brokenPath)),
     false,
-    `非法启动文件 broken.json 不得写入 authorized-files.json：${JSON.stringify(authAfterBroken)}`,
+    `非法启动文件 broken.graft 不得写入 authorized-files.json：${JSON.stringify(authAfterBroken)}`,
   );
   assert.equal(
     authAfterBroken.every((item) => samePath(item, alphaPath) || samePath(item, betaPath) || samePath(item, generalPath)),

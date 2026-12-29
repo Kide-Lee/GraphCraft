@@ -1,6 +1,6 @@
 # GraphCraft
 
-一个以无边画布呈现生产配方网的**通用选择 JSON 编辑器**，用 Electron 打包为本地桌面应用。
+一个以无边画布呈现生产配方网的**通用选择编辑器**，用 Electron 打包为本地桌面应用。
 
 > 项目已更名为 GraphCraft。工程文件里的 `format` 标识仍沿用旧名 `recipe-loom`；数据模型中的内部类型标识 `enum` 也保持不变，界面上统一称为「选择」。当前工程格式版本为 **3**。
 
@@ -36,7 +36,7 @@ npm run electron:build   # 生成当前平台安装包到 release/
 
 ## Agent CLI（`graphcraft`）与并发协同编辑
 
-仓库提供一个**自包含、纯本地**的全局 CLI：任意工作区里的 AI / 脚本都可以用 `graphcraft` 读写 GraphCraft 工程 JSON；桌面应用同时打开同一工程时，CLI 会自动进入应用内的同一个编辑器会话，与 GUI 用户协同编辑（不提供 MCP、HTTP 或任何 TCP 端口）。
+仓库提供一个**自包含、纯本地**的全局 CLI：任意工作区里的 AI / 脚本都可以用 `graphcraft` 读写 GraphCraft 工程文件（`.graft` / `.json`）；桌面应用同时打开同一工程时，CLI 会自动进入应用内的同一个编辑器会话，与 GUI 用户协同编辑（不提供 MCP、HTTP 或任何 TCP 端口）。CLI 不限制扩展名，下面示例使用默认的 `.graft`。
 
 ```bash
 npm run build            # 类型检查 + Vite 构建 + dist-cli/graphcraft.mjs
@@ -44,11 +44,11 @@ npm link                 # 把 bin.graphcraft 链接到全局 PATH（或 npm ins
 graphcraft --version
 graphcraft guide         # Agent 标准流程（与 skills/graphcraft-cli/SKILL.md 同步）
 graphcraft commands      # 机器可读命令目录（id / usage / mutates / params）
-graphcraft init ./demo.json
-graphcraft summary --project ./demo.json                       # 取当前 rev
-graphcraft element add 物品 铁矿石 --project ./demo.json --if-rev <rev>
-graphcraft value set 物品 铁矿石 数量 3 --project ./demo.json --if-rev <new-rev>
-graphcraft validate --project ./demo.json
+graphcraft init ./demo.graft
+graphcraft summary --project ./demo.graft                       # 取当前 rev
+graphcraft element add 物品 铁矿石 --project ./demo.graft --if-rev <rev>
+graphcraft value set 物品 铁矿石 数量 3 --project ./demo.graft --if-rev <new-rev>
+graphcraft validate --project ./demo.graft
 ```
 
 - **自包含产物**：`dist-cli/graphcraft.mjs` 是单个 ESM 文件（只 `import 'node:*'` 内置模块），不依赖仓库、`node_modules`、TypeScript；可拷到任意目录直接运行。全局安装写入 `AGENTS.md` 的一句话与安装方式见 [`docs/agent-cli.md`](docs/agent-cli.md)，可安装的 skill 见 [`skills/graphcraft-cli/SKILL.md`](skills/graphcraft-cli/SKILL.md)。
@@ -169,7 +169,7 @@ graphcraft validate --project ./demo.json
 - **字符串**：短文本 / 长文本、最长字数、默认值。
 - **布尔**：开关，默认 false。
 - **选择**（内部类型 `enum`）：见上文「选择字段」。可选「引用资源」或「自定义选项」、单选或多选；引用资源时可选择目标选择类型、设置自动扩展、箭头朝向（自身 / 目标）与是否允许组成引用环，输入框可直接写入新值（开启自动扩展时会创建目标元素）；「查看卡片」按钮只对引用资源字段提供；自定义选项则在字段设置中维护有序选项列表，编辑器只允许从这些选项中选择。
-- **文件地址**：系统文件选择器填写；默认相对于项目 JSON 文件所在目录，也可另设根目录；可限制文件类型；统一正斜杠；显示文件是否存在，可一键打开所在目录。
+- **文件地址**：系统文件选择器填写；默认相对于工程文件所在目录，也可另设根目录；可限制文件类型；统一正斜杠；显示文件是否存在，可一键打开所在目录。
 - **颜色**：完整调色盘（RGB / HSV / 不透明度 / 16 进制），可配置默认色与多个参考色。
 - **三维向量**：X / Y / Z 三个有限数字共用一个范围与步长，可配置下限、上限、步长（正数）与默认值。
 - **数组**：标量元素列表，右栏可拖拽排序；元素不能是数组 / 字典；可配置元素类型与字段默认值；元素为选择字段时支持单选 / 多选、引用资源 / 自定义选项。
@@ -197,9 +197,13 @@ graphcraft validate --project ./demo.json
 
 右侧检查器标题默认显示元素名称文字，旁边有一个笔形按钮；点笔后才进入名称输入框，Enter / 失焦提交、Esc 取消。重名或空名会显示行内错误，不会丢失当前标题。
 
-## 导入 / 导出 JSON
+## 导入 / 导出工程文件
 
-导出的 JSON 顶层顺序固定为 `name` → `types` → `editor`。下面是示例工程（节选）：
+工程的默认文件扩展名是 `.graft`：新建工程导出 / 另存时默认保存为 `.graft`；要把工程保存为 `.json`，请在保存对话框把“保存类型”选为“JSON 文件”（或按系统对话框的提示输入 `.json`）。应用内打开、启动参数、第二实例、macOS `open-file` 与 CLI 都同时接受 `.graft` 和 `.json`。工程文件的内容仍是 JSON 文本，内部 `format` 保持 `recipe-loom`、版本保持 `3`。
+
+系统文件关联只把 `.graft` 注册为 GraphCraft 工程，不注册 `.json`（仍由系统默认程序打开）：Windows 使用 NSIS 安装包时由 electron-builder 自动注册 `.graft`（每用户安装写入 HKCU，选择所有用户安装写入 HKLM）；macOS 在应用的 `Info.plist` 中声明 `.graft` 文档类型；当前 Linux 目标只有 AppImage，不会自动做系统级文件关联注册，需要由桌面环境集成，或以后增加 deb/rpm 包。
+
+导出文件（`.graft` 或 `.json`）的顶层顺序固定为 `name` → `types` → `editor`。下面是示例工程（节选）：
 
 ```json
 {
@@ -293,7 +297,7 @@ graphcraft validate --project ./demo.json
 - `editor.order` 让元素顺序（包括纯数字元素名）在重新打开后仍保持原顺序，而不会被 JavaScript 对象键顺序提前。
 - **不兼容旧工程**：`editor.version` 必须为 `3`。旧版导出的 JSON（version 2，带有独立分类选择类型或缺少 `source` / `multiple` / `options`）不会迁移，打开时会报错 `不是 GraphCraft 工程文件：版本为 2，需要 3` 并拒绝载入；升级前请保留旧工程备份，升级后请重建分类选项或直接使用新版示例工程。
 - 本地自动存档使用新的存储键 `recipe-loom:project:v3`，与旧版存档隔离；旧版（v1 / v2）本地存档不会被读取、迁移、覆盖或主动删除，旧存档原样保留在原 key 下；新版本只读写 v3 存档。
-- 文件地址字段的值是相对路径（正斜杠），默认相对导出的 JSON 文件所在目录；首次把未保存工程导出成 JSON 时，路径会按新目录重定位，保证仍指向同一文件。
+- 文件地址字段的值是相对路径（正斜杠），默认相对工程文件所在目录；首次把未保存工程保存为工程文件时，路径会按新目录重定位，保证仍指向同一文件。
 
 ## 快捷键
 
@@ -380,7 +384,7 @@ docs/
 - 应用完全本地运行，不登录、不上传、不发起外部网络请求；CSP 禁止内联脚本与远程资源。
 - CLI 控制通道只使用本地 Unix domain socket / Windows named pipe，不监听任何 TCP 端口；端点目录 0700、文件 0600、随机 token，错误 token / 过大请求 / 非白名单命令 / 非当前绑定工程路径均被拒绝。文件写入只允许当前绑定路径与经「打开 / 导出」原生对话框授权的路径。
 - 非首屏模块按需加载：检查器、左栏选择类型设置面板、帮助弹窗、表格卡片、PNG 渲染器与示例工程通过 `React.lazy` / 动态 `import()` 拆成独立 chunk；初始 JS 约 390 kB（gzip 120 kB），设置 / 表格 / 导出等操作时再异步读取对应本地 chunk。
-- 保存位置：本地自动存档在 Electron 用户数据目录的 `recipe-loom:project:v3`（旧版 v1 / v2 存档保持原样，不读取、不迁移、不删除）；Windows 下为 `%APPDATA%\GraphCraft`。可通过 `GRAPHCRAFT_USER_DATA_DIR` 在启动前覆盖（测试用它隔离数据）。卸载默认保留应用数据，清理或重装前请先导出 JSON。
+- 保存位置：本地自动存档在 Electron 用户数据目录的 `recipe-loom:project:v3`（旧版 v1 / v2 存档保持原样，不读取、不迁移、不删除）；Windows 下为 `%APPDATA%\GraphCraft`。可通过 `GRAPHCRAFT_USER_DATA_DIR` 在启动前覆盖（测试用它隔离数据）。卸载默认保留应用数据，清理或重装前请先导出工程文件。
 
 ## 测试
 

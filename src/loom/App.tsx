@@ -949,13 +949,13 @@ export default function App({
   openBoundProjectRef.current = openProjectFromBoundPath;
   launchDrainRef.current = drainLaunchFiles;
 
-  /* ── 导出 JSON / PNG ─────────────────────────────────────── */
+  /* ── 导出工程文件（.graft，兼容 .json）/ PNG ─────────────── */
   async function handleExportJson(): Promise<void> {
     try {
       const current = snapshotRef.current;
       const prepared = await desktopGateway().prepareExport({
         kind: 'json',
-        suggestedName: `${sanitizeFileName(current.doc.name)}.json`,
+        suggestedName: `${sanitizeFileName(current.doc.name)}.graft`,
       });
       if (!prepared) return;
 
@@ -993,11 +993,11 @@ export default function App({
       }
       projectPathRef.current = prepared.filePath;
       editor.setProjectPath(prepared.filePath);
-      // 导出即绑定：JSON 文件已由导出写入；只更新本机存档，不再立即重写一遍文件。
+      // 导出即绑定：工程文件已由导出写入；只更新本机存档，不再立即重写一遍文件。
       autosave.markClean({ persistLocal: true });
-      showToast(t('JSON 文件已导出'), { tone: 'success' });
+      showToast(t('工程文件已导出'), { tone: 'success' });
     } catch (error) {
-      console.warn('[graphcraft] 导出 JSON 失败', error);
+      console.warn('[graphcraft] 导出工程失败', error);
       showToast(t('导出失败：{error}', { error: errorMessage(error) }), { tone: 'error' });
     }
   }

@@ -594,7 +594,7 @@ export function IconPicker({
               ) : null}
               <p className="icon-picker-hint">
                 {projectSaved
-                  ? t('本地图标按文件地址保存，相对于项目 JSON 所在目录；也支持绝对路径。')
+                  ? t('本地图标按文件地址保存，相对于工程文件所在目录；也支持绝对路径。')
                   : t('项目尚未导出，路径暂按默认工程目录记录；首次导出时会自动重定位。')}
               </p>
               <div className="icon-picker-file-actions">

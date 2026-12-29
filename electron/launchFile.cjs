@@ -3,13 +3,16 @@
 /**
  * 启动 / 第二实例文件参数解析（纯工具，可在 Node 中单测）。
  *
- * 只接受「存在的 .json 常规文件」；命令行开关、可执行文件、开发模式 app 路径、
- * 不存在的路径、非 .json 文件与目录一律忽略。主进程只在这里 stat 候选路径，
+ * 只接受「存在的 .graft / .json 常规文件」（扩展名大小写不敏感，只看最后一段）；
+ * 命令行开关、可执行文件、开发模式 app 路径、不存在的路径、其它扩展名与目录一律忽略。
+ * 主进程只在这里 stat 候选路径，
  * 真正读取仍必须经 projectFiles.authorizePath + issueBindToken + stageBind 的授权路径。
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
+
+const PROJECT_LAUNCH_EXTENSIONS = new Set(['.graft', '.json']);
 
 function pathKey(value) {
   const resolved = path.resolve(value);
@@ -31,7 +34,7 @@ function acceptLaunchFilePath(raw, options = {}) {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) return null;
   const cwd = typeof options.cwd === 'string' && options.cwd ? path.resolve(options.cwd) : process.cwd();
   const resolved = path.resolve(cwd, value);
-  if (path.extname(resolved).toLowerCase() !== '.json') return null;
+  if (!PROJECT_LAUNCH_EXTENSIONS.has(path.extname(resolved).toLowerCase())) return null;
 
   const skipKeys = new Set();
   const addSkip = (candidate) => {

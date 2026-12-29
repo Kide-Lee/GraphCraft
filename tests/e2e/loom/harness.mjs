@@ -132,6 +132,7 @@ export function createContext(meta, rawOptions = null) {
     seedDir: path.join(tempRoot, 'seed'),
     userDataDir: path.join(tempRoot, 'user-data'),
     assetsDir: path.join(tempRoot, 'assets'),
+    exportGraftPath: path.join(tempRoot, 'export-v2.graft'),
     exportJsonPath: path.join(tempRoot, 'export-v2.json'),
     exportPngPath: path.join(tempRoot, 'export-v2.png'),
     legacyFixture: path.join(ROOT, 'tests', 'fixtures', 'v1-legacy.json'),
@@ -547,6 +548,7 @@ async function installDialogStub() {
           title: options.title,
           properties,
           defaultPath: options.defaultPath,
+          filters: options.filters,
         });
         if (properties.includes('openDirectory')) {
           const target = globalThis.__qaDialog.pickDirPath;

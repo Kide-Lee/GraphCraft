@@ -60,7 +60,7 @@ graphcraft validate --project ./my-project.json
   - CLI 写入成功返回前先等待自动保存把绑定文件原子写盘，新 `rev` 可直接用于下一次 `--if-rev`；
   - 应用正在拖拽（transient 手势）时 CLI 请求串行等待（有界），超时返回 `BUSY`（退出码 6）并有限重试；
   - GUI 与 CLI 交错编辑互不丢失。
-- **导出 / 另存即绑定**：导出 JSON 后该文件成为当前绑定工程，之后界面里的编辑自动原子写回该导出文件；需要保留独立副本时请重新导出到新路径。打开工程、导出与启动加载不会立即无意义改写文件。
+- **导出 / 另存即绑定**：导出工程文件后该文件成为当前绑定工程，之后界面里的编辑自动原子写回该导出文件；需要保留独立副本时请重新导出到新路径。打开工程、导出与启动加载不会立即无意义改写文件。
 - **关闭 / 切换前保存**：关闭窗口前主进程先请求渲染进程把 debounce 中的编辑落盘（失败会阻止关闭并提示）；新建空白、载入示例或打开其它工程前先强制保存旧工程（失败阻止切换）。
 - **外部修改与冲突**：有待落盘用户编辑时外部文件被合法修改，会自动暂停自动保存，不静默覆盖外部内容；应用载入外部版本并提示「Ctrl+Z 可恢复你的修改」。主进程保存使用旁路锁 + 磁盘 hash CAS，发现未观察到的外部内容时拒绝覆盖并进入冲突流程。
 - 绑定路径需要打开 / 导出操作签发的一次性令牌（2 分钟有效、单次使用）；打开工程采用两阶段绑定（暂存读取 → 解析合法 → 提交；失败不破坏旧绑定）。启动恢复只允许上次绑定路径且仅在启动阶段调用一次；升级迁移 / 授权列表缺失时交互环境请求用户确认后重新授权，无头环境返回 `NEEDS_AUTH` 提示。
@@ -73,6 +73,6 @@ graphcraft validate --project ./my-project.json
 - 不打开任何 TCP 端口 / HTTP / WebSocket / MCP server；仅使用当前用户可访问的本地 Unix domain socket 或 Windows named pipe（runtime 目录 0700、端点文件 0600，带随机 token；token 错误或请求过大直接拒绝）。
 - 主进程桥只校验 token、命令白名单、参数形态与「请求路径 == 当前绑定工程路径」后转发给渲染进程；不执行任意代码、不读写任意文件。
 - 命令行层只允许 `commands` 列出的白名单命令；渲染进程使用与文件模式相同的共享命令层（`src/application/commands`）和纯模型校验函数。
-- 工程文件写入仅限：打开工程 / 导出 JSON 时通过原生对话框由用户授权的路径（持久化授权列表），以及当前绑定的那一个路径；`project.save(data, expectedProjectPath?)` 只写当前绑定文件——可选的 `expectedProjectPath` 仅用于校验必须等于当前绑定路径（不符返回 `PROJECT_MISMATCH`），不接受任意写入目标。
+- 工程文件写入仅限：打开工程 / 导出工程文件时通过原生对话框由用户授权的路径（持久化授权列表），以及当前绑定的那一个路径；`project.save(data, expectedProjectPath?)` 只写当前绑定文件——可选的 `expectedProjectPath` 仅用于校验必须等于当前绑定路径（不符返回 `PROJECT_MISMATCH`），不接受任意写入目标。
 - Electron 的 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、CSP 均保持不变；preload 只新增窄接口 `project`（绑定 / 保存 / 读取绑定文件 / 外部变更订阅）与 `cliBridge`（注册本地请求处理器）；不暴露 `ipcRenderer`、文件系统或任意代码执行入口。
 - 工程契约保持 `recipe-loom` v3、`localStorage` 键 `recipe-loom:project:v3`，旧 v1/v2 存档隔离规则不变。

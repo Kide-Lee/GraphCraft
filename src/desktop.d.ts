@@ -89,7 +89,7 @@ interface GraphCraftDesktopApi {
   files: GraphCraftFileApi;
   project: GraphCraftProjectFileApi;
   cliBridge: GraphCraftCliBridgeApi;
-  /** 通过系统选择器打开一个 .json 工程，返回正斜杠路径与 UTF-8 文本；取消返回 null。 */
+  /** 通过系统选择器打开一个 .graft / .json 工程，返回正斜杠路径与 UTF-8 文本；取消返回 null。 */
   openProject(): Promise<{ path: string; text: string; hash?: string; bindToken: string | null } | null>;
   /**
    * 取出主进程排队的启动参数 / 第二实例 / macOS open-file 待打开工程：
@@ -99,7 +99,10 @@ interface GraphCraftDesktopApi {
   takeLaunchProject?(): Promise<{ path: string; bindToken: string | null } | null>;
   /** 订阅主进程「有新的启动文件待取」通知（无路径负载）；返回退订函数。 */
   onLaunchProjectAvailable?(listener: () => void): () => void;
-  /** 先选择导出位置，取得一次性 token；取消返回 null。 */
+  /**
+   * 先选择导出位置，取得一次性 token；取消返回 null。
+   * kind:'json' 为兼容保留的工程文件导出类型：默认文件名为 .graft，同时提供 .json 选项。
+   */
   prepareExport(options: {
     kind: 'json' | 'png';
     suggestedName: string;

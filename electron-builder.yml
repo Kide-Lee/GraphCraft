@@ -2,6 +2,16 @@ appId: com.graphcraft.app
 productName: GraphCraft
 copyright: Copyright © 2026 Kide-Lee
 
+# 只把 .graft 注册为 GraphCraft 工程；.json 继续由系统与用户其它软件共享，绝不抢默认关联。
+fileAssociations:
+  - ext: graft
+    name: GraphCraft Project
+    description: GraphCraft Project
+    role: Editor
+    mimeType: application/vnd.graphcraft+json
+    # 专属图标在 assets/graft/；打包器在 build/ 未命中时回退项目根解析。
+    icon: assets/graft/graft
+
 directories:
   output: release
   buildResources: build

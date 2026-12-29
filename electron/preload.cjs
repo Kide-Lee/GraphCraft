@@ -190,7 +190,7 @@ const api = {
   files,
   project,
   cliBridge,
-  /** 打开一个 .json 工程：主进程弹原生选择器并读回文本与正斜杠路径。 */
+  /** 打开一个 .graft / .json 工程：主进程弹原生选择器并读回文本与正斜杠路径。 */
   openProject() {
     return ipcRenderer.invoke('graphcraft:open-project');
   },

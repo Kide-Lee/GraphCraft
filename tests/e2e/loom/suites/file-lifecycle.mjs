@@ -58,12 +58,13 @@ export async function run(ctx) {
     let exported = null;
 
     await check('导出 JSON 的键顺序为 name→types→editor，业务数据与编辑器元数据分离', async () => {
-      await setDialogPaths({ savePath: ctx.exportJsonPath });
+      const saveCallsBefore = (await ctx.getDialogCalls()).length;
+      await setDialogPaths({ savePath: ctx.exportGraftPath });
       await ctx.page.locator('[aria-label="导出"]').click();
-      await ctx.page.getByRole('menuitem', { name: /^JSON 文件$/ }).click();
-      await waitToast('JSON 文件已导出', 'JSON 导出成功提示');
-      await waitFor(() => fs.existsSync(ctx.exportJsonPath), 'JSON 导出文件写入磁盘');
-      exported = JSON.parse(fs.readFileSync(ctx.exportJsonPath, 'utf8'));
+      await ctx.page.getByRole('menuitem', { name: /^工程文件$/ }).click();
+      await waitToast('工程文件已导出', '工程文件导出成功提示');
+      await waitFor(() => fs.existsSync(ctx.exportGraftPath), '工程文件（.graft）写入磁盘');
+      exported = JSON.parse(fs.readFileSync(ctx.exportGraftPath, 'utf8'));
       assert.deepEqual(Object.keys(exported), ['name', 'types', 'editor']);
       assert.equal(exported.name, '精密装配 · 示例');
       assert.deepEqual(Object.keys(exported.types), [
@@ -94,9 +95,23 @@ export async function run(ctx) {
       assert.deepEqual(recipeTable.hiddenRows, []);
       assert.equal(typeof matrixSheet.visible, 'object');
       assert.equal(typeof matrixSheet.positions, 'object');
-      await waitFor(async () => (await ctx.page.title()) === 'export-v2 · GraphCraft', '导出 JSON 绑定后标题切为实际文件名');
+      await waitFor(async () => (await ctx.page.title()) === 'export-v2 · GraphCraft', '导出工程文件绑定后标题切为实际文件名');
       assert.equal(await ctx.page.locator('.project-name-text').innerText(), 'export-v2');
-      assert.equal(await ctx.page.locator('.filename-suffix').innerText(), '.json');
+      assert.equal(await ctx.page.locator('.filename-suffix').innerText(), '.graft');
+      const exportSaveCall = (await ctx.getDialogCalls())
+        .slice(saveCallsBefore)
+        .find((call) => call.kind === 'save' && call.title === '导出 GraphCraft 工程');
+      assert.ok(exportSaveCall, '导出工程应打开「导出 GraphCraft 工程」保存对话框');
+      assert.ok(
+        String(exportSaveCall.defaultPath).toLowerCase().endsWith('精密装配 · 示例.graft'),
+        `导出默认文件名扩展名应为 .graft，实际 ${exportSaveCall.defaultPath}`,
+      );
+      assert.equal(exportSaveCall.filters?.[0]?.name, 'GraphCraft 工程');
+      assert.deepEqual(exportSaveCall.filters?.[0]?.extensions, ['graft']);
+      assert.ok(
+        exportSaveCall.filters?.some((filter) => filter.name === 'JSON 文件' && filter.extensions?.includes('json')),
+        '保存对话框应仍提供 JSON 文件（.json）选项',
+      );
     });
 
     await check('导出即绑定文件：导出后编辑自动写回导出文件，重新打开仍保留', async () => {
@@ -108,7 +123,7 @@ export async function run(ctx) {
       const diskAfterEdit = await waitFor(
         () => {
           try {
-            const onDisk = JSON.parse(fs.readFileSync(ctx.exportJsonPath, 'utf8'));
+            const onDisk = JSON.parse(fs.readFileSync(ctx.exportGraftPath, 'utf8'));
             return onDisk.types['配方']?.['临时编辑元素'] ? onDisk : null;
           } catch {
             return null;
@@ -117,9 +132,22 @@ export async function run(ctx) {
         '导出绑定后的编辑自动写回导出文件',
       );
       assert.ok(diskAfterEdit.types['配方']?.['临时编辑元素']);
-      await setDialogPaths({ openProjectPath: ctx.exportJsonPath });
+      const openCallsBefore = (await ctx.getDialogCalls()).length;
+      await setDialogPaths({ openProjectPath: ctx.exportGraftPath });
       await ctx.page.locator('[aria-label="打开"]').click();
-      await waitToast('已打开「export-v2」', '重新打开导出 JSON');
+      await waitToast('已打开「export-v2」', '重新打开导出工程文件');
+      const reopenCall = (await ctx.getDialogCalls())
+        .slice(openCallsBefore)
+        .find((call) => call.kind === 'open' && call.title === '打开 GraphCraft 工程');
+      assert.ok(reopenCall, '重新打开工程应弹出「打开 GraphCraft 工程」对话框');
+      assert.deepEqual(
+        reopenCall.filters?.map((filter) => [filter.name, filter.extensions]),
+        [
+          ['GraphCraft 工程', ['graft']],
+          ['JSON 文件', ['json']],
+          ['所有文件', ['*']],
+        ],
+      );
       const file = await waitForFile(
         (snapshot) => Boolean(snapshot.types['配方']?.['铁板熔炼 副本']) && Boolean(snapshot.types['配方']?.['临时编辑元素']),
         '打开后恢复导出文件当前内容（含自动保存的编辑）',
@@ -127,7 +155,7 @@ export async function run(ctx) {
       assert.equal(file.name, '精密装配 · 示例');
       assert.equal(await ctx.page.title(), 'export-v2 · GraphCraft');
       assert.equal(await ctx.page.locator('.project-name-text').innerText(), 'export-v2');
-      assert.equal(await ctx.page.locator('.filename-suffix').innerText(), '.json');
+      assert.equal(await ctx.page.locator('.filename-suffix').innerText(), '.graft');
       await collapseSidebar();
       await card('配方', '铜矿开采').click();
       await ctx.page.keyboard.press('Control+d');
@@ -135,6 +163,74 @@ export async function run(ctx) {
         (snapshot) => Boolean(snapshot.types['配方']?.['铜矿开采 副本 2']),
         '打开导出工程后继续编辑（再次复制）',
       );
+
+      // 保留 .json 能力：另存为 .json 仍写入、绑定并自动写回。
+      await setDialogPaths({ savePath: ctx.exportJsonPath });
+      await ctx.page.locator('[aria-label="导出"]').click();
+      await ctx.page.getByRole('menuitem', { name: /^工程文件$/ }).click();
+      await waitToast('工程文件已导出', '另存为 .json 的工程文件导出成功提示');
+      await waitFor(() => fs.existsSync(ctx.exportJsonPath), '.json 工程文件写入磁盘');
+      await waitFor(
+        async () => (await ctx.page.locator('.filename-suffix').innerText()) === '.json',
+        '.json 导出绑定后顶栏后缀切为 .json',
+      );
+      assert.equal(await ctx.page.locator('.project-name-text').innerText(), 'export-v2');
+      assert.equal(await ctx.page.title(), 'export-v2 · GraphCraft');
+      const exportedJson = JSON.parse(fs.readFileSync(ctx.exportJsonPath, 'utf8'));
+      assert.equal(exportedJson.editor.format, 'recipe-loom');
+      assert.equal(exportedJson.editor.version, 3);
+      assert.equal(exportedJson.name, '精密装配 · 示例');
+      const jsonElementCount = Object.keys(exportedJson.types['配方']).length;
+      await card('配方', '铜矿开采').click();
+      await ctx.page.keyboard.press('Control+d');
+      await waitFor(
+        () => {
+          try {
+            const onDisk = JSON.parse(fs.readFileSync(ctx.exportJsonPath, 'utf8'));
+            const names = Object.keys(onDisk.types['配方'] ?? {});
+            return names.length > jsonElementCount && names.some((name) => name.startsWith('铜矿开采 副本'));
+          } catch {
+            return false;
+          }
+        },
+        '.json 导出绑定后编辑自动写回导出文件',
+      );
+
+      // 通过“打开”对话框真正重开另存的 .json 工程：标题/后缀、内容与绑定均正确。
+      const jsonOpenCallsBefore = (await ctx.getDialogCalls()).length;
+      await setDialogPaths({ openProjectPath: ctx.exportJsonPath });
+      await ctx.page.locator('[aria-label="打开"]').click();
+      await waitToast('已打开「export-v2」', '重新打开另存的 .json 工程');
+      await waitFor(
+        async () =>
+          (await ctx.page.locator('.project-name-text').innerText()) === 'export-v2' &&
+          (await ctx.page.locator('.filename-suffix').innerText()) === '.json',
+        '重开 .json 工程后文件名与 .json 后缀正确',
+      );
+      assert.equal(await ctx.page.title(), 'export-v2 · GraphCraft');
+      const reopenedJson = await waitForFile(
+        (snapshot) =>
+          Boolean(snapshot.types['配方']?.['临时编辑元素']) &&
+          Boolean(snapshot.types['配方']?.['铁板熔炼 副本']) &&
+          Boolean(snapshot.types['配方']?.['铜矿开采 副本 2']) &&
+          Object.keys(snapshot.types['配方'] ?? {}).length === jsonElementCount + 1,
+        '重开 .json 工程后恢复写回后的配方内容',
+      );
+      assert.equal(reopenedJson.name, '精密装配 · 示例');
+      const jsonOpenRecord = await waitFor(
+        async () => {
+          const record = await ctx.storedRecord();
+          const boundPath = String(record?.projectPath ?? '').replace(/\\/g, '/').toLowerCase();
+          const expectedPath = ctx.exportJsonPath.replace(/\\/g, '/').toLowerCase();
+          return boundPath === expectedPath && record?.file ? record : null;
+        },
+        '重开 .json 工程后绑定路径仍为该 .json 文件',
+      );
+      assert.ok(jsonOpenRecord?.file, '重开 .json 后本地存档应保留工程内容');
+      const jsonReopenCall = (await ctx.getDialogCalls())
+        .slice(jsonOpenCallsBefore)
+        .find((call) => call.kind === 'open' && call.title === '打开 GraphCraft 工程');
+      assert.ok(jsonReopenCall, '重开 .json 工程应弹出“打开 GraphCraft 工程”对话框');
     });
 
     await check('打开旧 v1 / 缺少 editor 的 JSON 报友好错误且不破坏当前文档', async () => {

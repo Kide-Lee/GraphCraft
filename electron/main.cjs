@@ -50,9 +50,24 @@ const iconPath = path.join(appRoot, 'build', 'icon.png');
 const distDir = path.join(appRoot, 'dist');
 const indexPath = path.join(distDir, 'index.html');
 
+/** 工程文件过滤器：默认 .graft，同时保留 .json 便于与既有工程文件互通。 */
+const PROJECT_FILE_FILTERS = [
+  { name: 'GraphCraft 工程', extensions: ['graft'] },
+  { name: 'JSON 文件', extensions: ['json'] },
+];
 const EXPORT_SPECS = {
-  json: { extension: 'json', title: '导出 JSON 文件', filterName: 'GraphCraft JSON 文件' },
-  png: { extension: 'png', title: '导出 PNG 高清图', filterName: 'PNG 图片' },
+  // kind 仍是 'json'（IPC 兼容）；保存的默认扩展名为 .graft。
+  json: {
+    extension: 'graft',
+    acceptedExtensions: ['graft', 'json'],
+    title: '导出 GraphCraft 工程',
+    filters: PROJECT_FILE_FILTERS,
+  },
+  png: {
+    extension: 'png',
+    title: '导出 PNG 高清图',
+    filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+  },
 };
 
 /** @type {BrowserWindow | null} */
@@ -131,13 +146,21 @@ function configureSession(ses) {
   ses.setPermissionCheckHandler(() => false);
 }
 
-function sanitizeExportName(raw, extension) {
-  const suffix = `.${extension}`;
+function sanitizeExportName(raw, extension, acceptedExtensions = [extension]) {
+  const suffixes = [
+    ...new Set(
+      acceptedExtensions
+        .map((ext) => `.${String(ext).replace(/^\.+/, '').toLowerCase()}`)
+        .filter((suffix) => suffix.length > 1),
+    ),
+  ];
   let stem = typeof raw === 'string' ? raw : '';
   stem = stem.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
-  if (stem.toLowerCase().endsWith(suffix)) stem = stem.slice(0, -suffix.length);
+  const lower = stem.toLowerCase();
+  const matched = suffixes.find((suffix) => lower.endsWith(suffix));
+  if (matched) stem = stem.slice(0, -matched.length);
   stem = stem.replace(/[. ]+$/g, '').trim().slice(0, 120) || 'graphcraft';
-  return `${stem}${suffix}`;
+  return `${stem}.${extension}`;
 }
 
 /** 返回给渲染层的路径统一使用正斜杠；Windows 盘符保留为大写。 */
@@ -181,12 +204,16 @@ function registerIpc() {
     const kind = options.kind === 'json' || options.kind === 'png' ? options.kind : '';
     const spec = kind ? EXPORT_SPECS[kind] : null;
     if (!spec) throw new Error('不支持的导出类型');
-    const suggestedName = sanitizeExportName(options.suggestedName, spec.extension);
+    const suggestedName = sanitizeExportName(
+      options.suggestedName,
+      spec.extension,
+      spec.acceptedExtensions ?? [spec.extension],
+    );
     const result = await dialog.showSaveDialog(win, {
       title: spec.title,
       buttonLabel: '保存',
       defaultPath: path.join(app.getPath('downloads'), suggestedName),
-      filters: [{ name: spec.filterName, extensions: [spec.extension] }],
+      filters: spec.filters,
       properties: ['showOverwriteConfirmation', 'createDirectory'],
     });
     if (result.canceled || !result.filePath) return null;
@@ -231,7 +258,7 @@ function registerIpc() {
       buttonLabel: '打开',
       properties: ['openFile'],
       filters: [
-        { name: 'GraphCraft JSON 工程', extensions: ['json'] },
+        ...PROJECT_FILE_FILTERS,
         { name: '所有文件', extensions: ['*'] },
       ],
     });
@@ -268,12 +295,16 @@ function registerIpc() {
     if (data.byteLength === 0) throw new Error('导出内容为空');
     if (data.byteLength > MAX_EXPORT_BYTES) throw new Error('导出内容过大');
 
-    const suggestedName = sanitizeExportName(options.suggestedName, spec.extension);
+    const suggestedName = sanitizeExportName(
+      options.suggestedName,
+      spec.extension,
+      spec.acceptedExtensions ?? [spec.extension],
+    );
     const result = await dialog.showSaveDialog(mainWindow, {
       title: spec.title,
       buttonLabel: '保存',
       defaultPath: path.join(app.getPath('downloads'), suggestedName),
-      filters: [{ name: spec.filterName, extensions: [spec.extension] }],
+      filters: spec.filters,
       properties: ['showOverwriteConfirmation', 'createDirectory'],
     });
     if (result.canceled || !result.filePath) return { saved: false };
@@ -648,8 +679,8 @@ function showAboutDialog() {
     detail: [
       `版本 ${app.getVersion()}`,
       '',
-      '一个以无边画布呈现枚举、引用与表格的通用 JSON 编辑器。',
-      '打开 .json 编辑枚举工程，或导出 PNG 分享。',
+      '一个以无边画布呈现枚举、引用与表格的通用选择编辑器。',
+      '打开 .graft 编辑选择工程（兼容 .json），或导出 PNG 分享。',
       '',
       'MIT License · Copyright © 2026 Kide-Lee',
       '',
@@ -893,7 +924,7 @@ if (!app.requestSingleInstanceLock({ launchFile: initialLaunchFile })) {
     mainWindow.focus();
   });
 
-  // macOS：Finder / Dock / `open -a GraphCraft file.json` 通过 open-file 递交文件。
+  // macOS：Finder / Dock / `open -a GraphCraft file.graft` 通过 open-file 递交文件（.json 兼容）。
   app.on('open-file', (event, filePath) => {
     event.preventDefault();
     const incoming = acceptLaunchFilePath(filePath, launchFileOptions);
