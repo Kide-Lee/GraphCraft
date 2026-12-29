@@ -19,6 +19,8 @@ const WATCH_DEBOUNCE_MS = 120;
 const LOCK_TIMEOUT_MS = 3000;
 const LOCK_STALE_MS = 30000;
 const BIND_TOKEN_TTL_MS = 2 * 60 * 1000;
+/** 退出收尾等待已入队操作排空的上限；超时后强制释放本进程持有的锁并继续退出。 */
+const SHUTDOWN_WAIT_TIMEOUT_MS = 15000;
 
 function forwardSlashes(value) {
   const normalized = String(value).replace(/\\/g, '/');
@@ -69,6 +71,15 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** 同步短暂退避（仅用于释放旁路锁时对 EPERM/EACCES/EBUSY 的有限重试）。 */
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    // 环境不支持 Atomics.wait 时立即重试。
+  }
+}
+
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -101,18 +112,77 @@ async function acquireFileLock(target) {
         }
       }, Math.max(1000, Math.floor(LOCK_STALE_MS / 3)));
       if (typeof heartbeat.unref === 'function') heartbeat.unref();
+
+      // 释放状态机：release() 与 releaseSync() 共用同一同步临界段（校验 nonce + unlink 全程同步）。
+      // releaseSync 一旦被调用即置 forced，任何迟到的异步 release 都不再触碰锁文件，避免删掉新持有者的锁。
+      let releaseState = 'held'; // 'held' | 'released'
+      let forced = false;
+      let releasePromise = null;
+
+      const stopHeartbeat = () => {
+        if (heartbeat) clearInterval(heartbeat);
+        heartbeat = null;
+      };
+
+      /**
+       * 仅当锁仍归本 nonce 所有时才删除；返回 true 表示本锁已不再占用
+       * （已删除 / 文件不存在 / nonce 已属于别人），false 表示锁文件不可解析或删除失败。
+       */
+      const unlinkOwnedLockSync = () => {
+        let raw;
+        try {
+          raw = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        } catch (error) {
+          if (error && error.code === 'ENOENT') return true;
+          console.warn('[graphcraft] 无法校验工程文件旁路锁归属:', error);
+          return false;
+        }
+        if (!raw || raw.nonce !== nonce) return true;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          try {
+            fs.unlinkSync(lockPath);
+            return true;
+          } catch (error) {
+            const code = error && error.code;
+            if (code === 'ENOENT') return true;
+            if (!['EPERM', 'EACCES', 'EBUSY'].includes(code) || attempt === 3) {
+              console.warn('[graphcraft] 释放工程文件旁路锁失败:', error);
+              return false;
+            }
+            sleepSync(10 * (attempt + 1));
+          }
+        }
+        return false;
+      };
+
       return {
         lockPath,
         nonce,
-        release: async () => {
-          if (heartbeat) clearInterval(heartbeat);
-          heartbeat = null;
-          try {
-            const raw = JSON.parse(await fs.promises.readFile(lockPath, 'utf8'));
-            if (raw && raw.nonce === nonce) await fs.promises.unlink(lockPath);
-          } catch {
-            // 锁已不存在或已属于别人，忽略。
+        // 异步接口（返回 Promise<boolean>）：内部校验+删除保持同步，幂等且与 releaseSync 互斥。
+        release: () => {
+          if (releasePromise) return releasePromise;
+          if (releaseState === 'released') {
+            releasePromise = Promise.resolve(true);
+            return releasePromise;
           }
+          stopHeartbeat();
+          if (forced) {
+            releasePromise = Promise.resolve(false);
+            return releasePromise;
+          }
+          const ok = unlinkOwnedLockSync();
+          if (ok) releaseState = 'released';
+          releasePromise = Promise.resolve(ok);
+          return releasePromise;
+        },
+        // 退出兜底：同步置位 forced、停止心跳，校验 nonce 后删除；返回是否已成功释放。
+        releaseSync: () => {
+          forced = true;
+          stopHeartbeat();
+          if (releaseState === 'released') return true;
+          const ok = unlinkOwnedLockSync();
+          if (ok) releaseState = 'released';
+          return ok;
         },
       };
     } catch (error) {
@@ -225,6 +295,11 @@ async function atomicWrite(target, data, options = {}) {
 function createProjectFileManager(options) {
   const userDataDir = options.userDataDir;
   const emitExternalChange = options.onExternalChange;
+  /** 退出收尾等待上限；测试可注入更短的值，生产默认 SHUTDOWN_WAIT_TIMEOUT_MS。 */
+  const shutdownWaitMs =
+    Number.isFinite(options.shutdownWaitMs) && options.shutdownWaitMs > 0
+      ? options.shutdownWaitMs
+      : SHUTDOWN_WAIT_TIMEOUT_MS;
   const runtimeDir = path.join(userDataDir, 'runtime');
   const authorizedFile = path.join(runtimeDir, 'authorized-files.json');
   const authorized = new Set();
@@ -245,15 +320,109 @@ function createProjectFileManager(options) {
   let watchTimer = null;
   let watchTarget = null;
   let disposed = false;
+  let shuttingDown = false;
+  /** @type {Promise<any> | null} */
+  let shutdownPromise = null;
   let opChain = Promise.resolve();
+  /** 已入队但尚未完成的操作数（退出时等待队列排空）。 */
+  let queuedOps = 0;
+  /** 正在取锁或持锁中的操作令牌（含不在 opChain 内的 stageBind / readPathLocked）；退出时同样等待其结束。 */
+  const pendingOps = new Set();
+  /** 本进程当前仍持有的旁路锁条目；shutdown 时兜底同步释放。 */
+  const activeLocks = new Set();
+  /** @type {Set<(value: boolean) => void>} */
+  const drainWaiters = new Set();
   const bindTokens = new Map();
   /** launch 启动文件的进程内临时授权：key → { path, count }。不持久化、不占持久授权上限。 */
   const tempAuthorized = new Map();
 
   function enqueue(operation) {
-    const next = opChain.then(operation, operation);
+    queuedOps += 1;
+    const next = opChain.then(operation, operation).finally(() => {
+      queuedOps -= 1;
+      notifyDrainIfIdle();
+    });
     opChain = next.catch(() => undefined);
     return next;
+  }
+
+  /** 队列与进行中的取锁 / 持锁操作全部结束时唤醒 shutdown 的等待者。 */
+  function notifyDrainIfIdle() {
+    if (queuedOps > 0 || pendingOps.size > 0) return;
+    for (const settle of [...drainWaiters]) settle(true);
+  }
+
+  /** 有界等待队列排空且进行中的锁操作结束；超时返回 false。无在途操作时立即完成。 */
+  function waitForDrain(timeoutMs) {
+    if (queuedOps === 0 && pendingOps.size === 0) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let timer = null;
+      const settle = (value) => {
+        if (!drainWaiters.has(settle)) return;
+        drainWaiters.delete(settle);
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+      drainWaiters.add(settle);
+      timer = setTimeout(() => settle(false), timeoutMs);
+    });
+  }
+
+  /** 退出中或已退出：不再接受新的写盘 / 绑定 / 取锁操作（已入队的操作仍会执行完）。 */
+  function isClosed() {
+    return disposed || shuttingDown;
+  }
+
+  /**
+   * 获取旁路锁并纳入本管理器的生命周期跟踪：
+   * - pendingOps：从开始取锁到锁释放结束（含等待锁期间的 shutdown 竞态），退出收尾会等待其结束；
+   * - activeLocks：当前仍持有的锁条目，退出收尾最后同步兜底释放。
+   * 取得锁时若退出已开始：已入队的操作（allowDuringShutdown，例如排队中的保存）继续完成；
+   * 其余（stageBind / readPathLocked 等未入队操作）立即同步释放锁并以 SHUTDOWN 拒绝；
+   * shutdown 超时并已 disposed 后，任何操作都不再取得锁。
+   */
+  async function acquireTrackedLock(target, options = {}) {
+    const allowDuringShutdown = options.allowDuringShutdown === true;
+    const token = {};
+    pendingOps.add(token);
+    let lock;
+    try {
+      lock = await acquireFileLock(target);
+    } catch (error) {
+      pendingOps.delete(token);
+      notifyDrainIfIdle();
+      throw error;
+    }
+    if (disposed || (shuttingDown && !allowDuringShutdown)) {
+      const released = lock.releaseSync();
+      if (!released) activeLocks.add({ lock }); // 释放失败：交给 shutdown 末尾的兜底扫描重试
+      pendingOps.delete(token);
+      notifyDrainIfIdle();
+      const error = new Error('应用正在退出，已停止锁定工程文件');
+      error.code = 'SHUTDOWN';
+      throw error;
+    }
+    const entry = { lock };
+    activeLocks.add(entry);
+    let releasePromise = null;
+    const release = () => {
+      if (!releasePromise) {
+        releasePromise = (async () => {
+          let ok = false;
+          try {
+            ok = await lock.release();
+          } finally {
+            // 操作已结束（无论锁是否成功删除）；删除失败时保留 entry 供 shutdown 用 releaseSync 兜底。
+            if (ok) activeLocks.delete(entry);
+            pendingOps.delete(token);
+            notifyDrainIfIdle();
+          }
+          return ok;
+        })();
+      }
+      return releasePromise;
+    };
+    return { ...lock, release };
   }
 
   function ensureRuntimeDir() {
@@ -369,7 +538,7 @@ function createProjectFileManager(options) {
   }
 
   function scheduleCheck(target) {
-    if (disposed || boundPath !== target) return;
+    if (isClosed() || boundPath !== target) return;
     if (watchTimer) clearTimeout(watchTimer);
     watchTimer = setTimeout(() => {
       watchTimer = null;
@@ -387,7 +556,7 @@ function createProjectFileManager(options) {
     const base = path.basename(target);
     try {
       watcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
-        if (disposed || boundPath !== target || watchTarget !== target) return;
+        if (isClosed() || boundPath !== target || watchTarget !== target) return;
         if (filename && filename.toString() !== base) return;
         scheduleCheck(target);
       });
@@ -414,7 +583,7 @@ function createProjectFileManager(options) {
   }
 
   async function checkExternalChange(target) {
-    if (disposed || boundPath !== target) return;
+    if (isClosed() || boundPath !== target) return;
     let state;
     try {
       state = await readDiskState(target);
@@ -422,7 +591,7 @@ function createProjectFileManager(options) {
       console.warn('[graphcraft] 读取外部工程文件失败:', error);
       return;
     }
-    if (disposed || boundPath !== target) return;
+    if (isClosed() || boundPath !== target) return;
     if (!state.exists) return;
     if (!state.isFile) return;
     if (state.tooLarge) {
@@ -445,13 +614,13 @@ function createProjectFileManager(options) {
   }
 
   /** 只读操作（打开 / 绑定 / 恢复）尽量走旁路锁；目录 / 目标实际不可写导致无法或不应创建锁文件时允许无锁只读回退。 */
-  async function acquireReadLock(target) {
+  async function acquireReadLock(target, options = {}) {
     // 实际可写性检查表明只读时不尝试创建锁文件，直接走无锁只读回退（正常可写目录不会被 mode 位误判）。
     if (isReadOnlyTarget(target)) {
       return { release: async () => {}, lockSkipped: true };
     }
     try {
-      const lock = await acquireFileLock(target);
+      const lock = await acquireTrackedLock(target, options);
       return { release: () => lock.release(), lockSkipped: false };
     } catch (error) {
       if (error && ['EACCES', 'EPERM', 'EROFS', 'ENOENT'].includes(error.code)) {
@@ -463,8 +632,15 @@ function createProjectFileManager(options) {
 
   /** 在旁路锁内读取任意路径（打开工程用）；不改变绑定。 */
   async function readPathLocked(rawPath) {
+    if (isClosed()) return { ok: false, error: '应用正在退出', code: 'SHUTDOWN' };
     const resolved = path.resolve(rawPath);
-    const lock = await acquireReadLock(resolved);
+    let lock;
+    try {
+      lock = await acquireReadLock(resolved);
+    } catch (error) {
+      if (error && error.code === 'SHUTDOWN') return { ok: false, error: error.message, code: 'SHUTDOWN' };
+      throw error;
+    }
     try {
       const state = await readDiskState(resolved);
       if (!state.exists) return { ok: false, error: '文件不存在' };
@@ -485,6 +661,7 @@ function createProjectFileManager(options) {
 
   /** 两阶段绑定第一步：校验令牌 / 授权并在锁内读取候选内容，不改变当前绑定（供打开工程时先解析校验）。 */
   async function stageBind(rawPath, token) {
+    if (isClosed()) return { ok: false, error: '应用正在退出，已停止打开工程文件', code: 'SHUTDOWN' };
     if (typeof rawPath !== 'string' || !path.isAbsolute(rawPath)) {
       return { ok: false, error: '工程路径无效', code: 'INVALID_PATH' };
     }
@@ -564,6 +741,7 @@ function createProjectFileManager(options) {
 
   /** 两阶段绑定第二步：确认磁盘内容仍是暂存内容后提交绑定（外部修改导致 STAGE_STALE，旧绑定保持不变）。 */
   async function commitStagedBind(stageId) {
+    if (isClosed()) return { ok: false, error: '应用正在退出，已停止绑定工程文件', code: 'SHUTDOWN' };
     const staged = stagedBinds.get(stageId);
     if (!staged) return { ok: false, error: '绑定会话不存在或已失效', code: 'STAGE_INVALID' };
     return enqueue(async () => {
@@ -576,7 +754,7 @@ function createProjectFileManager(options) {
         if (current.tempAuth) releaseTempAuthorization(current.path);
       };
       try {
-        lock = await acquireReadLock(current.path);
+        lock = await acquireReadLock(current.path, { allowDuringShutdown: true });
         const state = await readDiskState(current.path);
         if (!state.exists || !state.isFile) {
           dropStaged();
@@ -610,6 +788,9 @@ function createProjectFileManager(options) {
           hash: current.hash,
           text: state.text,
         };
+      } catch (error) {
+        if (error && error.code === 'SHUTDOWN') return { ok: false, error: error.message, code: 'SHUTDOWN' };
+        throw error;
       } finally {
         if (lock) await lock.release();
         void released;
@@ -649,6 +830,7 @@ function createProjectFileManager(options) {
 
   /** 绑定必须携带打开 / 导出操作签发的一次性令牌；在锁内读取最新内容作为基线。 */
   async function bind(rawPath, token) {
+    if (isClosed()) return { ok: false, error: '应用正在退出，已停止绑定工程文件', code: 'SHUTDOWN' };
     if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\u0000') || rawPath.length > 4096) {
       return { ok: false, error: '工程路径无效', code: 'INVALID_PATH' };
     }
@@ -667,7 +849,13 @@ function createProjectFileManager(options) {
       } catch {
         return { ok: false, error: '工程所在目录不存在' };
       }
-      const lock = await acquireReadLock(resolved);
+      let lock;
+      try {
+        lock = await acquireReadLock(resolved, { allowDuringShutdown: true });
+      } catch (error) {
+        if (error && error.code === 'SHUTDOWN') return { ok: false, error: error.message, code: 'SHUTDOWN' };
+        throw error;
+      }
       try {
         const state = await readDiskState(resolved);
         if (state.exists && !state.isFile) return { ok: false, error: '工程路径不是文件' };
@@ -707,6 +895,7 @@ function createProjectFileManager(options) {
 
   /** 启动恢复：只允许上次绑定且仍在授权列表的路径（或用户确认后 allowRestore 的路径）。 */
   async function restore(rawPath) {
+    if (isClosed()) return { ok: false, error: '应用正在退出，已停止恢复工程文件', code: 'SHUTDOWN' };
     if (typeof rawPath !== 'string' || !path.isAbsolute(rawPath)) return { ok: false, error: '工程路径无效', code: 'INVALID_PATH' };
     const resolved = path.resolve(rawPath);
     return enqueue(async () => {
@@ -722,7 +911,13 @@ function createProjectFileManager(options) {
       } catch {
         return { ok: false, error: '工程所在目录不存在' };
       }
-      const lock = await acquireReadLock(resolved);
+      let lock;
+      try {
+        lock = await acquireReadLock(resolved, { allowDuringShutdown: true });
+      } catch (error) {
+        if (error && error.code === 'SHUTDOWN') return { ok: false, error: error.message, code: 'SHUTDOWN' };
+        throw error;
+      }
       try {
         const state = await readDiskState(resolved);
         if (!state.exists) return { ok: false, error: '工程文件不可读', code: 'NOT_FOUND' };
@@ -742,6 +937,7 @@ function createProjectFileManager(options) {
   }
 
   function unbind(keepLastBound = false) {
+    if (isClosed()) return Promise.resolve({ ok: false, error: '应用正在退出', code: 'SHUTDOWN' });
     return enqueue(async () => {
       stopWatcher();
       boundPath = null;
@@ -757,6 +953,7 @@ function createProjectFileManager(options) {
   }
 
   async function save(rawData, expectedProjectPath) {
+    if (isClosed()) return { ok: false, error: 'SHUTDOWN', message: '应用正在退出，已停止写入工程文件' };
     if (!(rawData instanceof Uint8Array)) return { ok: false, error: 'INVALID_DATA' };
     if (rawData.byteLength === 0) return { ok: false, error: 'EMPTY' };
     if (rawData.byteLength > MAX_PROJECT_BYTES) return { ok: false, error: 'TOO_LARGE' };
@@ -776,8 +973,11 @@ function createProjectFileManager(options) {
       const expectedHash = acceptedHash;
       let lock;
       try {
-        lock = await acquireFileLock(target);
+        lock = await acquireTrackedLock(target, { allowDuringShutdown: true });
       } catch (error) {
+        if (error && error.code === 'SHUTDOWN') {
+          return { ok: false, error: 'SHUTDOWN', message: error.message };
+        }
         if (error && error.code === 'LOCKED') return { ok: false, error: 'LOCKED', message: error.message };
         if (error && ['EACCES', 'EPERM', 'EROFS', 'ENOENT'].includes(error.code)) {
           return { ok: false, error: 'READ_ONLY', message: '工程所在目录只读或不可写，无法保存' };
@@ -855,12 +1055,59 @@ function createProjectFileManager(options) {
     return lastBoundPath;
   }
 
-  function dispose() {
-    disposed = true;
+  /**
+   * 异步收尾（退出前调用）：立即停止接受新的文件操作，有界等待已入队的保存 / 绑定操作以及
+   * 所有进行中的取锁 / 持锁操作结束（各自释放旁路锁），停止 watcher，最后同步兜底释放仍归
+   * 本进程持有的锁并重置状态。
+   * boundPath 在队列排空前保持不动，避免在途保存行为异常；lastBoundPath 保留供下次启动恢复。
+   */
+  function shutdown() {
+    if (shutdownPromise) return shutdownPromise;
+    shuttingDown = true;
     stopWatcher();
-    boundPath = null;
-    acceptedHash = null;
-    observedHash = null;
+    shutdownPromise = (async () => {
+      const drained = await waitForDrain(shutdownWaitMs);
+      stopWatcher();
+      // 队列与进行中的取锁操作结束后正常应无剩余锁；对仍归本进程持有的锁做同步兜底（校验 nonce 后 unlink，并清心跳）。
+      for (const entry of [...activeLocks]) {
+        let released = false;
+        try {
+          released = entry.lock.releaseSync();
+        } catch (error) {
+          console.warn('[graphcraft] 退出时释放工程文件锁失败:', error);
+        }
+        if (released) {
+          activeLocks.delete(entry);
+        } else {
+          console.warn('[graphcraft] 退出时仍未能释放工程文件旁路锁:', entry.lock.lockPath);
+        }
+      }
+      disposed = true;
+      boundPath = null;
+      acceptedHash = null;
+      observedHash = null;
+      stagedBinds.clear();
+      bindingEpoch += 1;
+      if (!drained) {
+        console.warn(`[graphcraft] 退出收尾等待工程文件操作超时（${shutdownWaitMs}ms），已强制释放本进程持有的旁路锁`);
+        const error = new Error('退出收尾等待工程文件操作超时');
+        error.code = 'SHUTDOWN_TIMEOUT';
+        error.locksRemaining = activeLocks.size;
+        throw error;
+      }
+      if (activeLocks.size > 0) {
+        console.warn(`[graphcraft] 退出收尾仍有 ${activeLocks.size} 个工程文件旁路锁未能释放`);
+      }
+      return { ok: activeLocks.size === 0, epoch: bindingEpoch, locksRemaining: activeLocks.size };
+    })();
+    return shutdownPromise;
+  }
+
+  /** 兼容旧调用方：等价于 shutdown()，失败只记录日志不抛出。 */
+  function dispose() {
+    return shutdown().catch((error) => {
+      console.error('[graphcraft] 清理工程文件服务失败:', error);
+    });
   }
 
   loadAuthorized();
@@ -884,6 +1131,7 @@ function createProjectFileManager(options) {
     getEpoch,
     getLastBoundPath,
     dispose,
+    shutdown,
     get boundPath() { return boundPath; },
   };
 }

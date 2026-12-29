@@ -2406,10 +2406,22 @@ export default function App({
   }, []);
 
   useEffect(() => {
+    let unloadSaveInFlight = false;
     const flush = () => {
+      // 正常关闭由主进程的关闭握手（flush）保证落盘；这里只负责页面刷新 / 无握手等卸载场景：
+      // 仅在确有未落盘改动（或防抖计时器尚未触发）时尽力保存，避免握手完成后又发一次冗余写盘。
+      if (unloadSaveInFlight) return;
+      if (!autosave.hasUnsavedChanges() && !autosave.hasPendingTimer()) return;
+      unloadSaveInFlight = true;
       try {
-        autosave.saveNow();
+        void autosave
+          .saveNow()
+          .catch(() => undefined)
+          .finally(() => {
+            unloadSaveInFlight = false;
+          });
       } catch {
+        unloadSaveInFlight = false;
         // 页面退出时尽力保存。
       }
     };

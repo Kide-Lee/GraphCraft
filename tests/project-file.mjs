@@ -35,7 +35,7 @@ fs.writeFileSync(projectC, '{"name":"C"}', 'utf8');
 let manager = null;
 const external = [];
 let beforeRenameHook = null;
-function makeManager() {
+function makeManager({ shutdownWaitMs } = {}) {
   external.length = 0;
   return createProjectFileManager({
     userDataDir,
@@ -43,7 +43,19 @@ function makeManager() {
     beforeRename: async () => {
       if (beforeRenameHook) await beforeRenameHook();
     },
+    ...(shutdownWaitMs ? { shutdownWaitMs } : {}),
   });
+}
+
+/** 递归列出目录中的旁路锁与临时文件，用于收尾断言。 */
+function listArtifacts(dir) {
+  const found = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...listArtifacts(full));
+    else if (entry.name.endsWith('.tmp') || entry.name.endsWith('.graphcraft.lock')) found.push(full);
+  }
+  return found;
 }
 
 await check('B4：bind 必须携带一次性令牌；历史授权路径无令牌不能重绑', async () => {
@@ -70,7 +82,7 @@ await check('B4：bind 必须携带一次性令牌；历史授权路径无令牌
 });
 
 await check('B2/B4：新实例恢复只允许 lastBoundPath；授权缺失时 restore 拒绝，allowRestore（用户确认）后可恢复', async () => {
-  manager.dispose();
+  await manager.dispose();
   // 同 userData 新实例：authorized 与 lastBoundPath 已持久化
   manager = makeManager();
   const restored = await manager.restore(projectA);
@@ -79,7 +91,7 @@ await check('B2/B4：新实例恢复只允许 lastBoundPath；授权缺失时 re
   const notLast = await manager.restore(projectB);
   assert.equal(notLast.ok, false);
   assert.equal(notLast.code, 'NOT_LAST_BOUND');
-  manager.dispose();
+  await manager.dispose();
   // 模拟升级：删除授权文件（keep localStorage projectPath），恢复先被拒绝；用户确认 allowRestore 后可恢复
   fs.rmSync(path.join(userDataDir, 'runtime', 'authorized-files.json'), { force: true });
   manager = makeManager();
@@ -93,7 +105,7 @@ await check('B2/B4：新实例恢复只允许 lastBoundPath；授权缺失时 re
 });
 
 await check('A7/B6：保存带旁路锁 + 磁盘 hash CAS；外部新内容未被观察时返回 EXTERNAL_CONFLICT 且不覆盖', async () => {
-  manager.dispose();
+  await manager.dispose();
   manager = makeManager();
   manager.authorizePath(projectB);
   const bound = await manager.bind(projectB, manager.issueBindToken(projectB));
@@ -132,7 +144,7 @@ await check('A7/B6：保存到非当前绑定路径被拒绝（PROJECT_MISMATCH�
 
 await check('F1：in-flight 保存期间外部写入 → rename 前二次 hash 校验拒绝，外部内容不被覆盖', async () => {
   // 绑定 projectB 被拒绝？当前仍绑定 projectB（已确认正常写入）；使用独立文件 projectC 避免状态干扰
-  manager.dispose();
+  await manager.dispose();
   manager = makeManager();
   manager.authorizePath(projectC);
   const bound = await manager.bind(projectC, manager.issueBindToken(projectC));
@@ -153,7 +165,7 @@ await check('F1：in-flight 保存期间外部写入 → rename 前二次 hash �
 });
 
 await check('F3：只读目录可打开/只读，保存返回 READ_ONLY 且不改文件（仅在 OS 真正禁止写入时断言）', async () => {
-  manager?.dispose();
+  await manager?.dispose();
   const roDir = path.join(root, 'readonly-dir');
   const roProject = path.join(roDir, 'ro.json');
   const probe = path.join(roDir, '.write-probe');
@@ -195,7 +207,7 @@ await check('F3：只读目录可打开/只读，保存返回 READ_ONLY 且不�
     assert.equal(fs.readFileSync(roProject, 'utf8'), '{"name":"只读工程"}');
     assert.deepEqual(fs.readdirSync(roDir), ['ro.json'], '只读目录保存被拒后不得遗留锁或临时文件');
   } finally {
-    manager?.dispose();
+    await manager?.dispose();
     // 恢复权限各自独立 try/catch：恢复失败不得阻止删除临时目录，避免残留 readonly-dir。
     try { fs.chmodSync(roProject, projectMode || 0o644); } catch { /* 忽略 */ }
     try { fs.chmodSync(roDir, originalMode || 0o755); } catch { /* 忽略 */ }
@@ -204,7 +216,7 @@ await check('F3：只读目录可打开/只读，保存返回 READ_ONLY 且不�
 });
 
 await check('F3b：只读目标文件走确定的无锁只读回退；读取不建锁，保存返回 READ_ONLY 且无残留', async () => {
-  manager?.dispose();
+  await manager?.dispose();
   const roTargetDir = path.join(root, 'readonly-target-dir');
   const roTarget = path.join(roTargetDir, 'readonly-target.json');
   let targetMode = 0o644;
@@ -245,7 +257,7 @@ await check('F3b：只读目标文件走确定的无锁只读回退；读取不�
     assert.equal(fs.readFileSync(roTarget, 'utf8'), '{"name":"只读目标"}');
     assert.deepEqual(fs.readdirSync(roTargetDir), ['readonly-target.json'], '只读目标目录不得遗留锁或临时文件');
   } finally {
-    manager?.dispose();
+    await manager?.dispose();
     // 恢复权限失败不阻止清理临时目录，避免残留 readonly-target-dir。
     try { fs.chmodSync(roTarget, targetMode || 0o644); } catch { /* 忽略 */ }
     try { fs.rmSync(roTargetDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
@@ -253,7 +265,7 @@ await check('F3b：只读目标文件走确定的无锁只读回退；读取不�
 });
 
 await check('F3c：目录仅有只读属性但实际可写（Windows / root）应正常加锁并保存，不误判 READ_ONLY', async () => {
-  manager?.dispose();
+  await manager?.dispose();
   const attrDir = path.join(root, 'attr-readonly-dir');
   const attrFile = path.join(attrDir, 'writable.json');
   const probe = path.join(attrDir, '.write-probe');
@@ -289,14 +301,14 @@ await check('F3c：目录仅有只读属性但实际可写（Windows / root）�
     assert.equal(fs.readFileSync(attrFile, 'utf8'), '{"name":"保存成功"}');
     assert.ok(!fs.existsSync(`${attrFile}.graphcraft.lock`), '保存后应释放旁路锁');
   } finally {
-    manager?.dispose();
+    await manager?.dispose();
     try { fs.chmodSync(attrDir, dirMode || 0o755); } catch { /* 忽略 */ }
     try { fs.rmSync(attrDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
   }
 });
 
 await check('F4：两阶段绑定解析失败取消后旧绑定保持；暂存期间文件变化提交返回 STAGE_STALE', async () => {
-  manager.dispose();
+  await manager.dispose();
   manager = makeManager();
   manager.authorizePath(projectA);
   const boundA = await manager.bind(projectA, manager.issueBindToken(projectA));
@@ -332,7 +344,7 @@ await check('A5：bind/unbind 递增 epoch；unbind(keepLastBound) 保留 lastBo
   const before = manager.getEpoch();
   await manager.unbind(true);
   assert.ok(manager.getEpoch() > before, 'unbind 应递增 epoch');
-  manager.dispose();
+  await manager.dispose();
   manager = makeManager();
   const restored = await manager.restore(projectB);
   assert.equal(restored.ok, true, JSON.stringify(restored));
@@ -427,7 +439,340 @@ await check('F5：launch 临时授权不落盘；取消 / 提交失败清理，�
   assert.equal(path.resolve(finalAuth.lastBoundPath), path.resolve(launchGood));
 });
 
-manager?.dispose();
+await check('关闭收尾：shutdown 等待在途与排队保存完成并释放旁路锁；退出后拒绝新保存且无锁残留', async () => {
+  await manager?.dispose();
+  manager = makeManager();
+  manager.authorizePath(projectB);
+  let bound = await manager.bind(projectB, manager.issueBindToken(projectB));
+  assert.equal(bound.ok, true, JSON.stringify(bound));
+
+  const lockPath = `${projectB}.graphcraft.lock`;
+  const firstText = '{"name":"关闭前第一次保存"}';
+  const secondText = '{"name":"关闭前第二次保存"}';
+  let releaseRename = () => {};
+  let notifyRenameReached = () => {};
+  const renameGate = new Promise((resolve) => { releaseRename = resolve; });
+  const renameReached = new Promise((resolve) => { notifyRenameReached = resolve; });
+  let firstSave;
+  let secondSave;
+  let shutdownPromise;
+  try {
+    beforeRenameHook = async () => {
+      notifyRenameReached();
+      await renameGate;
+    };
+    firstSave = manager.save(Buffer.from(firstText, 'utf8'), projectB);
+    await renameReached;
+    assert.ok(fs.existsSync(lockPath), '在途保存应持有旁路锁');
+    secondSave = manager.save(Buffer.from(secondText, 'utf8'), projectB);
+    await Promise.resolve();
+
+    let shutdownSettled = false;
+    shutdownPromise = manager.shutdown().then(
+      (value) => { shutdownSettled = true; return value; },
+      (error) => { shutdownSettled = true; throw error; },
+    );
+    await sleep(80);
+    assert.equal(shutdownSettled, false, 'shutdown 必须等待在途 / 排队的保存完成，不能提前返回');
+    assert.ok(fs.existsSync(lockPath), '等待期间在途保存仍持有旁路锁');
+    assert.notEqual(fs.readFileSync(projectB, 'utf8'), firstText, '在途保存未放行前不得提前落盘');
+    const duringShutdown = await manager.save(Buffer.from('{"name":"退出期间不应写入"}', 'utf8'), projectB);
+    assert.equal(duringShutdown.ok, false, JSON.stringify(duringShutdown));
+    assert.equal(duringShutdown.error, 'SHUTDOWN', '退出收尾期间不接受新保存，不重新排队建锁');
+
+    releaseRename();
+    const [firstResult, secondResult] = await Promise.all([firstSave, secondSave]);
+    assert.equal(firstResult.ok, true, JSON.stringify(firstResult));
+    assert.equal(secondResult.ok, true, JSON.stringify(secondResult));
+    const shutdownResult = await shutdownPromise;
+    assert.equal(shutdownResult.ok, true, JSON.stringify(shutdownResult));
+    assert.equal(fs.readFileSync(projectB, 'utf8'), secondText, '排队中的第二次保存也必须落盘');
+    assert.ok(!fs.existsSync(lockPath), 'shutdown 完成后不得残留旁路锁');
+    assert.equal(manager.getBoundPath(), null, 'shutdown 完成后应重置绑定状态');
+
+    const afterShutdown = await manager.save(Buffer.from('{"name":"退出后不应写入"}', 'utf8'), projectB);
+    assert.equal(afterShutdown.ok, false, JSON.stringify(afterShutdown));
+    assert.equal(afterShutdown.error, 'SHUTDOWN');
+    assert.equal(fs.readFileSync(projectB, 'utf8'), secondText);
+    assert.ok(!fs.existsSync(lockPath), '被拒绝的保存不得重新创建锁文件');
+    const shutdownAgain = manager.shutdown();
+    assert.equal(shutdownAgain, manager.shutdown(), '并发 / 重复 shutdown() 应复用同一次收尾');
+    const [againA, againB] = await Promise.all([shutdownAgain, manager.shutdown()]);
+    assert.equal(againA.ok, true, JSON.stringify(againA));
+    assert.equal(againA.locksRemaining, 0);
+    assert.equal(againB.ok, true, JSON.stringify(againB));
+    assert.ok(!fs.existsSync(lockPath), '并发 / 重复调用 shutdown 必须幂等且无锁残留');
+
+    // 新实例（模拟下次启动）可正常重新获得锁并保存。
+    manager = makeManager();
+    bound = await manager.bind(projectB, manager.issueBindToken(projectB));
+    assert.equal(bound.ok, true, JSON.stringify(bound));
+    const reopened = await manager.save(Buffer.from('{"name":"重新打开后保存"}', 'utf8'), projectB);
+    assert.equal(reopened.ok, true, JSON.stringify(reopened));
+    assert.equal(fs.readFileSync(projectB, 'utf8'), '{"name":"重新打开后保存"}');
+    assert.ok(!fs.existsSync(lockPath), '正常释放后不得残留旁路锁');
+  } finally {
+    beforeRenameHook = null;
+    releaseRename();
+    await Promise.allSettled([firstSave, secondSave, shutdownPromise]);
+  }
+});
+
+await check('关闭收尾 P1-1：stageBind 等锁期间 shutdown 不提前完成，取得锁后立即释放并以 SHUTDOWN 拒绝', async () => {
+  await manager?.dispose();
+  manager = null;
+  const contendProject = path.join(root, 'shutdown-contend.json');
+  fs.writeFileSync(contendProject, '{"name":"争用前"}', 'utf8');
+  const lockPath = `${contendProject}.graphcraft.lock`;
+  let holder = null;
+  let waiter = null;
+  let releaseRename = () => {};
+  let notifyRename = () => {};
+  let holderSave;
+  let waiterStage;
+  let waiterShutdown;
+  try {
+    holder = makeManager();
+    holder.authorizePath(contendProject);
+    const holderBound = await holder.bind(contendProject, holder.issueBindToken(contendProject));
+    assert.equal(holderBound.ok, true, JSON.stringify(holderBound));
+    const renameGate = new Promise((resolve) => { releaseRename = resolve; });
+    const renameReached = new Promise((resolve) => { notifyRename = resolve; });
+    beforeRenameHook = async () => {
+      notifyRename();
+      await renameGate;
+    };
+    holderSave = holder.save(Buffer.from('{"name":"持有者保存"}', 'utf8'), contendProject);
+    await renameReached;
+    assert.ok(fs.existsSync(lockPath), '前置：持有者保存应持有旁路锁');
+
+    waiter = makeManager();
+    waiter.authorizePath(contendProject);
+    waiterStage = waiter.stageBind(contendProject, waiter.issueBindToken(contendProject));
+    await sleep(80); // 让 waiter 进入等待旁路锁状态
+    const shutdownRaw = waiter.shutdown();
+    assert.equal(shutdownRaw, waiter.shutdown(), '并发 / 重复 shutdown() 应复用同一次收尾');
+    let shutdownSettled = false;
+    waiterShutdown = shutdownRaw.then(
+      (value) => { shutdownSettled = true; return value; },
+      (error) => { shutdownSettled = true; throw error; },
+    );
+    await sleep(120);
+    assert.equal(shutdownSettled, false, 'waiter 的 shutdown 必须等待其取锁操作（pendingOps）结束，不能提前返回');
+    assert.ok(fs.existsSync(lockPath), '等待期间锁仍由 holder 持有');
+
+    releaseRename();
+    const holderResult = await holderSave;
+    assert.equal(holderResult.ok, true, JSON.stringify(holderResult));
+    const stageResult = await waiterStage;
+    assert.equal(stageResult.ok, false, JSON.stringify(stageResult));
+    assert.equal(stageResult.code, 'SHUTDOWN', '关闭开始后才取得的锁应被立即释放并拒绝');
+    const shutdownResult = await waiterShutdown;
+    assert.equal(shutdownResult.ok, true, JSON.stringify(shutdownResult));
+    assert.equal(shutdownResult.locksRemaining, 0);
+    assert.ok(!fs.existsSync(lockPath), 'shutdown 完成后不得残留旁路锁');
+    assert.equal(fs.readFileSync(contendProject, 'utf8'), '{"name":"持有者保存"}');
+  } finally {
+    beforeRenameHook = null;
+    releaseRename();
+    await Promise.allSettled([holderSave, waiterStage, waiterShutdown]);
+    await waiter?.dispose();
+    await holder?.dispose();
+  }
+});
+
+await check('关闭收尾 P1-1：readPathLocked 等锁期间 shutdown 不提前完成，取得锁后立即释放并返回 SHUTDOWN', async () => {
+  await manager?.dispose();
+  manager = null;
+  const readProject = path.join(root, 'shutdown-read.json');
+  fs.writeFileSync(readProject, '{"name":"只读争用前"}', 'utf8');
+  const lockPath = `${readProject}.graphcraft.lock`;
+  let holder = null;
+  let waiter = null;
+  let releaseRename = () => {};
+  let notifyRename = () => {};
+  let holderSave;
+  let waiterRead;
+  let waiterShutdown;
+  try {
+    holder = makeManager();
+    holder.authorizePath(readProject);
+    const holderBound = await holder.bind(readProject, holder.issueBindToken(readProject));
+    assert.equal(holderBound.ok, true, JSON.stringify(holderBound));
+    const renameGate = new Promise((resolve) => { releaseRename = resolve; });
+    const renameReached = new Promise((resolve) => { notifyRename = resolve; });
+    beforeRenameHook = async () => {
+      notifyRename();
+      await renameGate;
+    };
+    holderSave = holder.save(Buffer.from('{"name":"持有者保存"}', 'utf8'), readProject);
+    await renameReached;
+    assert.ok(fs.existsSync(lockPath), '前置：持有者保存应持有旁路锁');
+
+    waiter = makeManager();
+    waiterRead = waiter.readPathLocked(readProject);
+    await sleep(80); // 让 waiter 进入等待旁路锁状态
+    const shutdownRaw = waiter.shutdown();
+    assert.equal(shutdownRaw, waiter.shutdown(), '并发 / 重复 shutdown() 应复用同一次收尾');
+    let shutdownSettled = false;
+    waiterShutdown = shutdownRaw.then(
+      (value) => { shutdownSettled = true; return value; },
+      (error) => { shutdownSettled = true; throw error; },
+    );
+    await sleep(120);
+    assert.equal(shutdownSettled, false, 'waiter 的 shutdown 必须等待 readPathLocked 的取锁操作结束，不能提前返回');
+    assert.ok(fs.existsSync(lockPath), '等待期间锁仍由 holder 持有');
+
+    releaseRename();
+    const holderResult = await holderSave;
+    assert.equal(holderResult.ok, true, JSON.stringify(holderResult));
+    const readResult = await waiterRead;
+    assert.equal(readResult.ok, false, JSON.stringify(readResult));
+    assert.equal(readResult.code, 'SHUTDOWN', '关闭开始后才取得的锁应被立即释放并拒绝');
+    const shutdownResult = await waiterShutdown;
+    assert.equal(shutdownResult.ok, true, JSON.stringify(shutdownResult));
+    assert.equal(shutdownResult.locksRemaining, 0);
+    assert.ok(!fs.existsSync(lockPath), 'shutdown 完成后不得残留旁路锁');
+    assert.equal(fs.readFileSync(readProject, 'utf8'), '{"name":"持有者保存"}');
+  } finally {
+    beforeRenameHook = null;
+    releaseRename();
+    await Promise.allSettled([holderSave, waiterRead, waiterShutdown]);
+    await waiter?.dispose();
+    await holder?.dispose();
+  }
+});
+
+await check('关闭收尾：dispose() 在途保存场景下等待落盘并释放锁', async () => {
+  await manager?.dispose();
+  manager = null;
+  const disposeProject = path.join(root, 'shutdown-dispose.json');
+  fs.writeFileSync(disposeProject, '{"name":"dispose 前"}', 'utf8');
+  const lockPath = `${disposeProject}.graphcraft.lock`;
+  let disposeManager = null;
+  let releaseRename = () => {};
+  let notifyRename = () => {};
+  let savePromise;
+  let disposePromise;
+  try {
+    disposeManager = makeManager();
+    disposeManager.authorizePath(disposeProject);
+    const bound = await disposeManager.bind(disposeProject, disposeManager.issueBindToken(disposeProject));
+    assert.equal(bound.ok, true, JSON.stringify(bound));
+    const renameGate = new Promise((resolve) => { releaseRename = resolve; });
+    const renameReached = new Promise((resolve) => { notifyRename = resolve; });
+    beforeRenameHook = async () => {
+      notifyRename();
+      await renameGate;
+    };
+    savePromise = disposeManager.save(Buffer.from('{"name":"dispose 时保存"}', 'utf8'), disposeProject);
+    await renameReached;
+    let disposeSettled = false;
+    disposePromise = disposeManager.dispose().then(
+      (value) => { disposeSettled = true; return value; },
+      (error) => { disposeSettled = true; throw error; },
+    );
+    await sleep(80);
+    assert.equal(disposeSettled, false, 'dispose() 必须等待在途保存完成');
+    assert.ok(fs.existsSync(lockPath), '等待期间在途保存仍持有旁路锁');
+    releaseRename();
+    const saveResult = await savePromise;
+    assert.equal(saveResult.ok, true, JSON.stringify(saveResult));
+    const disposeResult = await disposePromise;
+    assert.equal(disposeResult.ok, true, JSON.stringify(disposeResult));
+    assert.equal(disposeResult.locksRemaining, 0);
+    assert.equal(fs.readFileSync(disposeProject, 'utf8'), '{"name":"dispose 时保存"}');
+    assert.ok(!fs.existsSync(lockPath), 'dispose() 完成后不得残留旁路锁');
+  } finally {
+    beforeRenameHook = null;
+    releaseRename();
+    await Promise.allSettled([savePromise, disposePromise]);
+    await disposeManager?.dispose();
+  }
+});
+
+await check('关闭收尾 P1-2/P1-3：超时强制释放后，迟到的旧保存 release 不得误删新持有者的锁', async () => {
+  await manager?.dispose();
+  manager = null;
+  const timeoutProject = path.join(root, 'shutdown-timeout.json');
+  fs.writeFileSync(timeoutProject, '{"name":"超时前"}', 'utf8');
+  const lockPath = `${timeoutProject}.graphcraft.lock`;
+  let oldManager = null;
+  let freshManager = null;
+  let releaseOld = () => {};
+  let notifyOld = () => {};
+  let releaseFresh = () => {};
+  let notifyFresh = () => {};
+  let oldSave;
+  let freshSave;
+  try {
+    oldManager = makeManager({ shutdownWaitMs: 80 });
+    oldManager.authorizePath(timeoutProject);
+    const oldBound = await oldManager.bind(timeoutProject, oldManager.issueBindToken(timeoutProject));
+    assert.equal(oldBound.ok, true, JSON.stringify(oldBound));
+    const oldGate = new Promise((resolve) => { releaseOld = resolve; });
+    const oldReached = new Promise((resolve) => { notifyOld = resolve; });
+    beforeRenameHook = async () => {
+      notifyOld();
+      await oldGate;
+    };
+    oldSave = oldManager.save(Buffer.from('{"name":"超时旧保存"}', 'utf8'), timeoutProject);
+    await oldReached;
+    assert.ok(fs.existsSync(lockPath), '前置：旧保存应持有旁路锁');
+
+    const oldShutdownExited = await oldManager.shutdown().then(
+      () => ({ rejected: false }),
+      (error) => ({ rejected: true, error }),
+    );
+    assert.equal(oldShutdownExited.rejected, true, '超时后 shutdown 应以错误结束而不是假装成功');
+    assert.equal(oldShutdownExited.error.code, 'SHUTDOWN_TIMEOUT');
+    assert.ok(!fs.existsSync(lockPath), '超时后应同步兜底移除本进程持有的锁');
+
+    // 旧保存仍卡在自己的 rename gate（其锁对象已被强制释放）；此时新 manager 在旧保存尚未结束时取得同一路径的新锁。
+    const freshGate = new Promise((resolve) => { releaseFresh = resolve; });
+    const freshReached = new Promise((resolve) => { notifyFresh = resolve; });
+    beforeRenameHook = async () => {
+      notifyFresh();
+      await freshGate;
+    };
+    freshManager = makeManager();
+    freshManager.authorizePath(timeoutProject);
+    const freshBound = await freshManager.bind(timeoutProject, freshManager.issueBindToken(timeoutProject));
+    assert.equal(freshBound.ok, true, JSON.stringify(freshBound));
+    freshSave = freshManager.save(Buffer.from('{"name":"新持有者保存"}', 'utf8'), timeoutProject);
+    await freshReached;
+    assert.ok(fs.existsSync(lockPath), '新持有者应持有新的锁');
+    const freshLock = fs.readFileSync(lockPath, 'utf8');
+
+    // 放行旧保存：它完成 rename 后执行迟到的异步 release；旧 release 发现已被强制释放，不得触碰新锁。
+    releaseOld();
+    const oldResult = await oldSave;
+    assert.equal(oldResult.ok, true, JSON.stringify(oldResult));
+    assert.equal(fs.existsSync(lockPath), true, '旧保存迟到的 release 不得删除新持有者的锁');
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), freshLock, '新持有者的锁内容必须保持不变');
+
+    // 放行新保存：磁盘已被旧保存改名，rename 前 CAS 拒绝覆盖并正常释放新锁，最终无锁残留。
+    releaseFresh();
+    const freshResult = await freshSave;
+    assert.equal(freshResult.ok, false, JSON.stringify(freshResult));
+    assert.equal(freshResult.error, 'EXTERNAL_CONFLICT');
+    assert.ok(!fs.existsSync(lockPath), '新持有者释放后不得残留旁路锁');
+    assert.equal(fs.readFileSync(timeoutProject, 'utf8'), '{"name":"超时旧保存"}');
+  } finally {
+    beforeRenameHook = null;
+    releaseOld();
+    releaseFresh();
+    await Promise.allSettled([oldSave, freshSave]);
+    await freshManager?.dispose();
+  }
+});
+
+await check('关闭收尾：所有用例结束后工作目录无 *.graphcraft.lock 与 *.tmp 残留', async () => {
+  await manager?.dispose();
+  const leftovers = listArtifacts(root);
+  assert.deepEqual(leftovers, [], `不应残留锁或临时文件：${leftovers.join(', ')}`);
+});
+
 fs.rmSync(root, { recursive: true, force: true });
 const failed = results.filter((item) => !item.ok);
 console.log(`\nproject-file: ${results.length - failed.length}/${results.length} 通过`);

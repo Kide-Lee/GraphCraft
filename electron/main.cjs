@@ -85,6 +85,9 @@ const CLOSE_FLUSH_TIMEOUT_MS = 12000;
 let allowWindowClose = false;
 let closeFlushInFlight = false;
 let restoreUsed = false;
+/** will-quit 异步收尾状态：inFlight 防止重复进入，done 让收尾后的第二次 will-quit 放行。 */
+let quitCleanupInFlight = false;
+let quitCleanupDone = false;
 
 /** 只通知渲染层「有待取启动工程」，不携带路径；渲染层必须再经 take-launch-project 授权取回。 */
 function notifyLaunchProjectAvailable() {
@@ -976,12 +979,25 @@ if (!app.requestSingleInstanceLock({ launchFile: initialLaunchFile })) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  app.on('will-quit', () => {
+  // 退出前阻止默认退出一次：等待主进程已接受的保存操作排空并释放旁路锁后再真正退出，
+  // 避免进程在 finally 释放 <file>.graphcraft.lock 之前结束而留下锁文件。
+  app.on('will-quit', (event) => {
+    // 无条件停止 CLI 控制通道：等待退出期间 macOS activate / 第二实例可能重新启动它，第二次 will-quit 也要再停。
     stopCliBridge();
-    try {
-      projectFiles?.dispose();
-    } catch (error) {
-      console.error('[graphcraft] 清理工程文件服务失败:', error);
-    }
+    if (quitCleanupDone) return;
+    event.preventDefault();
+    if (quitCleanupInFlight) return;
+    quitCleanupInFlight = true;
+    void (async () => {
+      try {
+        await projectFiles?.shutdown();
+      } catch (error) {
+        console.error('[graphcraft] 退出前收尾工程文件服务失败:', error);
+      } finally {
+        quitCleanupInFlight = false;
+        quitCleanupDone = true;
+        app.quit();
+      }
+    })();
   });
 }
