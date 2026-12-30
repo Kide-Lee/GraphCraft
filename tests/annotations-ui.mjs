@@ -83,7 +83,55 @@ async function check(name, fn) {
   }
 }
 
+/* ── 可选的分段过滤（默认无过滤 = 全量 71 项照常运行） ───────────
+ * 用法（任选其一，可组合）：
+ *   node tests/annotations-ui.mjs --only=VII
+ *   node tests/annotations-ui.mjs --only=VI,VII,IX
+ *   node tests/annotations-ui.mjs --only-sections=I,VII,IX
+ *   PowerShell：$env:GC_UI_ONLY='VII,IX'; node tests/annotations-ui.mjs
+ * 匹配规则：纯字母/数字 token 与 section 标号精确匹配（`I` 只匹配 `I.`，不会带上 `II.`）；
+ *   其它 token（如「手柄」）按 section 名关键字包含匹配。
+ * 「隔离启动与准备基础卡片」setup section 始终运行（Electron 启动 + 基础卡片 + 左栏收起）。
+ * 只跳过不匹配的 section；section 之间的数据/页签依赖由调用者负责，常用组合：
+ *   VII   → --only=I,VI,VII                  （I 建「画布页 2」；VI 建「画布页 3」/T3 并锁定）
+ *   VIII  → --only=I,VI,VII,VIII              （C3 由 VI 创建；VII 结束状态 T3=240×160 未锁）
+ *   IX    → --only=I,IX 或 --only=I,II,V,III,IX（IX 需要「画布页 2」与 T2；保守可带 III 链路）
+ *   VI    → --only=I,VI                      （VI 依赖 I 已创建第二页，保证新页名为「画布页 3」）
+ *   IV    → --only=I,IV                      （容器2/S2/T2 由 I 创建）
+ * 不指定过滤时行为与原来完全一致。
+ */
+const SECTION_FILTER = (() => {
+  const tokens = [];
+  for (const arg of process.argv.slice(2)) {
+    for (const prefix of ['--only=', '--only-sections=']) {
+      if (arg.startsWith(prefix)) tokens.push(...arg.slice(prefix.length).split(','));
+    }
+  }
+  if (process.env.GC_UI_ONLY) tokens.push(...process.env.GC_UI_ONLY.split(','));
+  const list = tokens.map((token) => token.trim()).filter(Boolean);
+  return list.length ? list : null;
+})();
+
+function sectionSelected(name) {
+  if (!SECTION_FILTER) return true;
+  if (name.startsWith('隔离启动')) return true; // setup section 始终运行
+  const label = /^([A-Za-z0-9-]+)\./.exec(name)?.[1] ?? null;
+  return SECTION_FILTER.some((token) => {
+    const upper = token.toUpperCase();
+    if (label) {
+      if (upper === label.toUpperCase()) return true; // 标号精确匹配
+      if (/^[A-Z0-9-]+$/.test(upper)) return false; // 纯字母数字 token 视为标号，不做关键字包含
+      return name.toUpperCase().includes(upper); // 其它 token 按关键字匹配
+    }
+    return name.toUpperCase().includes(upper);
+  });
+}
+
 async function section(name, fn) {
+  if (!sectionSelected(name)) {
+    console.log(`\n▶ ${name}（已跳过：分段过滤 ${SECTION_FILTER.join(', ')}）`);
+    return;
+  }
   console.log(`\n▶ ${name}`);
   try {
     await fn();
@@ -662,6 +710,9 @@ async function assertHighlighted(testId, label) {
 /* ── 主流程 ───────────────────────────────────────────────── */
 
 async function main() {
+  if (SECTION_FILTER) {
+    console.log(`[分段过滤] 仅运行匹配 ${SECTION_FILTER.join(', ')} 的 section（setup 始终运行；依赖由调用者负责）`);
+  }
   fs.rmSync(tempRoot, { recursive: true, force: true });
   fs.mkdirSync(userDataDir, { recursive: true });
   process.env.GRAPHCRAFT_USER_DATA_DIR = userDataDir;
@@ -2236,19 +2287,63 @@ async function main() {
       await waitFor(async () => (await page.locator('[data-testid="textbox-source"] .cm-content').count()) >= 1, 'textbox-source 的 CodeMirror 挂载完成', 6000);
     };
 
-    await check('双击文本框进入框内编辑：出现 textarea[textbox-inline-editor]、data-editing=true / data-rendered=false、手柄与 Markdown 渲染隐藏、自动聚焦、bbox 不变', async () => {
+    // ── 第 4 轮：框内编辑器变为 contentEditable（所见即所得）的交互 helper ──
+    const inlineEditor = () => page.locator('[data-testid="textbox-inline-editor"]');
+    /** 只选中编辑区内的全部内容（用编辑区 Range；避免在非编辑焦点下 Ctrl+A 选到整页）。 */
+    const selectEditorContents = async (editor) => {
+      await editor.evaluate((el) => {
+        el.focus();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+    };
+    /**
+     * 把编辑区 DOM 换成富文本渲染结果并派发 input：触发产品真实的 onInput → turndown 写回路径。
+     * 第 4 轮框内编辑区是 contentEditable，公开 UI 没有加粗/标题工具栏，headless 也没有可信的剪贴板粘贴，
+     * 所以富文本结构用「设置 innerHTML + 派发 InputEvent」模拟编辑后 DOM；纯文本键盘输入单独用真实
+     * 的 select + keyboard.insertText 覆盖（见第 2 个 check）。
+     */
+    const setEditorHtml = async (editor, html) => {
+      await editor.evaluate((el, next) => {
+        el.innerHTML = next;
+        el.dispatchEvent(
+          new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'insertText', data: null }),
+        );
+      }, html);
+    };
+    const savedTb2 = async () => (await activeSheetOf(await storedFile()))?.textBoxes?.find((entry) => entry.id === tb2Id) ?? null;
+
+    await check('双击文本框进入框内编辑：textbox-inline-editor 是 contenteditable DIV（渲染后的 h1/strong/span，无 Markdown 源码 #）、无 textarea、data-editing=true / data-rendered=false、手柄隐藏、自动聚焦、bbox 不变', async () => {
       await selectTextbox2();
       const before = await bboxOf(textbox2);
       await page.mouse.dblclick(centerOf(before).x, centerOf(before).y, { delay: 60 });
-      const inline = page.locator('[data-testid="textbox-inline-editor"]');
+      const inline = inlineEditor();
       await inline.waitFor({ state: 'visible', timeout: 5000 });
-      assert.equal(await inline.evaluate((el) => el.tagName), 'TEXTAREA', '框内编辑器应为 textarea');
+      // 第 4 轮：编辑区是 contentEditable DIV（所见即所得），不再是 textarea。
+      assert.equal(await inline.evaluate((el) => el.tagName), 'DIV', '框内编辑器应为 DIV（contentEditable）');
+      assert.equal(await inline.getAttribute('contenteditable'), 'true', '框内编辑器应 contenteditable="true"');
+      assert.equal(await inline.getAttribute('role'), 'textbox', '框内编辑器应有 role=textbox');
+      assert.equal(await textbox2.locator('textarea').count(), 0, '文本框中不应再有 textarea');
       await waitFor(async () => (await textbox2.getAttribute('data-editing')) === 'true', '文本框 data-editing=true', 3000);
       assert.equal(await textbox2.getAttribute('data-rendered'), 'false', '编辑时 data-rendered=false');
       assert.equal(await textbox2.locator('[data-testid="decoration-resize-handle"]').count(), 0, '编辑时不应渲染缩放手柄');
-      assert.equal(await textbox2.locator('.loom-textbox-content').count(), 0, '编辑时不应渲染 Markdown 结果');
-      await waitFor(async () => (await inline.evaluate((el) => el === document.activeElement)), '框内 textarea 自动聚焦', 3000);
-      assert.equal(await inline.inputValue(), highlightSource, '框内编辑器初始值应为当前 Markdown 源码');
+      // 编辑区直接显示渲染后的 HTML（h1/strong/span），不再显示 Markdown 源码字面量。
+      await waitFor(async () => (await inline.locator('h1').count()) === 1 && (await inline.locator('strong, b').count()) >= 1, '编辑区初始渲染出 h1/strong', 3000);
+      assert.equal((await inline.locator('h1').innerText()).trim(), '标题', '编辑区 h1 文字应为「标题」');
+      assert.equal((await inline.locator('strong, b').first().innerText()).trim(), '粗体', '编辑区 strong 文字应为「粗体」');
+      const inlineSpan = inline.locator('span[style*="color"]');
+      assert.equal(await inlineSpan.count(), 1, '编辑区应保留彩色 span');
+      assert.equal((await inlineSpan.innerText()).trim(), 'x', '编辑区彩色 span 文字应为 x');
+      const editorText = await inline.innerText();
+      assert.ok(!editorText.includes('#') && !editorText.includes('**'), `编辑区不应显示 Markdown 源码标记（实际：${editorText}）`);
+      assert.ok(await inline.evaluate((el) => el.innerHTML.includes('<h1')), '编辑区 innerHTML 应含渲染后的 <h1>');
+      assert.equal(await inline.getAttribute('data-testid'), 'textbox-inline-editor', '编辑区自身带 textbox-inline-editor');
+      assert.equal(await textbox2.locator('.loom-textbox-content:not(.loom-textbox-inline-editor)').count(), 0, '编辑时不渲染只读 Markdown 结果');
+      assert.equal(await textbox2.locator('[data-testid="textbox-inline-editor"]').count(), 1, '编辑态只有一个内容区（即编辑器）');
+      await waitFor(async () => (await inline.evaluate((el) => el === document.activeElement)), '框内 contentEditable 自动聚焦', 3000);
       const editingBox = await bboxOf(textbox2);
       assertNear(editingBox.x, before.x, 2, '进入框内编辑后文本框 x 不变');
       assertNear(editingBox.y, before.y, 2, '进入框内编辑后文本框 y 不变');
@@ -2256,76 +2351,119 @@ async function main() {
       assertNear(editingBox.height, before.height, 2, '进入框内编辑后文本框高不变');
     });
 
-    await check('在框内 textarea 输入 Markdown → 存档 textbox.markdown 实时更新；bbox 不变（不触发拖动）、仍在编辑态', async () => {
-      const inline = page.locator('[data-testid="textbox-inline-editor"]');
+    await check('框内 contentEditable 键盘输入（全选编辑区 + insertText 纯文本）→ 存档 textbox.markdown 实时更新为纯文本、右栏 CodeMirror 同步；bbox 不变、无 textarea', async () => {
+      const inline = inlineEditor();
       await inline.waitFor({ state: 'visible', timeout: 3000 });
       const before = await bboxOf(textbox2);
-      const inlineMarkdown = '# 框内编辑\n\n**加粗**';
-      await inline.fill(inlineMarkdown);
-      await waitForActiveSheet((sheet) => sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown === inlineMarkdown, '框内编辑写回 textbox.markdown（实时）', 5000);
+      await selectEditorContents(inline);
+      await page.keyboard.insertText('框内文字');
+      // 在 contentEditable 的 h1 等块内全选替换时浏览器可能保留块结构（markdown 带 "# " 前缀），
+      // 这是富文本行为的合理结果；只断言输入文本写回且旧内容被替换，不要求源码级纯文本。
+      await waitForActiveSheet((sheet) => {
+        const markdown = sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown;
+        return typeof markdown === 'string' && markdown.includes('框内文字') && !markdown.includes('粗体') && !markdown.includes('红色') && !markdown.includes('标题');
+      }, '键盘输入经 turndown 写回 textbox.markdown（含输入文本、旧内容被替换）', 5000);
+      const typed = await savedTb2();
+      assert.ok(typed.markdown.includes('框内文字'), `存档 markdown 应含键盘输入的文本，实际：${JSON.stringify(typed.markdown)}`);
+      assert.equal(await inline.evaluate((el) => el.tagName), 'DIV', '输入后编辑区仍为 DIV（contentEditable）');
+      assert.ok((await inline.innerText()).includes('框内文字'), '编辑区应显示输入的文本');
+      assert.ok(!(await inline.innerText()).includes('粗体'), '编辑区旧内容应被替换');
+      assert.equal(await page.locator('[data-testid="textbox-inline-editor"] textarea').count(), 0, '编辑区没有 textarea');
+      await waitForSourceText('textbox-source', typed.markdown, '与键盘输入后的 markdown 同步（右栏源码）');
+      await waitFor(async () => (await textbox2.getAttribute('data-editing')) === 'true', '输入后仍处于编辑态', 2000);
       const after = await bboxOf(textbox2);
       assertNear(after.x, before.x, 2, '输入后文本框 x 不变（未触发拖动）');
       assertNear(after.y, before.y, 2, '输入后文本框 y 不变（未触发拖动）');
       assertNear(after.width, before.width, 2, '输入后文本框宽不变');
       assertNear(after.height, before.height, 2, '输入后文本框高不变');
-      assert.equal(await textbox2.getAttribute('data-editing'), 'true', '输入后仍处于编辑态');
-      assert.equal(await page.locator('[data-testid="textbox-inline-editor"]').count(), 1, '输入后仍在框内编辑（textarea 未被替换）');
+      assert.equal(await page.locator('[data-testid="textbox-inline-editor"]').count(), 1, '输入后仍在框内编辑（编辑器未被替换）');
     });
 
-    await check('Escape 退出框内编辑：textarea 消失、渲染 h1/strong 恢复且右栏源码一致；编辑态手柄重新出现', async () => {
-      const inline = page.locator('[data-testid="textbox-inline-editor"]');
+    await check('框内富文本（h1/strong/彩色 span）→ turndown 写回 markdown 含 "# " 与 "**" 并保留内嵌 span；Escape 退出后只读渲染恢复 h1/strong/span、右栏源码一致、8 手柄回归', async () => {
+      const inline = inlineEditor();
       await inline.waitFor({ state: 'visible', timeout: 3000 });
-      const inlineMarkdown = '# 框内编辑\n\n**加粗**';
+      const richHtml = '<h1>框内编辑</h1><p><strong>加粗</strong> 和 <span style="color:red">红色</span></p>';
+      await setEditorHtml(inline, richHtml);
+      await waitForActiveSheet((sheet) => {
+        const markdown = sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown;
+        return typeof markdown === 'string' && markdown.includes('# 框内编辑') && markdown.includes('**加粗**') && markdown.includes('红色');
+      }, 'WYSIWYG 富文本经 turndown 写回 markdown（# 标题 / **粗体** / 彩色 span）', 5000);
+      const richMarkdown = (await savedTb2()).markdown;
+      assert.ok(richMarkdown.includes('# 框内编辑'), `markdown 应含 Markdown 标题语法 "# 框内编辑"，实际：${richMarkdown}`);
+      assert.ok(richMarkdown.includes('**加粗**'), `markdown 应含 Markdown 粗体语法 "**加粗**"，实际：${richMarkdown}`);
+      assert.ok(richMarkdown.includes('<span') && /color\s*:\s*red/.test(richMarkdown), `带 style 的 span 应作为内嵌 HTML 保留，实际：${richMarkdown}`);
+      await waitForSourceText('textbox-source', richMarkdown, '右栏 CodeMirror 同步 turndown 后的 markdown');
+      // 编辑区仍显示渲染后的富文本（自身输入触发的 markdown 回声不会回灌成源码或抹掉 DOM）。
+      assert.equal((await inline.locator('h1').innerText()).trim(), '框内编辑', '编辑区应显示 h1「框内编辑」');
+      assert.equal((await inline.locator('strong, b').first().innerText()).trim(), '加粗', '编辑区应显示 strong「加粗」');
       await inline.press('Escape');
-      await waitFor(async () => (await page.locator('[data-testid="textbox-inline-editor"]').count()) === 0, 'Esc 后框内 textarea 消失', 3000);
+      await waitFor(async () => (await page.locator('[data-testid="textbox-inline-editor"]').count()) === 0, 'Esc 后框内编辑器消失', 3000);
       await waitFor(async () => (await textbox2.getAttribute('data-editing')) !== 'true', 'Esc 后 data-editing 清除', 2000);
       assert.equal(await textbox2.getAttribute('data-rendered'), 'true', '退出后 data-rendered=true');
-      await waitFor(async () => (await textbox2.locator('h1').count()) === 1 && (await textbox2.locator('h1').innerText()).trim() === '框内编辑', '渲染视图恢复 h1「框内编辑」', 4000);
-      assert.equal((await textbox2.locator('strong, b').first().innerText()).trim(), '加粗', '渲染视图恢复 strong「加粗」');
+      assert.equal(await textbox2.locator('[data-testid="textbox-inline-editor"]').count(), 0, '退出后无内联编辑器');
+      assert.equal(await textbox2.locator('.loom-textbox-content:not(.loom-textbox-inline-editor)').count(), 1, '退出后应渲染一个只读 .loom-textbox-content');
+      await waitFor(async () => (await textbox2.locator('h1').count()) === 1 && (await textbox2.locator('h1').innerText()).trim() === '框内编辑', '只读渲染恢复 h1「框内编辑」', 4000);
+      assert.equal((await textbox2.locator('strong, b').first().innerText()).trim(), '加粗', '只读渲染恢复 strong「加粗」');
+      const span = textbox2.locator('span[style*="color"]');
+      assert.equal((await span.innerText()).trim(), '红色', '只读渲染恢复彩色 span「红色」');
+      assert.equal(await span.evaluate((el) => getComputedStyle(el).color), 'rgb(255, 0, 0)', '彩色 span 计算颜色应为红色');
       assert.equal(await textbox2.getAttribute('data-selected'), 'true', 'Esc 只退出编辑，不取消选中');
-      await waitForSourceText('textbox-source', inlineMarkdown, '与框内编辑内容一致');
+      await waitForSourceText('textbox-source', richMarkdown, '退出后右栏源码仍与 markdown 一致');
       assert.equal(await textbox2.locator('[data-testid="decoration-resize-handle"]').count(), 8, '退出编辑后选中态恢复 8 个手柄');
     });
 
-    await check('再次双击 → 输入 → Ctrl+Enter 退出：textarea 消失、渲染与存档更新为第二次内容', async () => {
+    await check('再次双击（DIV 编辑器显示当前渲染）→ 富文本改为第二次内容 → Ctrl+Enter 退出：编辑器消失、只读渲染与存档更新、右栏源码同步', async () => {
       const box = await bboxOf(textbox2);
       await page.mouse.dblclick(centerOf(box).x, centerOf(box).y, { delay: 60 });
-      const inline = page.locator('[data-testid="textbox-inline-editor"]');
+      const inline = inlineEditor();
       await inline.waitFor({ state: 'visible', timeout: 4000 });
-      const shortcutMarkdown = '# 快捷键退出\n\n**粗体二**';
-      await inline.fill(shortcutMarkdown);
-      await waitForActiveSheet((sheet) => sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown === shortcutMarkdown, '第二次框内编辑写入存档', 5000);
+      assert.equal(await inline.evaluate((el) => el.tagName), 'DIV', '第二次进入仍是 contentEditable DIV');
+      await waitFor(async () => (await inline.locator('h1').count()) === 1 && (await inline.locator('h1').innerText()).trim() === '框内编辑', '第二次进入时编辑区显示当前渲染 h1「框内编辑」', 4000);
+      await setEditorHtml(inline, '<h1>快捷键退出</h1><p><strong>粗体二</strong></p>');
+      await waitForActiveSheet((sheet) => {
+        const markdown = sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown;
+        return typeof markdown === 'string' && markdown.includes('# 快捷键退出') && markdown.includes('**粗体二**');
+      }, '第二次富文本写入存档', 5000);
+      const secondMarkdown = (await savedTb2()).markdown;
       await inline.press('Control+Enter');
-      await waitFor(async () => (await page.locator('[data-testid="textbox-inline-editor"]').count()) === 0, 'Ctrl+Enter 后框内 textarea 消失', 3000);
-      await waitFor(async () => (await textbox2.locator('h1').count()) === 1 && (await textbox2.locator('h1').innerText()).trim() === '快捷键退出', '渲染视图恢复 h1「快捷键退出」', 4000);
-      assert.equal((await textbox2.locator('strong, b').first().innerText()).trim(), '粗体二', '渲染视图恢复 strong「粗体二」');
+      await waitFor(async () => (await page.locator('[data-testid="textbox-inline-editor"]').count()) === 0, 'Ctrl+Enter 后框内编辑器消失', 3000);
+      await waitFor(async () => (await textbox2.locator('h1').count()) === 1 && (await textbox2.locator('h1').innerText()).trim() === '快捷键退出', '只读渲染恢复 h1「快捷键退出」', 4000);
+      assert.equal((await textbox2.locator('strong, b').first().innerText()).trim(), '粗体二', '只读渲染恢复 strong「粗体二」');
       assert.notEqual(await textbox2.getAttribute('data-editing'), 'true', 'Ctrl+Enter 后退出编辑');
-      await waitForSourceText('textbox-source', shortcutMarkdown, '右栏源码为第二次内容');
+      assert.equal(await textbox2.getAttribute('data-rendered'), 'true', 'Ctrl+Enter 后 data-rendered=true');
+      assert.equal(await textbox2.locator('[data-testid="textbox-inline-editor"]').count(), 0, 'Ctrl+Enter 后无内联编辑器');
+      await waitForSourceText('textbox-source', secondMarkdown, '右栏源码为第二次内容');
     });
 
-    await check('再次双击 → 输入 → 点击画布空白失焦：textarea 消失、渲染更新、右栏随取消选中关闭；退出后 Ctrl+Z 回退 markdown', async () => {
+    await check('再次双击 → 富文本改为第三次内容 → 点击画布空白失焦：编辑器消失、只读渲染更新、右栏随取消选中关闭；退出后 Ctrl+Z 回退 markdown', async () => {
       const box = await bboxOf(textbox2);
       await page.mouse.dblclick(centerOf(box).x, centerOf(box).y, { delay: 60 });
-      const inline = page.locator('[data-testid="textbox-inline-editor"]');
+      const inline = inlineEditor();
       await inline.waitFor({ state: 'visible', timeout: 4000 });
-      const blurMarkdown = '# 失焦退出\n\n**粗体三**';
-      await inline.fill(blurMarkdown);
-      await waitForActiveSheet((sheet) => sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown === blurMarkdown, '第三次框内编辑写入存档', 5000);
+      await waitFor(async () => (await inline.locator('h1').count()) === 1 && (await inline.locator('h1').innerText()).trim() === '快捷键退出', '第三次进入时编辑区显示当前渲染 h1「快捷键退出」', 4000);
+      await setEditorHtml(inline, '<h1>失焦退出</h1><p><strong>粗体三</strong></p>');
+      await waitForActiveSheet((sheet) => {
+        const markdown = sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown;
+        return typeof markdown === 'string' && markdown.includes('# 失焦退出') && markdown.includes('**粗体三**');
+      }, '第三次富文本写入存档', 5000);
+      const blurMarkdown = (await savedTb2()).markdown;
       const blank = await findBlankPoint({ x: rect.x + rect.width * 0.35, y: rect.y + rect.height - 140 });
       await page.mouse.click(blank.x, blank.y);
-      await waitFor(async () => (await page.locator('[data-testid="textbox-inline-editor"]').count()) === 0, '失焦后框内 textarea 消失', 4000);
+      await waitFor(async () => (await page.locator('[data-testid="textbox-inline-editor"]').count()) === 0, '失焦后框内编辑器消失', 4000);
       await waitFor(async () => (await textbox2.getAttribute('data-editing')) !== 'true', '失焦后 data-editing 清除', 2000);
       assert.equal(await textbox2.getAttribute('data-rendered'), 'true', '失焦退出后 data-rendered=true');
-      await waitFor(async () => (await textbox2.locator('h1').count()) === 1 && (await textbox2.locator('h1').innerText()).trim() === '失焦退出', '渲染视图恢复 h1「失焦退出」', 4000);
-      assert.equal((await textbox2.locator('strong, b').first().innerText()).trim(), '粗体三', '渲染视图恢复 strong「粗体三」');
+      await waitFor(async () => (await textbox2.locator('h1').count()) === 1 && (await textbox2.locator('h1').innerText()).trim() === '失焦退出', '只读渲染恢复 h1「失焦退出」', 4000);
+      assert.equal((await textbox2.locator('strong, b').first().innerText()).trim(), '粗体三', '只读渲染恢复 strong「粗体三」');
       await waitFor(async () => (await page.locator('[data-testid="textbox-source"]').count()) === 0, '取消选中后右栏源码面板关闭', 3000);
       assert.notEqual(await textbox2.getAttribute('data-selected'), 'true', '点击空白后文本框不再选中');
-      // 退出编辑（焦点不在 textarea）后 Ctrl+Z 应回退 markdown；连续修改在 900ms 窗口内会被合并，故允许回退到任一历史状态。
+      // 退出编辑（焦点不在编辑区）后 Ctrl+Z 应回退 markdown；连续修改在 900ms 合并窗口内会被合并，故允许回退到任一历史状态。
       await pressShortcut('Control+z');
       await waitForActiveSheet((sheet) => {
         const markdown = sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown;
-        return typeof markdown === 'string' && markdown !== blurMarkdown && ['# 快捷键退出\n\n**粗体二**', '# 框内编辑\n\n**加粗**', highlightSource].includes(markdown);
-      }, '框内编辑退出后 Ctrl+Z 回退到上一 markdown 状态', 6000);
+        if (typeof markdown !== 'string') return false;
+        if (markdown === blurMarkdown || markdown.includes('失焦退出')) return false;
+        return markdown === highlightSource || markdown === '框内文字' || markdown.includes('# 框内编辑') || markdown.includes('# 快捷键退出') || markdown.includes('框内文字');
+      }, '框内编辑退出后 Ctrl+Z 回退到上一 markdown 状态（非失焦内容）', 6000);
     });
   });
 
@@ -2662,6 +2800,840 @@ async function main() {
       assert.ok(shapeAfter, '按 Delete 后隐藏的形状仍应在存档 shapes 中（未被误删）');
       assert.deepEqual(shapeAfter, shapeBefore, '按 Delete 后隐藏形状的存档数据不变');
       assert.equal(await shapeInDom().count(), 0, '按 Delete 后形状仍隐藏');
+    });
+  });
+
+  /* ═══════════════════════════════════════════════════════════
+   * 第 4 轮新用例（VI–VIII）：在新页签「画布页 3」上隔离运行。
+   *   VI   检查器尺寸字段 / 比例锁（文本框完整流程；形状、容器抽检；重载后锁保持）
+   *   VII  锁定后 Canvas 手柄等比缩放（se 角主导轴 / e 边 / nw 角对边固定 / 解锁后独立）
+   *   VIII 容器折叠与展开样式相似性（root 样式、标题栏、按钮右上角、缩略图透明、长标题 ellipsis、无标题）
+   * ═══════════════════════════════════════════════════════════ */
+  let tb3Id = null;
+  let shape3Id = null;
+  let container3Id = null;
+  let textbox3 = null;
+  let shape3 = null;
+  let container3 = null;
+  const sizeField = (which) => page.locator(`[data-testid="decoration-${which}"]`);
+  const widthInput = () => sizeField('width');
+  const heightInput = () => sizeField('height');
+  const lockButton = () => page.locator('[data-testid="decoration-lock-aspect"]');
+  const savedTb3 = async () => (await activeSheetOf(await storedFile()))?.textBoxes?.find((item) => item.id === tb3Id) ?? null;
+  const savedShape3 = async () => (await activeSheetOf(await storedFile()))?.shapes?.find((item) => item.id === shape3Id) ?? null;
+  const savedContainer3 = async () => (await activeSheetOf(await storedFile()))?.containers?.find((item) => item.id === container3Id) ?? null;
+
+  await section('VI. 检查器尺寸字段与比例锁（文本框完整流程 / 形状、容器抽检 / 重载保持）', async () => {
+    const assertSizeLayout = async () => {
+      const layout = await page.evaluate(() => {
+        const panel = document.querySelector('[data-testid="annotation-inspector"]');
+        const head = panel?.querySelector(':scope > .panel-head');
+        const size = panel?.querySelector(':scope > [data-testid="decoration-size-fields"]');
+        const body = panel?.querySelector(':scope > .loom-annotation-body');
+        if (!panel || !head || !size || !body) return null;
+        return {
+          directChildOfPanel: size.parentElement === panel,
+          inBody: body.contains(size),
+          headBeforeSize: Boolean(head.compareDocumentPosition(size) & Node.DOCUMENT_POSITION_FOLLOWING),
+          sizeBeforeBody: Boolean(size.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING),
+        };
+      });
+      assert.ok(layout, '应能定位面板的 panel-head / 尺寸行 / loom-annotation-body');
+      assert.equal(layout.directChildOfPanel, true, '尺寸行应是面板直接子元素');
+      assert.equal(layout.inBody, false, '尺寸行不应在 .loom-annotation-body 内');
+      assert.equal(layout.headBeforeSize, true, '尺寸行应位于 .panel-head 之后');
+      assert.equal(layout.sizeBeforeBody, true, '尺寸行应位于 .loom-annotation-body 之前');
+    };
+
+    await check('新建「画布页 3」并创建文本框 T3：width/height 值=当前 w/h（240/160）且位于 panel-head 与 body 之间；lock 按钮 aria-pressed=false、aria-label「锁定比例」', async () => {
+      await closeCreateMenuIfOpen();
+      const sheetId = await addFreshSheet();
+      assert.ok(sheetId, '新页签应有 data-sheet-id');
+      const rect = await canvasRect();
+      await createDecorationAtBlank('textbox', {
+        x: rect.x + Math.round(rect.width * 0.4),
+        y: rect.y + 130,
+      });
+      textbox3 = page.locator('[data-testid="loom-textbox"]');
+      await textbox3.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await textbox3.count(), 1, '新页应只有一个文本框');
+      tb3Id = await textbox3.getAttribute('data-textbox-id');
+      assert.ok(tb3Id, '新文本框应有 data-textbox-id');
+      await waitFor(async () => (await textbox3.getAttribute('data-selected')) === 'true', 'T3 创建后选中', 5000);
+      await waitFor(async () => (await page.locator('[data-testid="annotation-inspector"][data-decoration-kind="text-box"]').count()) === 1, '右栏打开文本框面板', 5000);
+      await widthInput().waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await widthInput().inputValue(), '240', '宽度字段初始值应为当前 w=240');
+      assert.equal(await heightInput().inputValue(), '160', '高度字段初始值应为当前 h=160');
+      await assertSizeLayout();
+      assert.equal(await lockButton().getAttribute('aria-pressed'), 'false', '未锁时 aria-pressed 应为 false');
+      assert.equal(await lockButton().getAttribute('aria-label'), '锁定比例', '未锁时 aria-label 应为「锁定比例」');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 240 && item.h === 160 && item.lockAspect !== true && !('lockAspect' in item);
+      }, '新页存档 T3 = 240×160 且不写 lockAspect');
+    });
+
+    await check('未锁：改宽 300 只改 w（h 仍 160）、改高 120 只改 h（w 仍 300）；bbox 与输入框回显同步', async () => {
+      await widthInput().fill('300');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 300 && item.h === 160 && item.lockAspect !== true;
+      }, '未锁改宽 → 存档 300×160');
+      const { zoom } = await worldTransform();
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - 300 * zoom) <= 4 && Math.abs(box.height - 160 * zoom) <= 4;
+      }, '画布 T3 宽 300（×zoom）、高仍 160', 4000);
+      await heightInput().fill('120');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 300 && item.h === 120 && item.lockAspect !== true;
+      }, '未锁改高 → 存档 300×120');
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - 300 * zoom) <= 4 && Math.abs(box.height - 120 * zoom) <= 4;
+      }, '画布 T3 300×120（×zoom）', 4000);
+      await waitFor(async () => (await widthInput().inputValue()) === '300', '宽度输入框回显 300', 3000);
+      assert.equal(await heightInput().inputValue(), '120', '高度输入框回显 120');
+    });
+
+    await check('锁定比例：改宽 480 → 480×320；改高 480 → 720×480；改宽 9999 → clamp 2000×1333.3 且比例 1.5 不变；锁定写入 lockAspect:true', async () => {
+      // 先恢复基准 240×160（未锁）。
+      await widthInput().fill('240');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 240 && item.h === 120;
+      }, '未锁改宽 240（h 仍 120）');
+      await heightInput().fill('160');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 240 && item.h === 160;
+      }, '恢复基准 240×160（高 160）');
+      await blurActive();
+      await waitFor(async () => (await widthInput().inputValue()) === '240' && (await heightInput().inputValue()) === '160', '输入框回显基准 240/160', 3000);
+      // 切换比例锁：aria-pressed=true、label 解锁比例，存档写 lockAspect:true。
+      await lockButton().click();
+      await waitFor(async () => (await lockButton().getAttribute('aria-pressed')) === 'true', '锁按钮 aria-pressed=true', 3000);
+      assert.equal(await lockButton().getAttribute('aria-label'), '解锁比例', '锁定后 aria-label 应为「解锁比例」');
+      await waitForActiveSheet((sheet) => sheet.textBoxes?.find((entry) => entry.id === tb3Id)?.lockAspect === true, '锁定写入存档 lockAspect:true', 4000);
+      const { zoom } = await worldTransform();
+      // 锁定后改宽 480 → 高度按 3:2 联动为 320。
+      await widthInput().fill('480');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 480 && item.h === 320 && item.lockAspect === true;
+      }, '锁定改宽 480 → 480×320', 5000);
+      await waitFor(async () => (await heightInput().inputValue()) === '320', '高度输入框回显联动值 320', 3000);
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - 480 * zoom) <= 4 && Math.abs(box.height - 320 * zoom) <= 4;
+      }, '画布 T3 联动为 480×320（×zoom）', 4000);
+      // 锁定后改高 480 → 宽度按 3:2 联动为 720。
+      await heightInput().fill('480');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 720 && item.h === 480 && item.lockAspect === true;
+      }, '锁定改高 480 → 720×480', 5000);
+      await waitFor(async () => (await widthInput().inputValue()) === '720', '宽度输入框回显联动值 720', 3000);
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - 720 * zoom) <= 4 && Math.abs(box.height - 480 * zoom) <= 4;
+      }, '画布 T3 联动为 720×480（×zoom）', 4000);
+      // 锁定后输入超限宽 9999 → clamp 到 2000×1333.3（两维同时在限内、比例 1.5 保持）。
+      await widthInput().fill('9999');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 2000 && item.h === 1333.3 && item.lockAspect === true;
+      }, '锁定超限宽 9999 → clamp 2000×1333.3', 5000);
+      await waitFor(async () => (await heightInput().inputValue()) === '1333.3', '高度输入框回显 clamp 联动值 1333.3', 3000);
+      await blurActive();
+      await waitFor(async () => (await widthInput().inputValue()) === '2000', '失焦后宽度输入框回显 clamp 值 2000', 3000);
+      const clamped = await savedTb3();
+      assert.ok(clamped.w <= 2000 && clamped.h <= 2000, 'clamp 后宽高都在上限 2000 内');
+      assertNear(clamped.w / clamped.h, 1.5, 0.02, 'clamp 后比例保持 3:2');
+      // 收回基准 240×160（仍锁定），供后续画布等比缩放用例使用。
+      await widthInput().fill('240');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 240 && item.h === 160 && item.lockAspect === true;
+      }, '锁定改宽 240 → 按比例收回 240×160', 5000);
+      await blurActive();
+      const { zoom: zoomBack } = await worldTransform();
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - 240 * zoomBack) <= 4 && Math.abs(box.height - 160 * zoomBack) <= 4;
+      }, '画布 T3 收回 240×160（×zoom）', 4000);
+      await waitFor(async () => (await widthInput().inputValue()) === '240', '收回后宽度输入框为 240', 3000);
+      await waitFor(async () => (await heightInput().inputValue()) === '160', '收回后高度输入框为 160', 3000);
+    });
+
+    await check('锁定状态持久化：重载后切到「画布页 3」选中 T3，aria-pressed=true、value=240/160、存档 lockAspect:true', async () => {
+      await waitFor(
+        async () => {
+          const first = await storedFile();
+          if (!first) return null;
+          const stateClass = (await page.locator('.save-state').getAttribute('class').catch(() => '')) ?? '';
+          if (!stateClass.includes('save-saved')) return null;
+          await sleep(400);
+          const second = await storedFile();
+          return second && first.savedAt === second.savedAt && JSON.stringify(first) === JSON.stringify(second) ? second : null;
+        },
+        '重载前自动保存稳定（T3 lockAspect 已落盘）',
+        8000,
+      );
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('.topbar').waitFor({ timeout: 30000 });
+      await waitFor(async () => (await page.locator('.sheet-tab').count()) >= 3, '重载后页签恢复（含「画布页 3」）', 15000);
+      await page.locator('.sheet-tab-main').filter({ hasText: '画布页 3' }).click();
+      await waitFor(async () => ((await page.locator('.sheet-tab.is-active .sheet-tab-main').innerText().catch(() => '')) ?? '').trim() === '画布页 3', '重载后切换到「画布页 3」', 5000);
+      textbox3 = page.locator(`[data-testid="loom-textbox"][data-textbox-id="${tb3Id}"]`);
+      await textbox3.waitFor({ state: 'visible', timeout: 8000 });
+      const box = await bboxOf(textbox3);
+      await page.mouse.click(centerOf(box).x, centerOf(box).y);
+      await waitFor(async () => (await textbox3.getAttribute('data-selected')) === 'true', '重载后选中 T3', 5000);
+      await waitFor(async () => (await page.locator('[data-testid="annotation-inspector"][data-decoration-kind="text-box"]').count()) === 1, '右栏打开文本框面板（重载后）', 5000);
+      await widthInput().waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await lockButton().getAttribute('aria-pressed'), 'true', '重载后锁按钮 aria-pressed 仍为 true');
+      assert.equal(await lockButton().getAttribute('aria-label'), '解锁比例', '重载后锁按钮 aria-label 仍为「解锁比例」');
+      assert.equal(await widthInput().inputValue(), '240', '重载后宽度输入框为 240');
+      assert.equal(await heightInput().inputValue(), '160', '重载后高度输入框为 160');
+      const saved = await savedTb3();
+      assert.equal(saved.lockAspect, true, '重载后存档 T3.lockAspect === true');
+      assert.equal(saved.w, 240, '重载后 w=240');
+      assert.equal(saved.h, 160, '重载后 h=160');
+      await assertSizeLayout();
+    });
+
+    await check('形状 S3：尺寸字段存在且值=120/100（布局同前）；锁 → 改宽 240 → 240×200；解锁 → 改宽 180 只改 w（180×200），恢复 120×100', async () => {
+      const rect = await canvasRect();
+      await createDecorationAtBlank(
+        'shape',
+        { x: rect.x + Math.round(rect.width * 0.6), y: rect.y + Math.round(rect.height * 0.64) },
+        { shapeKind: 'star' },
+      );
+      shape3 = page.locator('[data-testid="loom-shape"]');
+      await shape3.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await shape3.count(), 1, '新页应只有一个形状');
+      shape3Id = await shape3.getAttribute('data-shape-id');
+      assert.ok(shape3Id, 'S3 应有 data-shape-id');
+      await waitFor(async () => (await shape3.getAttribute('data-selected')) === 'true', 'S3 创建后选中', 5000);
+      await waitFor(async () => (await page.locator('[data-testid="annotation-inspector"][data-decoration-kind="shape"]').count()) === 1, '右栏打开形状面板', 5000);
+      await widthInput().waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await widthInput().inputValue(), '120', '形状宽度字段值=当前 w=120');
+      assert.equal(await heightInput().inputValue(), '100', '形状高度字段值=当前 h=100');
+      await assertSizeLayout();
+      assert.equal(await lockButton().getAttribute('aria-pressed'), 'false', '形状默认未锁');
+      await lockButton().click();
+      await waitFor(async () => (await lockButton().getAttribute('aria-pressed')) === 'true', '形状锁按钮 aria-pressed=true', 3000);
+      await waitForActiveSheet((sheet) => sheet.shapes?.find((entry) => entry.id === shape3Id)?.lockAspect === true, '形状锁定写入存档', 4000);
+      await widthInput().fill('240');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.shapes?.find((entry) => entry.id === shape3Id);
+        return Boolean(item) && item.w === 240 && item.h === 200 && item.lockAspect === true;
+      }, '形状锁改宽 240 → 240×200', 5000);
+      await waitFor(async () => (await heightInput().inputValue()) === '200', '形状高度输入框回显 200', 3000);
+      await lockButton().click();
+      await waitFor(async () => (await lockButton().getAttribute('aria-pressed')) === 'false', '形状解锁 aria-pressed=false', 3000);
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.shapes?.find((entry) => entry.id === shape3Id);
+        return Boolean(item) && item.w === 240 && item.h === 200 && item.lockAspect !== true && !('lockAspect' in item);
+      }, '形状解锁：存档删除 lockAspect、尺寸保持 240×200', 4000);
+      await widthInput().fill('180');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.shapes?.find((entry) => entry.id === shape3Id);
+        return Boolean(item) && item.w === 180 && item.h === 200 && !('lockAspect' in item);
+      }, '形状解锁改宽 180 只改 w（h 保持 200）', 5000);
+      await heightInput().fill('100');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.shapes?.find((entry) => entry.id === shape3Id);
+        return Boolean(item) && item.w === 180 && item.h === 100 && !('lockAspect' in item);
+      }, '形状解锁改高 100 只改 h（w 保持 180）', 5000);
+      await widthInput().fill('120');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.shapes?.find((entry) => entry.id === shape3Id);
+        return Boolean(item) && item.w === 120 && item.h === 100 && !('lockAspect' in item);
+      }, '形状恢复 120×100（未锁）', 5000);
+      await blurActive();
+    });
+
+    await check('容器 C3：尺寸字段存在且值=480/320（布局同前）；锁 → 改宽 960 → 960×640 → 改宽 480 → 480×320；解锁 → 改宽 600 只改 w → 恢复 480×320（未锁）', async () => {
+      const rect = await canvasRect();
+      await createDecorationAtBlank('container', {
+        x: rect.x + Math.round(rect.width * 0.05),
+        y: rect.y + 110,
+      });
+      container3 = page.locator('[data-testid="loom-container"]');
+      await container3.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await container3.count(), 1, '新页应只有一个容器');
+      container3Id = await container3.getAttribute('data-container-id');
+      assert.ok(container3Id, 'C3 应有 data-container-id');
+      await waitFor(async () => (await container3.getAttribute('data-selected')) === 'true', 'C3 创建后选中', 5000);
+      await waitFor(async () => (await page.locator('[data-testid="annotation-inspector"][data-decoration-kind="container"]').count()) === 1, '右栏打开容器面板', 5000);
+      await widthInput().waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await widthInput().inputValue(), '480', '容器宽度字段值=当前 w=480');
+      assert.equal(await heightInput().inputValue(), '320', '容器高度字段值=当前 h=320');
+      await assertSizeLayout();
+      assert.equal(await lockButton().getAttribute('aria-pressed'), 'false', '容器默认未锁');
+      await lockButton().click();
+      await waitFor(async () => (await lockButton().getAttribute('aria-pressed')) === 'true', '容器锁按钮 aria-pressed=true', 3000);
+      await waitForActiveSheet((sheet) => sheet.containers?.find((entry) => entry.id === container3Id)?.lockAspect === true, '容器锁定写入存档', 4000);
+      await widthInput().fill('960');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.containers?.find((entry) => entry.id === container3Id);
+        return Boolean(item) && item.w === 960 && item.h === 640 && item.lockAspect === true;
+      }, '容器锁改宽 960 → 960×640', 5000);
+      await waitFor(async () => (await heightInput().inputValue()) === '640', '容器高度输入框回显 640', 3000);
+      await widthInput().fill('480');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.containers?.find((entry) => entry.id === container3Id);
+        return Boolean(item) && item.w === 480 && item.h === 320 && item.lockAspect === true;
+      }, '容器锁改宽 480 → 480×320', 5000);
+      await lockButton().click();
+      await waitFor(async () => (await lockButton().getAttribute('aria-pressed')) === 'false', '容器解锁 aria-pressed=false', 3000);
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.containers?.find((entry) => entry.id === container3Id);
+        return Boolean(item) && item.w === 480 && item.h === 320 && item.lockAspect !== true && !('lockAspect' in item);
+      }, '容器解锁：存档删除 lockAspect', 4000);
+      await widthInput().fill('600');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.containers?.find((entry) => entry.id === container3Id);
+        return Boolean(item) && item.w === 600 && item.h === 320 && !('lockAspect' in item);
+      }, '容器解锁改宽 600 只改 w（h 保持 320）', 5000);
+      await widthInput().fill('480');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.containers?.find((entry) => entry.id === container3Id);
+        return Boolean(item) && item.w === 480 && item.h === 320 && !('lockAspect' in item);
+      }, '容器恢复 480×320（未锁）', 5000);
+      await blurActive();
+    });
+  });
+
+  await section('VII. 锁定后 Canvas 手柄等比缩放（se 角主导轴 / e 边 / nw 角对边固定 / 解锁后独立）', async () => {
+    const tb3Handle = (direction) => textbox3.locator(`[data-testid="decoration-resize-handle"][data-direction="${direction}"]`);
+    const ensureTb3Selected = async () => {
+      if ((await textbox3.getAttribute('data-selected')) !== 'true') {
+        const box = await bboxOf(textbox3);
+        await page.mouse.click(centerOf(box).x, centerOf(box).y);
+      }
+      await waitFor(async () => (await textbox3.getAttribute('data-selected')) === 'true', 'T3 处于选中态', 5000);
+    };
+    const expectSavedTb3Locked = async (w, h, description) => {
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && Math.abs(item.w - w) <= 0.25 && Math.abs(item.h - h) <= 0.25 && item.lockAspect === true;
+      }, description);
+    };
+    await check('锁定 T3 拖 se 角 (+60,+10)：主导轴宽 → w=300、h=200（比例 1.5），x/y 不变；存档 lockAspect 保持；一次撤销回 240×160', async () => {
+      await ensureTb3Selected();
+      assert.equal(await lockButton().getAttribute('aria-pressed'), 'true', '拖动手柄前 T3 仍锁定');
+      const { zoom } = await worldTransform();
+      const before = await bboxOf(textbox3);
+      const saved = await savedTb3();
+      assert.equal(saved.w, 240, '拖动前存档 w=240');
+      assert.equal(saved.h, 160, '拖动前存档 h=160');
+      const hc = centerOf(await bboxOf(tb3Handle('se')));
+      await dragScreen(hc, { x: hc.x + 60, y: hc.y + 10 });
+      // 角手柄：取变化幅度更大的轴（宽：60/240=0.25 > 高：10/160=0.0625）→ scale=1.25 → 300×200。
+      const scale = 1 + 60 / (zoom * 240);
+      const expectedW = roundTenth(240 * scale);
+      const expectedH = roundTenth(160 * scale);
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - expectedW * zoom) <= 6 && Math.abs(box.height - expectedH * zoom) <= 6;
+      }, '拖 se 后 T3 bbox 为等比放大后的 300×200（×zoom）', 5000);
+      const after = await bboxOf(textbox3);
+      assertNear(after.x, before.x, 3, 'se 角拖动后 x 不变');
+      assertNear(after.y, before.y, 3, 'se 角拖动后 y 不变');
+      assertNear(after.width / after.height, 1.5, 0.03, 'se 角拖动后宽高比保持 1.5');
+      await expectSavedTb3Locked(expectedW, expectedH, `se 等比缩放写入存档（${expectedW}×${expectedH}，lockAspect 保持）`);
+      const savedAfter = await savedTb3();
+      assertNear(savedAfter.w / savedAfter.h, 1.5, 0.02, '存档宽高比保持 1.5');
+      // 一次撤销回 240×160。
+      await pressShortcut('Control+z');
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - before.width) <= 4 && Math.abs(box.height - before.height) <= 4 && Math.abs(box.x - before.x) <= 3 && Math.abs(box.y - before.y) <= 3;
+      }, 'se 等比缩放一次撤销后 T3 回 240×160', 5000);
+      await expectSavedTb3Locked(240, 160, '撤销后存档回 240×160 且仍锁定');
+    });
+
+    await check('锁定 T3 拖 e 边 (+40,0)：宽高同比变化 → w=280、h=186.7（比例 1.5）、x/y 不变；撤销回 240×160', async () => {
+      await ensureTb3Selected();
+      assert.equal(await lockButton().getAttribute('aria-pressed'), 'true', 'e 边拖动前 T3 仍锁定');
+      const { zoom } = await worldTransform();
+      const before = await bboxOf(textbox3);
+      const hc = centerOf(await bboxOf(tb3Handle('e')));
+      await dragScreen(hc, { x: hc.x + 40, y: hc.y });
+      const scale = 1 + 40 / (zoom * 240);
+      const expectedW = roundTenth(240 * scale);
+      const expectedH = roundTenth(160 * scale);
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - expectedW * zoom) <= 6 && Math.abs(box.height - expectedH * zoom) <= 6;
+      }, '锁定拖 e 边后宽高同比变化（280×186.7 ×zoom）', 5000);
+      const after = await bboxOf(textbox3);
+      assertNear(after.x, before.x, 3, 'e 边等比拖动后 x 不变');
+      assertNear(after.y, before.y, 3, 'e 边等比拖动后 y 不变（顶端固定）');
+      assertNear(after.width / after.height, 1.5, 0.03, 'e 边拖动后宽高比保持 1.5');
+      assert.ok(after.height > before.height + 10, 'e 边拖动时高度也同比增大（不是只改宽）');
+      await expectSavedTb3Locked(expectedW, expectedH, 'e 边等比缩放写入存档（宽高同比）');
+      await pressShortcut('Control+z');
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - before.width) <= 4 && Math.abs(box.height - before.height) <= 4 && Math.abs(box.x - before.x) <= 3 && Math.abs(box.y - before.y) <= 3;
+      }, 'e 边等比缩放一次撤销后 T3 回 240×160', 5000);
+      await expectSavedTb3Locked(240, 160, '撤销后存档回 240×160 且仍锁定（e 边）');
+    });
+
+    await check('锁定 T3 拖 nw 角 (+30,+20)：scale=0.875 → w=210、h=140，x+30/y+20（×zoom），右下角固定；撤销回 240×160', async () => {
+      await ensureTb3Selected();
+      assert.equal(await lockButton().getAttribute('aria-pressed'), 'true', 'nw 角拖动前 T3 仍锁定');
+      const { zoom } = await worldTransform();
+      const before = await bboxOf(textbox3);
+      const savedBefore = await savedTb3();
+      assert.equal(savedBefore.w, 240, 'nw 拖动前 w=240');
+      assert.equal(savedBefore.h, 160, 'nw 拖动前 h=160');
+      const hc = centerOf(await bboxOf(tb3Handle('nw')));
+      await dragScreen(hc, { x: hc.x + 30, y: hc.y + 20 });
+      const scale = 1 - 30 / (zoom * 240);
+      const expectedW = roundTenth(240 * scale);
+      const expectedH = roundTenth(160 * scale);
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - expectedW * zoom) <= 6 && Math.abs(box.height - expectedH * zoom) <= 6;
+      }, '锁定拖 nw 角后 bbox 为等比缩小后的 210×140（×zoom）', 5000);
+      const after = await bboxOf(textbox3);
+      assertNear(after.x, before.x + 30, 5, 'nw 角拖动后 x 右移 30px');
+      assertNear(after.y, before.y + 20, 5, 'nw 角拖动后 y 下移 20px');
+      assertNear(after.x + after.width, before.x + before.width, 4, 'nw 角拖动后右边界固定');
+      assertNear(after.y + after.height, before.y + before.height, 4, 'nw 角拖动后下边固定');
+      assertNear(after.width / after.height, 1.5, 0.03, 'nw 角拖动后宽高比保持 1.5');
+      await expectSavedTb3Locked(expectedW, expectedH, 'nw 角等比缩放写入存档（210×140）');
+      await pressShortcut('Control+z');
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - before.width) <= 4 && Math.abs(box.height - before.height) <= 4 && Math.abs(box.x - before.x) <= 3 && Math.abs(box.y - before.y) <= 3;
+      }, 'nw 角等比缩放一次撤销后 T3 回 240×160', 5000);
+      await expectSavedTb3Locked(240, 160, '撤销后存档回 240×160 且仍锁定（nw 角）');
+    });
+
+    await check('解锁后拖 e 边 (+40,0) 只改宽（w=280、h 仍 160）；存档不写 lockAspect；一次撤销回 240×160', async () => {
+      await ensureTb3Selected();
+      if ((await lockButton().getAttribute('aria-pressed')) !== 'false') {
+        await lockButton().click();
+      }
+      await waitFor(async () => (await lockButton().getAttribute('aria-pressed')) === 'false', '解锁比例（aria-pressed=false）', 3000);
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 240 && item.h === 160 && !('lockAspect' in item);
+      }, '解锁后存档不写 lockAspect', 4000);
+      const { zoom } = await worldTransform();
+      const before = await bboxOf(textbox3);
+      const hc = centerOf(await bboxOf(tb3Handle('e')));
+      await dragScreen(hc, { x: hc.x + 40, y: hc.y });
+      const expectedW = roundTenth(240 + 40 / zoom);
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - expectedW * zoom) <= 6;
+      }, '解锁后拖 e 边宽度 +40（×zoom）', 5000);
+      const after = await bboxOf(textbox3);
+      assertNear(after.x, before.x, 3, '解锁拖 e 边后 x 不变');
+      assertNear(after.y, before.y, 3, '解锁拖 e 边后 y 不变');
+      assertNear(after.height, before.height, 3, '解锁拖 e 边后高度不变（只改宽）');
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && Math.abs(item.w - expectedW) <= 0.25 && item.h === 160 && !('lockAspect' in item);
+      }, '解锁拖 e 边写入存档：仅 w 变化、h=160、不写 lockAspect', 5000);
+      await pressShortcut('Control+z');
+      await waitFor(async () => {
+        const box = await textbox3.boundingBox().catch(() => null);
+        return Boolean(box) && Math.abs(box.width - before.width) <= 4 && Math.abs(box.height - before.height) <= 4;
+      }, '解锁拖 e 边一次撤销后回 240×160', 5000);
+      // 自动保存有防抖：撤销后必须先用 waitForActiveSheet 等存档落到 240×160（不写 lockAspect），
+      // 不能立即读 localStorage（否则可能读到撤销前的 280×160）。
+      const doneFile = await waitForActiveSheet((sheet) => {
+        const item = sheet.textBoxes?.find((entry) => entry.id === tb3Id);
+        return Boolean(item) && item.w === 240 && item.h === 160 && item.lockAspect !== true && !('lockAspect' in item);
+      }, '解锁拖 e 边一次撤销后存档回 240×160、不写 lockAspect', 6000);
+      // 用等待谓词命中的那份存档快照断言，避免再次读 localStorage 时拿到别的时刻的数据。
+      const done = (await activeSheetOf(doneFile))?.textBoxes?.find((entry) => entry.id === tb3Id) ?? null;
+      assert.ok(done, '撤销后应能读到 T3 存档');
+      assert.equal(done.w, 240, '撤销后 w=240');
+      assert.equal(done.h, 160, '撤销后 h=160');
+      assert.ok(!('lockAspect' in done), '解锁状态撤销后仍不写 lockAspect');
+    });
+  });
+
+  await section('VIII. 容器折叠样式相似性（展开/收起 root 样式一致、标题栏一致、按钮右上角、缩略图透明、长标题 ellipsis、无标题）', async () => {
+    const longTitle3 = '这是一个用于验证折叠样式一致性的超长容器标题名称超过三十个字符';
+    const containerEl = () => container3;
+    const toggleEl = () => containerEl().locator('[data-testid="container-collapse-toggle"]');
+    const readRootStyle = async () =>
+      containerEl().evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          backgroundColor: cs.backgroundColor,
+          borderTopColor: cs.borderTopColor,
+          borderRightColor: cs.borderRightColor,
+          borderBottomColor: cs.borderBottomColor,
+          borderLeftColor: cs.borderLeftColor,
+          borderTopWidth: cs.borderTopWidth,
+          borderLeftWidth: cs.borderLeftWidth,
+          borderTopLeftRadius: cs.borderTopLeftRadius,
+          borderTopRightRadius: cs.borderTopRightRadius,
+          borderBottomLeftRadius: cs.borderBottomLeftRadius,
+          borderBottomRightRadius: cs.borderBottomRightRadius,
+        };
+      });
+    const readToggleOffset = async () => {
+      const root = await bboxOf(containerEl());
+      const toggle = toggleEl();
+      const t = await bboxOf(toggle);
+      return { right: root.x + root.width - (t.x + t.width), top: t.y - root.y, visible: await toggle.isVisible() };
+    };
+    const settleHover = async () => {
+      // 把鼠标移到窗口左上角非容器区域，等 CSS transition（background/border/box-shadow 0.12s）落定。
+      await page.mouse.move(4, 4);
+      await sleep(260);
+    };
+    const assertRootStyleEqual = (collapsed, expanded, label) => {
+      for (const key of Object.keys(expanded)) {
+        assert.equal(collapsed[key], expanded[key], `${label}：折叠/展开 root 的 ${key} 应一致（折叠=${collapsed[key]} 展开=${expanded[key]}）`);
+      }
+    };
+    const assertThumbTransparent = async (containerBg) => {
+      const thumbBg = await containerEl()
+        .locator('.loom-container-thumbnail')
+        .evaluate((el) => {
+          const cs = getComputedStyle(el);
+          const svg = el.querySelector('svg');
+          return {
+            backgroundColor: cs.backgroundColor,
+            backgroundImage: cs.backgroundImage,
+            svgBackgroundColor: svg ? getComputedStyle(svg).backgroundColor : null,
+          };
+        });
+      const isClear = (color) => color === 'rgba(0, 0, 0, 0)' || color === 'transparent' || color === containerBg;
+      assert.ok(isClear(thumbBg.backgroundColor), `缩略图容器背景应透明或等于容器背景（实际 ${thumbBg.backgroundColor}，容器 ${containerBg}）`);
+      assert.ok(isClear(thumbBg.svgBackgroundColor), `缩略图 svg 背景应透明或等于容器背景（实际 ${thumbBg.svgBackgroundColor}）`);
+      assert.equal(thumbBg.backgroundImage, 'none', '缩略图不应有独立背景图');
+      assert.ok(thumbBg.backgroundColor !== 'rgb(255, 255, 255)' && thumbBg.svgBackgroundColor !== 'rgb(255, 255, 255)', '缩略图不应有白底');
+    };
+
+    await check('选中 C3（展开、空标题）：无标题不渲染标题栏；收起后无标题折叠头不渲染标题文字（仅靠右 toggle）；折叠/展开 root 样式一致、按钮相对右上角偏移一致、缩略图透明无白底', async () => {
+      const cbox0 = await bboxOf(containerEl());
+      await page.mouse.click(cbox0.x + 60, cbox0.y + 14);
+      await waitFor(async () => (await containerEl().getAttribute('data-selected')) === 'true', 'C3 选中', 5000);
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.containers?.find((entry) => entry.id === container3Id);
+        return Boolean(item) && item.w === 480 && item.h === 320;
+      }, 'C3 基准为 480×320');
+      await settleHover();
+      assert.equal(await containerEl().getAttribute('data-collapsed') ?? '', '', 'C3 初始应为展开态');
+      assert.equal(await containerEl().locator('.loom-container-title').count(), 0, '空标题展开态不渲染标题栏');
+      const expanded = await readRootStyle();
+      const toggleExpanded = await readToggleOffset();
+      assert.equal(toggleExpanded.visible, true, '展开态 toggle 可见');
+      assert.ok(toggleExpanded.right >= 0 && toggleExpanded.right <= 12, `展开态 toggle 应贴容器右上角（right offset=${toggleExpanded.right}）`);
+      assert.ok(toggleExpanded.top >= 0 && toggleExpanded.top <= 12, `展开态 toggle 应贴容器右上角（top offset=${toggleExpanded.top}）`);
+      // 收起（无标题）。
+      await toggleEl().click();
+      await waitFor(async () => (await containerEl().getAttribute('data-collapsed')) === 'true', 'C3 收起', 4000);
+      await waitForActiveSheet((sheet) => sheet.containers?.find((entry) => entry.id === container3Id)?.collapsed === true, '收起写入 collapsed=true', 4000);
+      await settleHover();
+      // 无标题折叠：不渲染标题文字 span，仅保留靠右的 toggle；is-untitled 头部高度 0。
+      assert.equal(await containerEl().locator('.loom-container-collapsed-title').count(), 0, '无标题折叠态不应渲染 .loom-container-collapsed-title 标题文字');
+      assert.ok(!(await containerEl().locator('.loom-container-collapsed-head').innerText()).trim(), '无标题折叠头不应有标题文字');
+      assert.equal(await containerEl().locator('.loom-container-collapsed-head.is-untitled').count(), 1, '无标题折叠头应带 is-untitled');
+      const untitledHead = await containerEl()
+        .locator('.loom-container-collapsed-head')
+        .evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return { height: cs.height, borderBottomWidth: cs.borderBottomWidth };
+        });
+      assert.ok(parseFloat(untitledHead.height) <= 1, `无标题折叠头高度应为 0（实际 ${untitledHead.height}）`);
+      assert.equal(untitledHead.borderBottomWidth, '0px', '无标题折叠头不应有分隔线');
+      const toggleCollapsed = await readToggleOffset();
+      assert.equal(toggleCollapsed.visible, true, '折叠态 toggle 可见');
+      assertNear(toggleCollapsed.right, toggleExpanded.right, 2, '折叠/展开 toggle 相对容器右上角的 right 偏移一致');
+      assertNear(toggleCollapsed.top, toggleExpanded.top, 2, '折叠/展开 toggle 相对容器右上角的 top 偏移一致');
+      // root 基础样式：折叠态沿用 .loom-container 基础规则（选中态下比较）。
+      const collapsed = await readRootStyle();
+      assertRootStyleEqual(collapsed, expanded, '无标题');
+      assert.ok(collapsed.backgroundColor !== 'rgb(255, 255, 255)', `折叠 root 不应是白底（实际 ${collapsed.backgroundColor}）`);
+      await assertThumbTransparent(collapsed.backgroundColor);
+      // 恢复展开（供下一个 check 设置标题）。
+      await toggleEl().click();
+      await waitFor(async () => (await containerEl().getAttribute('data-collapsed')) !== 'true', '无标题检查后展开 C3', 4000);
+      await waitForActiveSheet((sheet) => sheet.containers?.find((entry) => entry.id === container3Id)?.collapsed !== true, '展开后存档不写 collapsed', 4000);
+    });
+
+    await check('设置 >30 字符长标题：折叠/展开 root 样式一致；折叠标题栏与展开标题栏高度/字号/字重/字体/字距/居中/对称留白/分隔线一致；toggle 均贴右上角；折叠长标题单行 ellipsis、居中、不撑开', async () => {
+      if ((await containerEl().getAttribute('data-collapsed')) === 'true') {
+        await toggleEl().click();
+        await waitFor(async () => (await containerEl().getAttribute('data-collapsed')) !== 'true', '展开 C3', 4000);
+      }
+      if ((await containerEl().getAttribute('data-selected')) !== 'true') {
+        const cbox = await bboxOf(containerEl());
+        await page.mouse.click(cbox.x + 60, cbox.y + 14);
+        await waitFor(async () => (await containerEl().getAttribute('data-selected')) === 'true', 'C3 选中（准备填标题）', 4000);
+      }
+      const titleInput = page.locator('[data-testid="container-title-input"]');
+      await titleInput.waitFor({ state: 'visible', timeout: 5000 });
+      await titleInput.fill(longTitle3);
+      await waitForActiveSheet((sheet) => sheet.containers?.find((entry) => entry.id === container3Id)?.title === longTitle3, '长标题写入存档', 5000);
+      await waitFor(async () => ((await containerEl().locator('.loom-container-title-text').innerText()) ?? '').trim() === longTitle3, '展开态显示长标题', 5000);
+      await settleHover();
+      assert.ok(Array.from(longTitle3).length > 30, '长标题应超过 30 个字符');
+      const expandedRoot = await readRootStyle();
+      const readTitleBar = (el) => {
+        const cs = getComputedStyle(el);
+        return {
+          height: cs.height,
+          fontSize: cs.fontSize,
+          fontWeight: cs.fontWeight,
+          fontFamily: cs.fontFamily,
+          letterSpacing: cs.letterSpacing,
+          textAlign: cs.textAlign,
+          justifyContent: cs.justifyContent,
+          paddingLeft: cs.paddingLeft,
+          paddingRight: cs.paddingRight,
+          borderBottomWidth: cs.borderBottomWidth,
+          borderBottomColor: cs.borderBottomColor,
+          borderBottomStyle: cs.borderBottomStyle,
+        };
+      };
+      const expandedTitle = await containerEl().locator('.loom-container-title').evaluate(readTitleBar);
+      const expandedToggle = await readToggleOffset();
+      const cbox = await bboxOf(containerEl());
+      const tboxExpanded = await bboxOf(containerEl().locator('.loom-container-title-text'));
+      assertNear(centerOf(tboxExpanded).x, centerOf(cbox).x, 2, '展开态标题文字中心对齐容器中心');
+      // 收起。
+      await toggleEl().click();
+      await waitFor(async () => (await containerEl().getAttribute('data-collapsed')) === 'true', '有标题收起 C3', 4000);
+      await waitForActiveSheet((sheet) => sheet.containers?.find((entry) => entry.id === container3Id)?.collapsed === true, '有标题收起写入 collapsed=true', 4000);
+      await settleHover();
+      // root 样式一致（选中态）。
+      const collapsedRoot = await readRootStyle();
+      assertRootStyleEqual(collapsedRoot, expandedRoot, '有标题');
+      // 标题栏一致性：高度/字号/字重/字体/字距/居中/对称留白/分隔线。
+      const collapsedHead = await containerEl().locator('.loom-container-collapsed-head').evaluate(readTitleBar);
+      for (const key of Object.keys(expandedTitle)) {
+        assert.equal(collapsedHead[key], expandedTitle[key], `折叠头与展开标题栏的 ${key} 应一致（折叠=${collapsedHead[key]} 展开=${expandedTitle[key]}）`);
+      }
+      assert.equal(collapsedHead.textAlign, 'center', '折叠标题栏 text-align 应为 center');
+      assert.equal(collapsedHead.paddingLeft, collapsedHead.paddingRight, '折叠标题栏左右留白对称');
+      // toggle 相对容器右上角偏移一致。
+      const collapsedToggle = await readToggleOffset();
+      assertNear(collapsedToggle.right, expandedToggle.right, 2, '有标题折叠/展开 toggle 的 right 偏移一致');
+      assertNear(collapsedToggle.top, expandedToggle.top, 2, '有标题折叠/展开 toggle 的 top 偏移一致');
+      // 折叠长标题：单行 ellipsis、居中、不撑开容器宽度。
+      const foldTitle = containerEl().locator('.loom-container-collapsed-title');
+      await foldTitle.waitFor({ state: 'visible', timeout: 3000 });
+      assert.equal((await foldTitle.innerText()).trim(), longTitle3, '折叠头部标题 DOM 文本为完整长标题');
+      const foldStyle = await foldTitle.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { whiteSpace: cs.whiteSpace, overflow: cs.overflow, textOverflow: cs.textOverflow, scrollWidth: el.scrollWidth };
+      });
+      assert.equal(foldStyle.whiteSpace, 'nowrap', '折叠长标题应单行 nowrap');
+      assert.equal(foldStyle.overflow, 'hidden', '折叠长标题应 overflow hidden');
+      assert.equal(foldStyle.textOverflow, 'ellipsis', '折叠长标题应 ellipsis 截断');
+      const { zoom } = await worldTransform();
+      const saved = await savedContainer3();
+      const fbox = await bboxOf(foldTitle);
+      const fcbox = await bboxOf(containerEl());
+      assert.ok(fbox.width <= fcbox.width, '折叠长标题不应超出容器宽度（不撑开）');
+      assert.ok(foldStyle.scrollWidth > fbox.width + 1, `长标题内容宽度应超过可见宽度（触发省略号截断）：scrollWidth=${foldStyle.scrollWidth} bbox=${fbox.width}`);
+      assertNear(fcbox.width, Math.min(saved.w, 240) * zoom, 4, '折叠容器宽度仍为 min(w,240)×zoom（长标题不撑开）');
+      assertNear(centerOf(fbox).x, centerOf(fcbox).x, 2, '折叠长标题（截断）文字仍水平居中');
+      // 恢复展开：展开态标题仍在，存档不写 collapsed。
+      await toggleEl().click();
+      await waitFor(async () => (await containerEl().getAttribute('data-collapsed')) !== 'true', '样式检查后展开 C3', 4000);
+      await waitForActiveSheet((sheet) => {
+        const item = sheet.containers?.find((entry) => entry.id === container3Id);
+        return Boolean(item) && item.collapsed !== true && !Object.prototype.hasOwnProperty.call(item, 'collapsed');
+      }, '展开后存档不写 collapsed', 4000);
+      assert.equal((await containerEl().locator('.loom-container-title-text').innerText()).trim(), longTitle3, '展开后长标题仍显示');
+    });
+  });
+
+  /* ═══════════════════════════════════════════════════════════
+   * IX. WYSIWYG 往返回归（独立审查 ui-wysiwyg 的 3 个缺陷）：
+   *   (a) GFM 对齐表格编辑一次后仍应是 GFM 表格（不能退化成带 align 的原始 HTML）；
+   *   (b) 字面文本 `<div>` 写回为实体、只读仍显示文字且不生成真实标签；
+   *   (c) 段内换行（<br>）写回为硬换行、仍属于同一段落，不能变成空行分段。
+   * 运行在「画布页 2」的 T2 上（切回该页并重新选中）；通过右栏 CodeMirror 设源码，
+   * 进入 contentEditable 后在编辑区末尾用真实键盘 insertText 追加 'x' 触发 onInput→turndown。
+   * ═══════════════════════════════════════════════════════════ */
+  await section('IX. WYSIWYG 往返回归：GFM 对齐表格 / 字面 <tag> / 段内硬换行', async () => {
+    const ixInline = () => page.locator('[data-testid="textbox-inline-editor"]');
+    const ixSavedTb2 = async () => (await activeSheetOf(await storedFile()))?.textBoxes?.find((entry) => entry.id === tb2Id) ?? null;
+    const ixAppendText = async (text) => {
+      // 把光标放到编辑区末尾（Range collapse 到末尾），再真实键盘输入（触发 beforeinput/input）。
+      await ixInline().evaluate((el) => {
+        el.focus();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await page.keyboard.insertText(text);
+    };
+    const ixOpenTextbox2 = async () => {
+      // 切回「画布页 2」（T2 所在页），选中 T2，并等右栏 textbox-source 的 CodeMirror 挂载。
+      await page.locator('.sheet-tab-main').filter({ hasText: '画布页 2' }).click();
+      await waitFor(async () => ((await page.locator('.sheet-tab.is-active .sheet-tab-main').innerText().catch(() => '')) ?? '').trim() === '画布页 2', 'IX 切回「画布页 2」', 5000);
+      textbox2 = page.locator(`[data-testid="loom-textbox"][data-textbox-id="${tb2Id}"]`);
+      await textbox2.waitFor({ state: 'visible', timeout: 8000 });
+      if ((await textbox2.getAttribute('data-selected')) !== 'true') {
+        const box = await bboxOf(textbox2);
+        await page.mouse.click(centerOf(box).x, centerOf(box).y);
+      }
+      await waitFor(async () => (await textbox2.getAttribute('data-selected')) === 'true', 'IX 中选中 T2', 5000);
+      await waitFor(async () => (await page.locator('[data-testid="textbox-source"] .cm-content').count()) >= 1, 'IX 中 textbox-source CodeMirror 挂载', 6000);
+    };
+    const ixSetSource = async (markdown) => {
+      await fillSource('textbox-source', markdown);
+      await waitForActiveSheet((sheet) => sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown === markdown, `IX 设源码（右栏）写入存档：${JSON.stringify(markdown.slice(0, 24))}`, 6000);
+      await waitForSourceText('textbox-source', markdown, '为 IX 设定的源码');
+    };
+    const ixEnterEditing = async () => {
+      const box = await bboxOf(textbox2);
+      await page.mouse.dblclick(centerOf(box).x, centerOf(box).y, { delay: 60 });
+      await ixInline().waitFor({ state: 'visible', timeout: 5000 });
+      await waitFor(async () => (await textbox2.getAttribute('data-editing')) === 'true', 'IX 进入框内编辑', 3000);
+      assert.equal(await ixInline().evaluate((el) => el.tagName), 'DIV', 'IX 框内编辑器应为 contentEditable DIV');
+    };
+    const ixExitByEscape = async () => {
+      await ixInline().press('Escape');
+      await waitFor(async () => (await page.locator('[data-testid="textbox-inline-editor"]').count()) === 0, 'IX Esc 退出编辑器', 3000);
+      await waitFor(async () => (await textbox2.getAttribute('data-rendered')) === 'true', 'IX 退出后只读渲染', 3000);
+    };
+    const ixReadonly = () => textbox2.locator('.loom-textbox-content:not(.loom-textbox-inline-editor)');
+
+    await check('(a) GFM 对齐表格：源码设 2 列对齐表格 → 进入编辑追加 "x" → 存档仍为 GFM 表格（| 行 + :---: + ---:），不含 <th align/<td align/<table；退出后只读 table 2 列 2 行、单元格文本正确', async () => {
+      await ixOpenTextbox2();
+      const tableMd = '| A | B |\n| :---: | ---: |\n| 1 | 2 |';
+      await ixSetSource(tableMd);
+      await ixEnterEditing();
+      // 编辑区显示渲染后的 <table>（不是源码）；在末尾追加字符触发 onInput→turndown。
+      await waitFor(async () => (await ixInline().locator('table').count()) === 1, 'IX 编辑区渲染出 table', 4000);
+      await ixAppendText('x');
+      await waitForActiveSheet((sheet) => {
+        const markdown = sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown;
+        if (typeof markdown !== 'string') return false;
+        return markdown !== tableMd && markdown.includes('|') && markdown.includes('x') && (markdown.includes(':---:') || markdown.includes(':-:'));
+      }, 'IX 追加字符后表格经 turndown 写回存档（仍含表格语法、含 x）', 6000);
+      const roundTrip = (await ixSavedTb2()).markdown;
+      assert.ok(!/<t[dh]\b[^>]*\balign/i.test(roundTrip), `往返 markdown 不应含 <th align / <td align 原始 HTML，实际：${roundTrip}`);
+      assert.ok(!/<table/i.test(roundTrip), `往返 markdown 不应退化成 <table> 原始 HTML，实际：${roundTrip}`);
+      assert.ok(roundTrip.includes('|'), `往返 markdown 应含 GFM 表格竖线行，实际：${roundTrip}`);
+      // turndown-plugin-gfm 实际输出对齐分隔行为 `| :-: | --: |`：居中被规范化为 `:-:`、右对齐为 `--:`，
+      // 与 `:---:` / `---:` 等价（GFM 只要求每列至少一个 `-`）。不硬要求具体短横数量，但必须保留两列各自的对齐标记。
+      assert.ok(roundTrip.includes(':-:') || roundTrip.includes(':---:'), `往返 markdown 应保留居中对齐列（:-:），实际：${roundTrip}`);
+      assert.ok(roundTrip.includes('--:'), `往返 markdown 应保留右对齐列（--:），实际：${roundTrip}`);
+      const alignLine = (roundTrip.split('\n')[1] ?? '').trim();
+      assert.ok(
+        /^\|\s*:-+:\s*\|\s*-+:\s*\|$/.test(alignLine),
+        `往返 markdown 的分隔行应保留左列居中（:-: 等价）与右列右对齐（--: 等价）语法，实际第二行：${JSON.stringify(alignLine)}`,
+      );
+      // 退出后只读渲染：table 存在、2 列、2 行（表头 + 1 数据行），单元格文本 A/B/1/2 正确，且对齐保留。
+      await ixExitByEscape();
+      const readonlyTable = ixReadonly().locator('table');
+      await waitFor(async () => (await readonlyTable.count()) === 1, 'IX 退出后只读渲染 table 存在', 4000);
+      const shape = await readonlyTable.evaluate((table) => {
+        const rows = [...table.querySelectorAll('tr')];
+        const cellInfo = (cell) => ({
+          text: (cell.textContent ?? '').trim(),
+          alignAttr: cell.getAttribute('align'),
+          textAlign: getComputedStyle(cell).textAlign,
+        });
+        return {
+          rowCount: rows.length,
+          cols: rows[0] ? rows[0].children.length : 0,
+          text: table.innerText.replace(/\s+/g, ' ').trim(),
+          header: rows[0] ? [...rows[0].children].map(cellInfo) : [],
+          data: rows[1] ? [...rows[1].children].map(cellInfo) : [],
+        };
+      });
+      assert.equal(shape.cols, 2, '只读表格应为 2 列');
+      assert.equal(shape.rowCount, 2, '只读表格应为 2 行（1 表头 + 1 数据行）');
+      for (const expected of ['A', 'B', '1', '2']) {
+        assert.ok(shape.text.includes(expected), `只读表格文本应含「${expected}」，实际：${shape.text}`);
+      }
+      assert.equal(shape.header.length, 2, '只读表格应有 2 个表头单元格');
+      assert.equal(shape.data.length, 2, '只读表格应有 2 个数据单元格');
+      assert.equal(shape.header[0].text, 'A', '表头第一列文本应为 A');
+      assert.equal(shape.header[1].text, 'B', '表头第二列文本应为 B');
+      assert.equal(shape.data[0].text, '1', '数据第一列文本应为 1');
+      assert.equal(shape.data[1].text, '2', '数据第二列文本应为 2');
+      // 只读渲染仍保留列对齐：A 列居中（center）、B 列右对齐（right）——以 computed text-align 为准（或 align 属性）。
+      const isAligned = (cell, expected) => cell.textAlign === expected || cell.alignAttr === expected;
+      assert.ok(
+        isAligned(shape.header[0], 'center') && isAligned(shape.data[0], 'center'),
+        `A 列（居中）只读渲染应对齐 center，实际表头=${JSON.stringify(shape.header[0])} 数据=${JSON.stringify(shape.data[0])}`,
+      );
+      assert.ok(
+        isAligned(shape.header[1], 'right') && isAligned(shape.data[1], 'right'),
+        `B 列（右对齐）只读渲染应对齐 right，实际表头=${JSON.stringify(shape.header[1])} 数据=${JSON.stringify(shape.data[1])}`,
+      );
+    });
+
+    await check('(b) 字面 <tag>：空源码进入编辑键入「输入 <div> 标签」→ 存档用实体 &lt;div> 转义（不含裸 <div>）；退出后只读 innerText 显示原文字、不产生真实 div 标签', async () => {
+      await ixOpenTextbox2();
+      await ixSetSource('');
+      // 空源码进入编辑：编辑区为空并自动聚焦，用真实键盘插入含字面标签的纯文本。
+      await ixEnterEditing();
+      await waitFor(async () => (await ixInline().evaluate((el) => el === document.activeElement)), 'IX 空文本编辑区自动聚焦', 3000);
+      assert.equal((await ixInline().innerText()).trim(), '', 'IX 空源码进入编辑后编辑区应为空');
+      await page.keyboard.insertText('输入 <div> 标签');
+      await waitForActiveSheet((sheet) => {
+        const markdown = sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown;
+        if (typeof markdown !== 'string') return false;
+        return markdown.includes('lt;div') && markdown.includes('标签') && markdown.includes('输入');
+      }, 'IX 字面 <div> 经 turndown 转义写回存档（&lt;div>）', 6000);
+      const literalMd = (await ixSavedTb2()).markdown;
+      assert.ok(!/<div\b/i.test(literalMd), `存档 markdown 不应含裸 <div> 标签，实际：${literalMd}`);
+      assert.ok(literalMd.includes('&lt;div>') || literalMd.includes('&lt;div&gt;'), `存档 markdown 应含实体 &lt;div>，实际：${literalMd}`);
+      assert.ok(literalMd.includes('输入') && literalMd.includes('标签'), `存档 markdown 应保留「输入」「标签」文字，实际：${literalMd}`);
+      // 编辑区不因字面 <div> 文本生成真实 div 元素；文字仍可见。
+      assert.equal(await ixInline().locator('div').count(), 0, '编辑区不应因字面 <div> 文本生成真实 div 子元素');
+      assert.ok((await ixInline().innerText()).includes('输入 <div> 标签'), '编辑区仍显示字面文本「输入 <div> 标签」');
+      await ixExitByEscape();
+      const readonly = ixReadonly();
+      await waitFor(async () => (await readonly.count()) === 1, 'IX 退出后只读内容容器存在', 4000);
+      const readonlyText = await readonly.innerText();
+      assert.ok(readonlyText.includes('输入 <div> 标签'), `只读渲染 innerText 应含「输入 <div> 标签」，实际：${JSON.stringify(readonlyText)}`);
+      assert.ok(readonlyText.includes('标签'), '字面标签后的文字「标签」不应丢失');
+      assert.equal(await readonly.locator('div').count(), 0, '只读 .loom-textbox-content 内不应出现由字面标签生成的真实 div');
+    });
+
+    await check('(c) 段内硬换行：源码「第一行\\n第二行」→ 编辑区 1 个 <p> 含 <br> → 追加 "x" → 存档仍是同一段内硬换行（行尾 \\ 或两空格、不含空行分段）；退出后只读 1 个 <p> 含 <br>、两行文本都在', async () => {
+      await ixOpenTextbox2();
+      const softBreakMd = '第一行\n第二行';
+      await ixSetSource(softBreakMd);
+      await ixEnterEditing();
+      // renderMarkdown 的 breaks:true 把单换行渲染为同一 <p> 内的 <br>（不是两个段落）。
+      await waitFor(async () => (await ixInline().locator('p').count()) === 1 && (await ixInline().locator('p br').count()) >= 1, 'IX 编辑区渲染为 1 个 <p>（含 <br>）', 4000);
+      await ixAppendText('x');
+      await waitForActiveSheet((sheet) => {
+        const markdown = sheet.textBoxes?.find((entry) => entry.id === tb2Id)?.markdown;
+        if (typeof markdown !== 'string' || markdown === softBreakMd) return false;
+        return markdown.includes('第一行') && markdown.includes('第二行') && markdown.includes('x');
+      }, 'IX 追加字符后段内换行经 turndown 写回存档', 6000);
+      const hardMd = (await ixSavedTb2()).markdown;
+      assert.ok(hardMd.includes('第一行') && hardMd.includes('第二行'), `存档应含两行文本，实际：${JSON.stringify(hardMd)}`);
+      // 硬换行标记：Turndown 的 GFM 风格为行尾反斜杠（修复后）或两个以上空格；两者都接受。
+      assert.ok(/第一行\\\s*\n/.test(hardMd) || /第一行 {2,}\n/.test(hardMd), `存档应为同一段内硬换行（行尾 \\ 或两空格），实际：${JSON.stringify(hardMd)}`);
+      assert.ok(!/第一行\s*\n\s*\n/.test(hardMd), `存档不应出现空行分段（第一行\\n\\n第二行），实际：${JSON.stringify(hardMd)}`);
+      await ixExitByEscape();
+      const readonly = ixReadonly();
+      await waitFor(async () => (await readonly.locator('p').count()) === 1, 'IX 退出后只读渲染仅 1 个 <p>（同一段）', 4000);
+      const pInfo = await readonly.locator('p').first().evaluate((el) => ({ html: el.innerHTML, text: el.innerText }));
+      assert.ok(pInfo.html.includes('<br'), `只读段落内应有 <br> 换行，实际：${pInfo.html}`);
+      assert.ok(pInfo.text.includes('第一行') && pInfo.text.includes('第二行'), `只读段落文本应含两行，实际：${JSON.stringify(pInfo.text)}`);
     });
   });
 

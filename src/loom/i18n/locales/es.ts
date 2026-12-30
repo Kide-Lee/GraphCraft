@@ -1141,4 +1141,8 @@ export const es: Record<string, string> = {
     'Esta página solo contiene anotaciones o controles. El PNG solo incluye tarjetas, tablas y enlaces.',
   '收起容器': 'Contraer contenedor',
   '展开容器': 'Expandir contenedor',
+  '宽度': 'Ancho',
+  '高度': 'Alto',
+  '锁定比例': 'Bloquear proporción',
+  '解锁比例': 'Desbloquear proporción',
 };

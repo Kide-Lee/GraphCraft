@@ -1,0 +1,54 @@
+/*
+ * 文本框画布内 WYSIWYG 编辑（contentEditable 元素，.loom-textbox-inline-editor）。
+ *
+ * 编辑区同时带 .loom-textbox-content 与 .loom-markdown：只读排版（标题 / 段落 / 列表 /
+ * 表格 / 代码块等）复用 canvas.css 的 .loom-markdown 规则，这里只补 contentEditable
+ * 专属的盒模型与交互样式。选择器加 .loom-textbox 前缀提高优先级，避免与 canvas.css
+ * 里 .loom-textbox-content 的通用规则（min-height:0、padding 等）受加载顺序影响。
+ * 颜色 / 字号只使用 --gc-* 变量。
+ */
+.loom-textbox .loom-textbox-inline-editor {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  width: 100%;
+  /*
+   * min-height: 0：不撑高小文本框（48-80px 高时编辑内容不超出框，超出部分在框内滚动）；
+   * 空内容时 flex: 1 仍填满整个文本框区域，可点击聚焦并输入。
+   */
+  min-height: 0;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border: 0;
+  border-radius: var(--gc-radius-md);
+  outline: none;
+  background: transparent;
+  color: var(--gc-text-1);
+  font-size: var(--gc-font-body);
+  line-height: 1.65;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* 只读排版把链接设为不可交互（防死链）；编辑态恢复指针事件，便于鼠标点击定位 / 选取链接文字。 */
+.loom-textbox .loom-textbox-inline-editor a {
+  pointer-events: auto;
+  cursor: text;
+}
+
+/*
+ * contentEditable 里回车常生成 <div> 作为新行：给编辑区直接子级 div 与只读 .loom-markdown p
+ * 相同的段距（canvas.css: margin: 0 0 0.6em），Enter 新行在编辑态与只读视觉一致；最后一个
+ * 子级与 .loom-markdown > :last-child 一致不留底部段距，不额外撑高编辑区。
+ */
+.loom-textbox .loom-textbox-inline-editor > div {
+  margin: 0 0 0.6em;
+}
+
+.loom-textbox .loom-textbox-inline-editor > div:last-child {
+  margin-bottom: 0;
+}

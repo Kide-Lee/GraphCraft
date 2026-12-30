@@ -353,6 +353,7 @@ function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record
       w: textBox.w,
       h: textBox.h,
       markdown: textBox.markdown,
+      ...(textBox.lockAspect === true ? { lockAspect: true } : {}),
     }));
   }
   const containers = normalizeContainers((sheet as { containers?: unknown }).containers);
@@ -365,6 +366,7 @@ function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record
       w: container.w,
       h: container.h,
       ...(container.collapsed === true ? { collapsed: true } : {}),
+      ...(container.lockAspect === true ? { lockAspect: true } : {}),
     }));
   }
   const shapes = normalizeShapes((sheet as { shapes?: unknown }).shapes);
@@ -380,6 +382,7 @@ function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record
       stroke: shape.stroke,
       strokeWidth: shape.strokeWidth,
       ...(typeof shape.svg === 'string' && shape.svg !== '' ? { svg: shape.svg } : {}),
+      ...(shape.lockAspect === true ? { lockAspect: true } : {}),
     }));
   }
   return sheetOut;

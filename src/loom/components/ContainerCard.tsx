@@ -102,7 +102,7 @@ export function ContainerCard({
           event.stopPropagation();
         }}
       >
-        <div className="loom-container-collapsed-head">
+        <div className={`loom-container-collapsed-head${title ? '' : ' is-untitled'}`}>
           {title && (
             <span className="loom-container-collapsed-title" title={title}>
               {title}

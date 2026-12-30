@@ -1663,6 +1663,19 @@ export function Canvas({
     const startY = event.clientY;
     const vp = viewportRef.current;
     const z = Number.isFinite(vp.zoom) && Math.abs(vp.zoom) > 1e-6 ? vp.zoom : 1;
+    // 读取一次当前对象的 lockAspect（拖动过程中不变）；起始宽高异常时按未锁定处理，避免除零。
+    const current =
+      ref.kind === 'text-box'
+        ? sheetRef.current.textBoxes.find((t) => t.id === ref.id)
+        : ref.kind === 'container'
+          ? sheetRef.current.containers.find((c) => c.id === ref.id)
+          : sheetRef.current.shapes.find((s) => s.id === ref.id);
+    const lockedAspect =
+      current?.lockAspect === true &&
+      Number.isFinite(start.w) &&
+      start.w > 0 &&
+      Number.isFinite(start.h) &&
+      start.h > 0;
     let started = false;
     let settled = false;
     try {
@@ -1710,21 +1723,61 @@ export function Canvas({
       let y = start.y;
       let w = start.w;
       let h = start.h;
-      if (hasE || hasW) {
-        w = Math.min(
-          start.limits.w.max,
-          Math.max(start.limits.w.min, roundTenth(hasE ? start.w + worldDx : start.w - worldDx)),
-        );
-        // 拖西侧边时右边界固定：x 随新宽度同步移动。
-        if (hasW) x = roundTenth(start.x + (start.w - w));
-      }
-      if (hasS || hasN) {
-        h = Math.min(
-          start.limits.h.max,
-          Math.max(start.limits.h.min, roundTenth(hasN ? start.h - worldDy : start.h + worldDy)),
-        );
-        // 拖北侧边时下边界固定：y 随新高度同步移动。
-        if (hasN) y = roundTenth(start.y + (start.h - h));
+      if (lockedAspect) {
+        // 锁定宽高比：按比例缩放，宽高同时变化。
+        const w0 = start.w;
+        const h0 = start.h;
+        const { min: minW, max: maxW } = start.limits.w;
+        const { min: minH, max: maxH } = start.limits.h;
+        // 同时满足宽、高 limits 的 scale 可行区间。
+        const scaleMin = Math.max(minW / w0, minH / h0);
+        const scaleMax = Math.min(maxW / w0, maxH / h0);
+        const clampScale = (value: number): number => {
+          if (!Number.isFinite(value)) return 1;
+          // 起止尺寸正常情况下 1 必在区间内；区间为空（异常数据）时回退到 1，最后再按 limits 兜底。
+          if (!(scaleMin <= scaleMax)) return 1;
+          return Math.min(scaleMax, Math.max(scaleMin, value));
+        };
+        let rawScale: number;
+        if ((hasE || hasW) && (hasS || hasN)) {
+          // 角手柄：取变化幅度更大的轴决定比例（drawio 风格）。
+          const candW = hasE ? w0 + worldDx : w0 - worldDx;
+          const candH = hasS ? h0 + worldDy : h0 - worldDy;
+          const scaleW = candW / w0;
+          const scaleH = candH / h0;
+          rawScale = Math.abs(scaleW - 1) >= Math.abs(scaleH - 1) ? scaleW : scaleH;
+        } else if (hasE || hasW) {
+          // 仅左右边：宽度候选决定比例，高度随之变化（顶端固定，y 不变）。
+          rawScale = (hasE ? w0 + worldDx : w0 - worldDx) / w0;
+        } else {
+          // 仅上下边：高度候选决定比例，宽度随之变化（左侧固定，x 不变）。
+          rawScale = (hasS ? h0 + worldDy : h0 - worldDy) / h0;
+        }
+        const scale = clampScale(rawScale);
+        // roundTenth 后再按 limits 夹一次，保证不越界（limits 为 0.1 的整数倍，正常情况下不破坏比例）。
+        w = Math.min(maxW, Math.max(minW, roundTenth(w0 * scale)));
+        h = Math.min(maxH, Math.max(minH, roundTenth(h0 * scale)));
+        // 拖西侧边时右边界固定：x 随新宽度同步移动；拖北侧边时下边界固定：y 随新高度同步移动。
+        if (hasW) x = roundTenth(start.x + (w0 - w));
+        if (hasN) y = roundTenth(start.y + (h0 - h));
+      } else {
+        // 未锁定宽高比：保持原有 8 方向独立缩放逻辑。
+        if (hasE || hasW) {
+          w = Math.min(
+            start.limits.w.max,
+            Math.max(start.limits.w.min, roundTenth(hasE ? start.w + worldDx : start.w - worldDx)),
+          );
+          // 拖西侧边时右边界固定：x 随新宽度同步移动。
+          if (hasW) x = roundTenth(start.x + (start.w - w));
+        }
+        if (hasS || hasN) {
+          h = Math.min(
+            start.limits.h.max,
+            Math.max(start.limits.h.min, roundTenth(hasN ? start.h - worldDy : start.h + worldDy)),
+          );
+          // 拖北侧边时下边界固定：y 随新高度同步移动。
+          if (hasN) y = roundTenth(start.y + (start.h - h));
+        }
       }
       if (ref.kind === 'text-box') handlersRef.current.onUpdateTextBox(ref.id, { x, y, w, h });
       else if (ref.kind === 'shape') handlersRef.current.onUpdateShape(ref.id, { x, y, w, h });

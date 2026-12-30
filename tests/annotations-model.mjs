@@ -1955,6 +1955,491 @@ check('normalize / reconcile / parse：svg 与 collapsed 的脏数据清洗规�
   }
 });
 
+/* ── 宽高比锁定（lockAspect） ─────────────────────────────── */
+
+check('lockAspect：三类对象 update 仅接受 boolean（true 写入 / false 删除 / 非 boolean 忽略 / 无变化原引用 / 未知 id 原样）', () => {
+  let state = blankState();
+  const sheetId = sheetOf(state).id;
+  const added = documentMod.addSheet(state);
+  state = added.state;
+  const secondId = added.sheetId;
+  const tb = documentMod.createTextBox(state, sheetId, 10, 20);
+  state = tb.state;
+  const ct = documentMod.createContainer(state, sheetId, 30, 40);
+  state = ct.state;
+  const sh = documentMod.createShape(state, sheetId, 'rectangle', 50, 60);
+  state = sh.state;
+  const tbId = tb.textBoxId;
+  const ctId = ct.containerId;
+  const shId = sh.shapeId;
+  const badValues = ['yes', 'true', 1, 0, null, {}, [], undefined];
+
+  // 新建对象不带 lockAspect（缺省不锁）
+  assert.equal('lockAspect' in textBoxOf(state, sheetId, tbId), false, 'createTextBox 不应带 lockAspect');
+  assert.equal('lockAspect' in containerOf(state, sheetId, ctId), false, 'createContainer 不应带 lockAspect');
+  assert.equal('lockAspect' in shapeOf(state, sheetId, shId), false, 'createShape 不应带 lockAspect');
+  const originalTb = textBoxOf(state, sheetId, tbId);
+  const originalCt = containerOf(state, sheetId, ctId);
+  const originalSh = shapeOf(state, sheetId, shId);
+
+  // ── 文本框 ──
+  let before = state;
+  state = documentMod.updateTextBox(state, sheetId, tbId, { lockAspect: true });
+  let box = textBoxOf(state, sheetId, tbId);
+  assert.equal(box.lockAspect, true, '文本框 true 应写入 lockAspect:true');
+  assert.deepEqual(
+    { x: box.x, y: box.y, w: box.w, h: box.h, markdown: box.markdown },
+    { x: originalTb.x, y: originalTb.y, w: originalTb.w, h: originalTb.h, markdown: originalTb.markdown },
+    '锁定只写标记，不改变几何 / 内容',
+  );
+  assert.equal('lockAspect' in textBoxOf(before, sheetId, tbId), false, '不得修改传入快照');
+  let locked = state;
+  assert.equal(
+    documentMod.updateTextBox(state, sheetId, tbId, { lockAspect: true }),
+    locked,
+    '文本框已锁定时再传 true 应返回原快照引用',
+  );
+  for (const bad of badValues) {
+    assert.equal(
+      documentMod.updateTextBox(state, sheetId, tbId, { lockAspect: bad }),
+      state,
+      `文本框已锁定时 lockAspect=${String(bad)} 非 boolean 应忽略`,
+    );
+  }
+  // 更新其它字段时保留 lockAspect
+  state = documentMod.updateTextBox(state, sheetId, tbId, { markdown: 'lock-x', w: 300 });
+  box = textBoxOf(state, sheetId, tbId);
+  assert.equal(box.lockAspect, true, '更新其它字段应保留 lockAspect');
+  assert.equal(box.markdown, 'lock-x');
+  assert.equal(box.w, 300);
+  // false 取消锁定：删除字段（不写 false）
+  state = documentMod.updateTextBox(state, sheetId, tbId, { lockAspect: false });
+  box = textBoxOf(state, sheetId, tbId);
+  assert.equal(box.lockAspect, undefined);
+  assert.equal('lockAspect' in box, false, '取消锁定应删除字段而不是写 false');
+  const unlockedTb = state;
+  assert.equal(
+    documentMod.updateTextBox(state, sheetId, tbId, { lockAspect: false }),
+    unlockedTb,
+    '文本框未锁定时再传 false 应返回原快照引用',
+  );
+  for (const bad of badValues) {
+    assert.equal(
+      documentMod.updateTextBox(state, sheetId, tbId, { lockAspect: bad }),
+      unlockedTb,
+      `文本框未锁定时 lockAspect=${String(bad)} 非 boolean 应忽略`,
+    );
+  }
+
+  // ── 容器 ──
+  before = state;
+  state = documentMod.updateContainer(state, sheetId, ctId, { lockAspect: true });
+  let container = containerOf(state, sheetId, ctId);
+  assert.equal(container.lockAspect, true, '容器 true 应写入 lockAspect:true');
+  assert.deepEqual(
+    { title: container.title, x: container.x, y: container.y, w: container.w, h: container.h },
+    { title: originalCt.title, x: originalCt.x, y: originalCt.y, w: originalCt.w, h: originalCt.h },
+    '锁定只写标记，不改变容器几何 / 标题',
+  );
+  assert.equal('lockAspect' in containerOf(before, sheetId, ctId), false, '不得修改传入快照');
+  locked = state;
+  assert.equal(
+    documentMod.updateContainer(state, sheetId, ctId, { lockAspect: true }),
+    locked,
+    '容器已锁定时再传 true 应返回原快照引用',
+  );
+  for (const bad of badValues) {
+    assert.equal(
+      documentMod.updateContainer(state, sheetId, ctId, { lockAspect: bad }),
+      state,
+      `容器已锁定时 lockAspect=${String(bad)} 非 boolean 应忽略`,
+    );
+  }
+  // 与 collapsed / 其它字段共存且互不破坏
+  state = documentMod.updateContainer(state, sheetId, ctId, { collapsed: true, title: '  锁定容器  ', w: 520 });
+  container = containerOf(state, sheetId, ctId);
+  assert.equal(container.lockAspect, true, '更新其它字段应保留 lockAspect');
+  assert.equal(container.collapsed, true, 'collapsed 照常生效');
+  assert.equal(container.title, '锁定容器');
+  assert.equal(container.w, 520);
+  // 取消锁定：只删 lockAspect，不碰 collapsed
+  state = documentMod.updateContainer(state, sheetId, ctId, { lockAspect: false });
+  container = containerOf(state, sheetId, ctId);
+  assert.equal('lockAspect' in container, false, '取消锁定应删除字段而不是写 false');
+  assert.equal(container.collapsed, true, '取消比例锁不应影响 collapsed');
+  assert.equal(container.title, '锁定容器');
+  const unlockedCt = state;
+  assert.equal(
+    documentMod.updateContainer(state, sheetId, ctId, { lockAspect: false }),
+    unlockedCt,
+    '容器未锁定时再传 false 应返回原快照引用',
+  );
+  for (const bad of badValues) {
+    assert.equal(
+      documentMod.updateContainer(state, sheetId, ctId, { lockAspect: bad }),
+      unlockedCt,
+      `容器未锁定时 lockAspect=${String(bad)} 非 boolean 应忽略`,
+    );
+  }
+  state = documentMod.updateContainer(state, sheetId, ctId, { collapsed: false });
+  container = containerOf(state, sheetId, ctId);
+  assert.equal('collapsed' in container, false);
+  assert.equal('lockAspect' in container, false);
+
+  // ── 形状 ──
+  const customSvg = '<svg fill="#123456" stroke="#abcdef" stroke-width="3"><circle cx="50" cy="50" r="40" /></svg>';
+  before = state;
+  state = documentMod.updateShape(state, sheetId, shId, { lockAspect: true, svg: customSvg });
+  let shape = shapeOf(state, sheetId, shId);
+  assert.equal(shape.lockAspect, true, '形状 true 应写入 lockAspect:true');
+  assert.equal(shape.svg, customSvg, '与 svg 同 patch 时互不破坏');
+  assert.equal(shape.fill, '#123456');
+  assert.equal(shape.stroke, '#abcdef');
+  assert.equal(shape.strokeWidth, 3);
+  assert.deepEqual(
+    { x: shape.x, y: shape.y, w: shape.w, h: shape.h },
+    { x: originalSh.x, y: originalSh.y, w: originalSh.w, h: originalSh.h },
+    '锁定不改变形状几何',
+  );
+  assert.equal('lockAspect' in shapeOf(before, sheetId, shId), false, '不得修改传入快照');
+  locked = state;
+  assert.equal(
+    documentMod.updateShape(state, sheetId, shId, { lockAspect: true }),
+    locked,
+    '形状已锁定时再传 true 应返回原快照引用',
+  );
+  for (const bad of badValues) {
+    assert.equal(
+      documentMod.updateShape(state, sheetId, shId, { lockAspect: bad }),
+      state,
+      `形状已锁定时 lockAspect=${String(bad)} 非 boolean 应忽略`,
+    );
+  }
+  // 改样式仍保留 lockAspect 并照常同步 svg 根；lockAspect 不参与 restyle / 不进源码
+  state = documentMod.updateShape(state, sheetId, shId, { fill: '#ff8800' });
+  shape = shapeOf(state, sheetId, shId);
+  assert.equal(shape.lockAspect, true, '改样式应保留 lockAspect');
+  assert.equal(shape.fill, '#ff8800');
+  assert.ok(shape.svg.includes('fill="#ff8800" stroke="#abcdef" stroke-width="3">'));
+  assert.ok(!shape.svg.includes('lockAspect'), 'lockAspect 不应被写进 svg 源码');
+  // 清空 svg（''）仍保留 lockAspect
+  state = documentMod.updateShape(state, sheetId, shId, { svg: '' });
+  shape = shapeOf(state, sheetId, shId);
+  assert.equal(shape.svg, '');
+  assert.equal(shape.lockAspect, true, '清空 svg 不应影响 lockAspect');
+  // 取消锁定仍保留 svg 清空态
+  state = documentMod.updateShape(state, sheetId, shId, { lockAspect: false });
+  shape = shapeOf(state, sheetId, shId);
+  assert.equal('lockAspect' in shape, false, '取消锁定应删除字段而不是写 false');
+  assert.equal(shape.svg, '', '取消锁定不应影响 svg 清空态');
+  const unlockedSh = state;
+  assert.equal(
+    documentMod.updateShape(state, sheetId, shId, { lockAspect: false }),
+    unlockedSh,
+    '形状未锁定时再传 false 应返回原快照引用',
+  );
+  for (const bad of badValues) {
+    assert.equal(
+      documentMod.updateShape(state, sheetId, shId, { lockAspect: bad }),
+      unlockedSh,
+      `形状未锁定时 lockAspect=${String(bad)} 非 boolean 应忽略`,
+    );
+  }
+
+  // 未知 id 原样返回；未知页抛 LoomError；其它页不受影响
+  assert.equal(documentMod.updateTextBox(state, sheetId, '缺失文本框', { lockAspect: true }), state);
+  assert.equal(documentMod.updateContainer(state, sheetId, '缺失容器', { lockAspect: true }), state);
+  assert.equal(documentMod.updateShape(state, sheetId, '缺失形状', { lockAspect: true }), state);
+  expectThrows(() => documentMod.updateTextBox(state, '不存在页', tbId, { lockAspect: true }), '标签页不存在');
+  expectThrows(() => documentMod.updateContainer(state, '不存在页', ctId, { lockAspect: true }), '标签页不存在');
+  expectThrows(() => documentMod.updateShape(state, '不存在页', shId, { lockAspect: true }), '标签页不存在');
+  assert.equal(sheetById(state, secondId).textBoxes.length, 0);
+  assert.equal(sheetById(state, secondId).containers.length, 0);
+  assert.equal(sheetById(state, secondId).shapes.length, 0);
+});
+
+check('lockAspect：normalize / reconcile / parse 仅保留严格 true（false / 字符串 / 数字 / null 丢弃；旧数据缺省不锁）', () => {
+  // ── normalizeTextBoxes ──
+  const tbBase = { x: 1, y: 2, w: 240, h: 160, markdown: '' };
+  const rawTbLocked = { ...tbBase, id: 't1', lockAspect: true };
+  const normalizedTbs = documentMod.normalizeTextBoxes([
+    rawTbLocked,
+    { ...tbBase, id: 't2', lockAspect: false },
+    { ...tbBase, id: 't3', lockAspect: 'yes' },
+    { ...tbBase, id: 't4', lockAspect: 1 },
+    { ...tbBase, id: 't5', lockAspect: 0 },
+    { ...tbBase, id: 't6', lockAspect: null },
+    { ...tbBase, id: 't7' },
+  ]);
+  assert.deepEqual(normalizedTbs.map((item) => item.id), ['t1', 't2', 't3', 't4', 't5', 't6', 't7']);
+  assert.equal(normalizedTbs[0], rawTbLocked, '已清洗的锁定义本框应保持原对象引用');
+  assert.equal(normalizedTbs[0].lockAspect, true);
+  for (let index = 1; index < normalizedTbs.length; index += 1) {
+    assert.equal('lockAspect' in normalizedTbs[index], false, `文本框非 true lockAspect 应丢弃（index ${index}）`);
+  }
+  documentMod
+    .normalizeTextBoxes(normalizedTbs)
+    .forEach((item, index) => assert.equal(item, normalizedTbs[index], '文本框已清洗项再次 normalize 保持引用'));
+
+  // ── normalizeContainers（与 collapsed 共存） ──
+  const ctBase = { title: '容器', x: 1, y: 2, w: 480, h: 320 };
+  const normalizedCts = documentMod.normalizeContainers([
+    { ...ctBase, id: 'c1', collapsed: true, lockAspect: true },
+    { ...ctBase, id: 'c2', collapsed: true, lockAspect: 'yes' },
+    { ...ctBase, id: 'c3', collapsed: true, lockAspect: 1 },
+    { ...ctBase, id: 'c4', collapsed: true, lockAspect: 0 },
+    { ...ctBase, id: 'c5', lockAspect: false },
+    { ...ctBase, id: 'c6', lockAspect: null },
+    { ...ctBase, id: 'c7', lockAspect: 'true' },
+    { ...ctBase, id: 'c8' },
+  ]);
+  assert.equal(normalizedCts[0].lockAspect, true);
+  assert.equal(normalizedCts[0].collapsed, true, 'collapsed 与 lockAspect 同时保留');
+  for (let index = 1; index < normalizedCts.length; index += 1) {
+    assert.equal('lockAspect' in normalizedCts[index], false, `容器非 true lockAspect 应丢弃（index ${index}）`);
+  }
+  // c2..c4 显式 collapsed:true（索引 1..3）；c5 没有 collapsed，不应纳入本断言。
+  for (const item of normalizedCts.slice(1, 4)) {
+    assert.equal(item.collapsed, true, '丢弃非法 lockAspect 不应影响 collapsed');
+  }
+  documentMod
+    .normalizeContainers(normalizedCts)
+    .forEach((item, index) => assert.equal(item, normalizedCts[index], '容器已清洗项再次 normalize 保持引用'));
+
+  // ── normalizeShapes（与 svg 共存） ──
+  const goodSvg = '<svg fill="#abc"><rect width="10" height="10" /></svg>';
+  const normalizedShs = documentMod.normalizeShapes([
+    { ...baseShape('s1'), lockAspect: true, svg: '' },
+    { ...baseShape('s2'), lockAspect: true, svg: goodSvg },
+    { ...baseShape('s3'), lockAspect: 'yes', svg: goodSvg },
+    { ...baseShape('s4'), lockAspect: 1, svg: '' },
+    { ...baseShape('s5'), lockAspect: 0 },
+    { ...baseShape('s6'), lockAspect: false },
+    { ...baseShape('s7'), lockAspect: null },
+    baseShape('s8'),
+  ]);
+  assert.equal(normalizedShs[0].lockAspect, true);
+  assert.equal(normalizedShs[0].svg, '', '空串 svg 与 lockAspect 同时保留');
+  assert.equal(normalizedShs[1].lockAspect, true);
+  assert.equal(normalizedShs[1].svg, goodSvg, 'svg 与 lockAspect 同时保留');
+  assert.equal(normalizedShs[2].svg, goodSvg, '丢弃非法 lockAspect 不应影响 svg');
+  assert.equal(normalizedShs[3].svg, '', '丢弃非法 lockAspect 不应影响空串 svg');
+  for (let index = 2; index < normalizedShs.length; index += 1) {
+    assert.equal('lockAspect' in normalizedShs[index], false, `形状非 true lockAspect 应丢弃（index ${index}）`);
+  }
+  documentMod
+    .normalizeShapes(normalizedShs)
+    .forEach((item, index) => assert.equal(item, normalizedShs[index], '形状已清洗项再次 normalize 保持引用'));
+
+  // ── reconcileEditor 脏数据 ──
+  const base = documentMod.createBlankEditorSnapshot();
+  const dirtySheet = {
+    ...base.layout.sheets[0],
+    textBoxes: [
+      { id: 'lt1', x: 0, y: 0, w: 240, h: 160, markdown: '', lockAspect: true },
+      { id: 'lt2', x: 0, y: 0, w: 240, h: 160, markdown: '', lockAspect: 'yes' },
+      { id: 'lt3', x: 0, y: 0, w: 240, h: 160, markdown: '', lockAspect: 1 },
+      { id: 'lt4', x: 0, y: 0, w: 240, h: 160, markdown: '', lockAspect: false },
+    ],
+    containers: [
+      { id: 'lc1', title: 'A', x: 0, y: 0, w: 400, h: 300, collapsed: true, lockAspect: true },
+      { id: 'lc2', title: 'B', x: 0, y: 0, w: 400, h: 300, lockAspect: 'yes' },
+      { id: 'lc3', title: 'C', x: 0, y: 0, w: 400, h: 300, lockAspect: 0 },
+      { id: 'lc4', title: 'D', x: 0, y: 0, w: 400, h: 300, lockAspect: 1 },
+    ],
+    shapes: [
+      { ...baseShape('ls1'), lockAspect: true, svg: goodSvg },
+      { ...baseShape('ls2'), lockAspect: 'yes' },
+      { ...baseShape('ls3'), lockAspect: 0 },
+      { ...baseShape('ls4'), lockAspect: null },
+    ],
+  };
+  const reconciled = documentMod.reconcileEditor({ doc: base.doc, layout: { ...base.layout, sheets: [dirtySheet] } });
+  const cleanSheet = reconciled.layout.sheets[0];
+  const cleanTb = (id) => cleanSheet.textBoxes.find((item) => item.id === id);
+  const cleanCt = (id) => cleanSheet.containers.find((item) => item.id === id);
+  const cleanSh = (id) => cleanSheet.shapes.find((item) => item.id === id);
+  assert.equal(cleanTb('lt1').lockAspect, true, 'reconcile：文本框 lockAspect:true 保留');
+  assert.equal('lockAspect' in cleanTb('lt1'), true);
+  for (const id of ['lt2', 'lt3', 'lt4']) {
+    assert.equal('lockAspect' in cleanTb(id), false, `reconcile：文本框 ${id} 非 true 丢弃`);
+  }
+  assert.equal(cleanCt('lc1').lockAspect, true, 'reconcile：容器 lockAspect:true 保留');
+  assert.equal(cleanCt('lc1').collapsed, true, 'reconcile：collapsed 不被破坏');
+  for (const id of ['lc2', 'lc3', 'lc4']) {
+    assert.equal('lockAspect' in cleanCt(id), false, `reconcile：容器 ${id} 非 true 丢弃`);
+  }
+  assert.equal(cleanSh('ls1').lockAspect, true, 'reconcile：形状 lockAspect:true 保留');
+  assert.equal(cleanSh('ls1').svg, goodSvg, 'reconcile：svg 不被破坏');
+  for (const id of ['ls2', 'ls3', 'ls4']) {
+    assert.equal('lockAspect' in cleanSh(id), false, `reconcile：形状 ${id} 非 true 丢弃`);
+  }
+  const reconciledAgain = documentMod.reconcileEditor(reconciled).layout.sheets[0];
+  reconciledAgain.textBoxes.forEach((item, index) => assert.equal(item, cleanSheet.textBoxes[index]));
+  reconciledAgain.containers.forEach((item, index) => assert.equal(item, cleanSheet.containers[index]));
+  reconciledAgain.shapes.forEach((item, index) => assert.equal(item, cleanSheet.shapes[index]));
+
+  // ── parse 脏数据 ──
+  const scene = buildScene();
+  const raw = JSON.parse(serializeMod.serializeProject(scene.state, serializeMod.buildInitialView(scene.state.layout)));
+  const rawSheet = raw.editor.sheets.find((sheet) => sheet.id === scene.sheetId);
+  rawSheet.textBoxes[0].lockAspect = true;
+  rawSheet.textBoxes[1].lockAspect = 'yes';
+  rawSheet.textBoxes[2].lockAspect = false;
+  rawSheet.containers[0].lockAspect = 1;
+  rawSheet.containers[1].lockAspect = true;
+  rawSheet.containers[2].lockAspect = 0;
+  rawSheet.shapes[0].lockAspect = true;
+  rawSheet.shapes[1].lockAspect = 'true';
+  rawSheet.shapes[2].lockAspect = null;
+  const parsed = serializeMod.parseProject(raw);
+  const parsedSheet = sheetById(parsed.snapshot, scene.sheetId);
+  assert.equal(parsedSheet.textBoxes[0].lockAspect, true);
+  assert.equal('lockAspect' in parsedSheet.textBoxes[1], false);
+  assert.equal('lockAspect' in parsedSheet.textBoxes[2], false);
+  assert.equal('lockAspect' in parsedSheet.containers[0], false);
+  assert.equal(parsedSheet.containers[1].lockAspect, true);
+  assert.equal('lockAspect' in parsedSheet.containers[2], false);
+  assert.equal(parsedSheet.shapes[0].lockAspect, true);
+  assert.equal('lockAspect' in parsedSheet.shapes[1], false);
+  assert.equal('lockAspect' in parsedSheet.shapes[2], false);
+  // parse 再导出：只有严格 true 的对象写出 lockAspect
+  const outSheet = serializeMod
+    .exportProject(parsed.snapshot, parsed.view)
+    .editor.sheets.find((sheet) => sheet.id === scene.sheetId);
+  assert.deepEqual(outSheet.textBoxes.map((item) => item.lockAspect === true), [true, false, false]);
+  assert.deepEqual(outSheet.containers.map((item) => item.lockAspect === true), [false, true, false]);
+  assert.deepEqual(outSheet.shapes.map((item) => item.lockAspect === true), [true, false, false]);
+  for (const item of [...outSheet.textBoxes, ...outSheet.containers, ...outSheet.shapes]) {
+    if (item.lockAspect !== true) assert.equal('lockAspect' in item, false, '非 true 不写出 lockAspect 字段');
+  }
+});
+
+check('lockAspect：serialize ↔ parse 往返保留（写在各自字段末尾）；取消锁定后不再导出；旧数据缺省不锁', () => {
+  const scene = buildScene();
+  const sheetId = scene.sheetId;
+
+  // 旧数据（无 lockAspect）解析：三对象都没有该字段（缺省不锁），导出也不写
+  const legacyView = serializeMod.buildInitialView(scene.state.layout);
+  const legacyParsed = serializeMod.parseProjectText(serializeMod.serializeProject(scene.state, legacyView));
+  const legacySheet = sheetById(legacyParsed.snapshot, sheetId);
+  for (const item of [...legacySheet.textBoxes, ...legacySheet.containers, ...legacySheet.shapes]) {
+    assert.equal('lockAspect' in item, false, '旧数据缺省不锁（不补 lockAspect 字段）');
+  }
+  const legacyOut = serializeMod
+    .exportProject(legacyParsed.snapshot, legacyParsed.view)
+    .editor.sheets.find((sheet) => sheet.id === sheetId);
+  for (const item of [...legacyOut.textBoxes, ...legacyOut.containers, ...legacyOut.shapes]) {
+    assert.equal('lockAspect' in item, false, '旧数据导出不含 lockAspect');
+  }
+
+  // 锁定三个对象；同时带 collapsed / svg / 其它字段，验证互不破坏
+  let state = scene.state;
+  const customSvg = '<svg fill="#102030" stroke="#405060" stroke-width="3"><rect /></svg>';
+  state = documentMod.updateTextBox(state, sheetId, scene.insideTextBoxId, { lockAspect: true });
+  state = documentMod.updateContainer(state, sheetId, scene.containerAId, { lockAspect: true, collapsed: true });
+  state = documentMod.updateShape(state, sheetId, scene.insideShapeId, { lockAspect: true, svg: customSvg });
+  const view = serializeMod.buildInitialView(state.layout);
+  const payload = serializeMod.exportProject(state, view);
+  const sheetOut = payload.editor.sheets.find((sheet) => sheet.id === sheetId);
+  const tbOut = sheetOut.textBoxes.find((item) => item.id === scene.insideTextBoxId);
+  const ctOut = sheetOut.containers.find((item) => item.id === scene.containerAId);
+  const shOut = sheetOut.shapes.find((item) => item.id === scene.insideShapeId);
+  assert.equal(tbOut.lockAspect, true);
+  assert.deepEqual(
+    Object.keys(tbOut),
+    ['id', 'x', 'y', 'w', 'h', 'markdown', 'lockAspect'],
+    'lockAspect 追加在文本框字段末尾',
+  );
+  assert.equal(ctOut.lockAspect, true);
+  assert.equal(ctOut.collapsed, true);
+  assert.deepEqual(
+    Object.keys(ctOut),
+    ['id', 'title', 'x', 'y', 'w', 'h', 'collapsed', 'lockAspect'],
+    'lockAspect 追加在容器字段末尾（collapsed 之后）',
+  );
+  assert.equal(shOut.lockAspect, true);
+  assert.equal(shOut.svg, customSvg);
+  assert.equal(shOut.fill, '#102030');
+  assert.equal(shOut.stroke, '#405060');
+  assert.equal(shOut.strokeWidth, 3);
+  assert.deepEqual(
+    Object.keys(shOut),
+    ['id', 'shape', 'x', 'y', 'w', 'h', 'fill', 'stroke', 'strokeWidth', 'svg', 'lockAspect'],
+    'lockAspect 追加在形状字段末尾（svg 之后）',
+  );
+  // 未锁定的其它对象不写 lockAspect（旧形态保持）
+  for (const item of sheetOut.textBoxes.filter((entry) => entry.id !== scene.insideTextBoxId)) {
+    assert.equal('lockAspect' in item, false);
+    assert.deepEqual(Object.keys(item).sort(), ['h', 'id', 'markdown', 'w', 'x', 'y']);
+  }
+  for (const item of sheetOut.containers.filter((entry) => entry.id !== scene.containerAId)) {
+    assert.equal('lockAspect' in item, false);
+  }
+  for (const item of sheetOut.shapes.filter((entry) => entry.id !== scene.insideShapeId)) {
+    assert.equal('lockAspect' in item, false);
+    assert.deepEqual(Object.keys(item).sort(), ['fill', 'h', 'id', 'shape', 'stroke', 'strokeWidth', 'w', 'x', 'y']);
+  }
+  assert.equal(JSON.stringify(payload.types).includes('lockAspect'), false, '业务 types 不含 lockAspect');
+
+  // 往返保留
+  const text = serializeMod.serializeProject(state, view);
+  const parsed = serializeMod.parseProjectText(text);
+  const parsedSheet = sheetById(parsed.snapshot, sheetId);
+  assert.equal(textBoxOf(parsed.snapshot, sheetId, scene.insideTextBoxId).lockAspect, true);
+  assert.equal(containerOf(parsed.snapshot, sheetId, scene.containerAId).lockAspect, true);
+  assert.equal(containerOf(parsed.snapshot, sheetId, scene.containerAId).collapsed, true);
+  assert.equal(shapeOf(parsed.snapshot, sheetId, scene.insideShapeId).lockAspect, true);
+  assert.equal(shapeOf(parsed.snapshot, sheetId, scene.insideShapeId).svg, customSvg);
+  assert.deepEqual(parsedSheet.textBoxes, sheetById(state, sheetId).textBoxes);
+  assert.deepEqual(parsedSheet.containers, sheetById(state, sheetId).containers);
+  assert.deepEqual(parsedSheet.shapes, sheetById(state, sheetId).shapes);
+  assert.deepEqual(JSON.parse(text), serializeMod.exportProject(parsed.snapshot, parsed.view), '往返导出稳定');
+  for (const item of [...parsedSheet.textBoxes, ...parsedSheet.containers, ...parsedSheet.shapes]) {
+    if (item.lockAspect !== true) assert.equal('lockAspect' in item, false);
+  }
+
+  // 取消锁定：字段删除，导出不含 lockAspect；collapsed / svg 等其它字段保持
+  state = documentMod.updateTextBox(state, sheetId, scene.insideTextBoxId, { lockAspect: false });
+  state = documentMod.updateContainer(state, sheetId, scene.containerAId, { lockAspect: false });
+  state = documentMod.updateShape(state, sheetId, scene.insideShapeId, { lockAspect: false });
+  assert.equal('lockAspect' in textBoxOf(state, sheetId, scene.insideTextBoxId), false);
+  assert.equal('lockAspect' in containerOf(state, sheetId, scene.containerAId), false);
+  assert.equal('lockAspect' in shapeOf(state, sheetId, scene.insideShapeId), false);
+  const view2 = serializeMod.buildInitialView(state.layout);
+  const payload2 = serializeMod.exportProject(state, view2);
+  const sheetOut2 = payload2.editor.sheets.find((sheet) => sheet.id === sheetId);
+  for (const item of [...sheetOut2.textBoxes, ...sheetOut2.containers, ...sheetOut2.shapes]) {
+    assert.equal('lockAspect' in item, false, '取消锁定 / 未锁定的对象导出不含 lockAspect');
+  }
+  assert.deepEqual(
+    Object.keys(sheetOut2.textBoxes.find((item) => item.id === scene.insideTextBoxId)),
+    ['id', 'x', 'y', 'w', 'h', 'markdown'],
+    '取消锁定后文本框导出恢复旧字段形态',
+  );
+  assert.deepEqual(
+    Object.keys(sheetOut2.containers.find((item) => item.id === scene.containerAId)),
+    ['id', 'title', 'x', 'y', 'w', 'h', 'collapsed'],
+    '取消锁定后容器保留 collapsed、不写 lockAspect',
+  );
+  assert.deepEqual(
+    Object.keys(sheetOut2.shapes.find((item) => item.id === scene.insideShapeId)),
+    ['id', 'shape', 'x', 'y', 'w', 'h', 'fill', 'stroke', 'strokeWidth', 'svg'],
+    '取消锁定后形状保留 svg、不写 lockAspect',
+  );
+  assert.equal(containerOf(state, sheetId, scene.containerAId).collapsed, true);
+  assert.equal(shapeOf(state, sheetId, scene.insideShapeId).svg, customSvg);
+
+  // 取消锁定后的往返：解析仍无 lockAspect，其它字段保留
+  const text2 = serializeMod.serializeProject(state, view2);
+  const parsed2 = serializeMod.parseProjectText(text2);
+  assert.equal('lockAspect' in textBoxOf(parsed2.snapshot, sheetId, scene.insideTextBoxId), false);
+  assert.equal('lockAspect' in containerOf(parsed2.snapshot, sheetId, scene.containerAId), false);
+  assert.equal('lockAspect' in shapeOf(parsed2.snapshot, sheetId, scene.insideShapeId), false);
+  assert.equal(containerOf(parsed2.snapshot, sheetId, scene.containerAId).collapsed, true);
+  assert.equal(shapeOf(parsed2.snapshot, sheetId, scene.insideShapeId).svg, customSvg);
+});
+
 /* ── 汇总 ─────────────────────────────────────────────────── */
 
 console.log('\n文本框 / 容器 / 预设形状 · 模型回归：\n');

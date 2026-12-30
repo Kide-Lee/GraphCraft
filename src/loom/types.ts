@@ -453,6 +453,11 @@ export interface TextBoxState {
   h: number;
   /** Markdown 源码；允许空串（画布占位提示由 UI 决定）。 */
   markdown: string;
+  /**
+   * 是否锁定宽高比：true = 锁定（调整宽 / 高时按当前比例联动）；缺省 / false = 不锁定。
+   * 仅影响 UI 的尺寸调整行为，不改变 w / h 的存储语义。
+   */
+  lockAspect?: boolean;
 }
 
 /** 带标题容器；成员关系由几何位置动态判定，不显式存储。 */
@@ -469,6 +474,11 @@ export interface ContainerState {
    * 仅影响绘制，不改变 x/y/w/h（数据矩形始终保持展开尺寸，供成员几何判定使用）。
    */
   collapsed?: boolean;
+  /**
+   * 是否锁定宽高比：true = 锁定（调整宽 / 高时按当前比例联动）；缺省 / false = 不锁定。
+   * 仅影响 UI 的尺寸调整行为，不改变 w / h 的存储语义。
+   */
+  lockAspect?: boolean;
 }
 
 /** 画布预设形状的种类（左上角坐标 + 宽高 + 填充 / 边框）。 */
@@ -506,6 +516,11 @@ export interface ShapeState {
    * 数据层只做长度 / 类型清洗，渲染前必须经 sanitizeShapeSvg 净化。
    */
   svg?: string;
+  /**
+   * 是否锁定宽高比：true = 锁定（调整宽 / 高时按当前比例联动）；缺省 / false = 不锁定。
+   * 仅影响 UI 的尺寸调整行为，不改变 w / h 的存储语义。
+   */
+  lockAspect?: boolean;
 }
 
 /** 画布装饰对象的种类：注释文本框 / 容器 / 形状。 */
@@ -532,16 +547,21 @@ export type TablePatch = Partial<
   >
 >;
 
-/** 注释文本框的可更新字段（x/y 有限数字；w/h 会被 clamp；markdown 原样字符串）。 */
-export type TextBoxPatch = Partial<Pick<TextBoxState, 'x' | 'y' | 'w' | 'h' | 'markdown'>>;
-/** 容器的可更新字段（title 会被规整并截断；w/h 会被 clamp；collapsed 仅接受 boolean）。 */
-export type ContainerPatch = Partial<Pick<ContainerState, 'x' | 'y' | 'w' | 'h' | 'title' | 'collapsed'>>;
+/** 注释文本框的可更新字段（x/y 有限数字；w/h 会被 clamp；markdown 原样字符串；lockAspect 仅接受 boolean）。 */
+export type TextBoxPatch = Partial<
+  Pick<TextBoxState, 'x' | 'y' | 'w' | 'h' | 'markdown' | 'lockAspect'>
+>;
+/** 容器的可更新字段（title 会被规整并截断；w/h 会被 clamp；collapsed / lockAspect 仅接受 boolean）。 */
+export type ContainerPatch = Partial<
+  Pick<ContainerState, 'x' | 'y' | 'w' | 'h' | 'title' | 'collapsed' | 'lockAspect'>
+>;
 /**
  * 预设形状的可更新字段（形状种类创建后不变）。
  * svg 为自定义 SVG 源码：任意 string（含 ''）都会被保存为自定义状态，'' 表示用户清空（右栏保留空串继续编辑）。
+ * lockAspect 仅接受 boolean（true = 锁定宽高比，false = 解除锁定）。
  */
 export type ShapePatch = Partial<
-  Pick<ShapeState, 'x' | 'y' | 'w' | 'h' | 'fill' | 'stroke' | 'strokeWidth' | 'svg'>
+  Pick<ShapeState, 'x' | 'y' | 'w' | 'h' | 'fill' | 'stroke' | 'strokeWidth' | 'svg' | 'lockAspect'>
 >;
 
 /** 一个标签页（工作表）里与业务数据无关的视图状态。 */

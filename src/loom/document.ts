@@ -3480,6 +3480,7 @@ function normalizeShapeColor(raw: unknown, fallback: string): string {
  * - id 缺失 / 重复 → uid('tb')；
  * - x/y 非有限 → 0；w/h 非有限 → 默认尺寸，否则 clamp 到 TEXT_BOX_LIMITS；
  * - markdown 非字符串 → 空串（合法字符串原样保留，含空串与控制字符）。
+ * - lockAspect 仅严格为 true 时保留（true 写出 lockAspect:true；false / 缺省 / 非 boolean 丢弃该字段）。
  * 无需改动的项保持原对象引用，便于 reconcile 判断是否有变化。
  */
 export function normalizeTextBoxes(raw: unknown): TextBoxState[] {
@@ -3498,18 +3499,21 @@ export function normalizeTextBoxes(raw: unknown): TextBoxState[] {
     const w = clampDecorationSize(rawW === undefined ? TEXT_BOX_SIZE.w : rawW, TEXT_BOX_LIMITS.w);
     const h = clampDecorationSize(rawH === undefined ? TEXT_BOX_SIZE.h : rawH, TEXT_BOX_LIMITS.h);
     const markdown = typeof item.markdown === 'string' ? item.markdown : '';
+    const lockAspect = item.lockAspect === true;
+    const lockAspectClean = lockAspect || item.lockAspect === undefined;
     if (
       id === item.id &&
       x === item.x &&
       y === item.y &&
       w === item.w &&
       h === item.h &&
-      markdown === item.markdown
+      markdown === item.markdown &&
+      lockAspectClean
     ) {
       result.push(item as unknown as TextBoxState);
       continue;
     }
-    result.push({ id, x, y, w, h, markdown });
+    result.push({ id, x, y, w, h, markdown, ...(lockAspect ? { lockAspect: true } : {}) });
   }
   return result;
 }
@@ -3517,6 +3521,7 @@ export function normalizeTextBoxes(raw: unknown): TextBoxState[] {
 /**
  * 清洗容器列表（规则同 normalizeTextBoxes）：title 经 sanitizeContainerTitle 规整；
  * id 缺失 / 重复 → uid('ct')；collapsed 仅在严格为 true 时保留（false / 缺省 / 非 boolean 视为展开）。
+ * lockAspect 同样仅在严格为 true 时保留（false / 缺省 / 非 boolean 视为不锁定并丢弃该字段）。
  */
 export function normalizeContainers(raw: unknown): ContainerState[] {
   if (!Array.isArray(raw)) return [];
@@ -3536,6 +3541,8 @@ export function normalizeContainers(raw: unknown): ContainerState[] {
     const title = sanitizeContainerTitle(item.title);
     const collapsed = item.collapsed === true;
     const collapsedClean = collapsed ? item.collapsed === true : item.collapsed === undefined;
+    const lockAspect = item.lockAspect === true;
+    const lockAspectClean = lockAspect || item.lockAspect === undefined;
     if (
       id === item.id &&
       x === item.x &&
@@ -3543,12 +3550,22 @@ export function normalizeContainers(raw: unknown): ContainerState[] {
       w === item.w &&
       h === item.h &&
       title === item.title &&
-      collapsedClean
+      collapsedClean &&
+      lockAspectClean
     ) {
       result.push(item as unknown as ContainerState);
       continue;
     }
-    result.push({ id, title, x, y, w, h, ...(collapsed ? { collapsed: true } : {}) });
+    result.push({
+      id,
+      title,
+      x,
+      y,
+      w,
+      h,
+      ...(collapsed ? { collapsed: true } : {}),
+      ...(lockAspect ? { lockAspect: true } : {}),
+    });
   }
   return result;
 }
@@ -3561,6 +3578,7 @@ export function normalizeContainers(raw: unknown): ContainerState[] {
  * - svg：仅接受长度不超过 SHAPE_SVG_MAX_LENGTH 的字符串并原样保留（含空串 '' 与首尾空白）。
  *   '' 是有效的「用户清空」状态，必须保留而不能丢弃回 undefined，否则右栏编辑器会被预设模板重置；
  *   非字符串 / 超长 → 丢弃该字段（超长整体丢弃而不是截断，避免把源码截成半截 SVG）；
+ * - lockAspect 仅严格为 true 时保留（true 写出 lockAspect:true；false / 缺省 / 非 boolean 丢弃该字段）；
  * - 其余尺寸 / id 规则与文本框一致，id 缺失 / 重复 → uid('sh')。
  */
 export function normalizeShapes(raw: unknown): ShapeState[] {
@@ -3591,6 +3609,8 @@ export function normalizeShapes(raw: unknown): ShapeState[] {
     if (typeof rawSvg === 'string' && rawSvg.length <= SHAPE_SVG_MAX_LENGTH) {
       svg = rawSvg;
     }
+    const lockAspect = item.lockAspect === true;
+    const lockAspectClean = lockAspect || item.lockAspect === undefined;
     if (
       id === item.id &&
       x === item.x &&
@@ -3601,12 +3621,25 @@ export function normalizeShapes(raw: unknown): ShapeState[] {
       fill === item.fill &&
       stroke === item.stroke &&
       strokeWidth === item.strokeWidth &&
-      svg === rawSvg
+      svg === rawSvg &&
+      lockAspectClean
     ) {
       result.push(item as unknown as ShapeState);
       continue;
     }
-    result.push({ id, shape, x, y, w, h, fill, stroke, strokeWidth, ...(svg !== undefined ? { svg } : {}) });
+    result.push({
+      id,
+      shape,
+      x,
+      y,
+      w,
+      h,
+      fill,
+      stroke,
+      strokeWidth,
+      ...(svg !== undefined ? { svg } : {}),
+      ...(lockAspect ? { lockAspect: true } : {}),
+    });
   }
   return result;
 }
@@ -3636,7 +3669,9 @@ export function createTextBox(
 
 /**
  * 更新注释文本框。x/y 需为有限数字，否则保留原值；w/h clamp 到 TEXT_BOX_LIMITS；
- * markdown 为字符串时原样写入（允许空串）。未知页抛 LoomError，未知文本框 id 原样返回。
+ * markdown 为字符串时原样写入（允许空串）；lockAspect 仅接受 boolean：true 写入 lockAspect:true，
+ * false 删除该字段（不写 false），非 boolean 忽略；未给出 lockAspect 时保持现状。
+ * 无任何字段变化时返回原快照引用。未知页抛 LoomError，未知文本框 id 原样返回。
  */
 export function updateTextBox(
   state: EditorSnapshot,
@@ -3656,20 +3691,26 @@ export function updateTextBox(
     const nextY = finiteNumber(changes.y);
     const nextW = finiteNumber(changes.w);
     const nextH = finiteNumber(changes.h);
+    const currentLockAspect = box.lockAspect === true;
+    const nextLockAspect =
+      typeof changes.lockAspect === 'boolean' ? changes.lockAspect : currentLockAspect;
+    const { lockAspect: _previousLockAspect, ...boxRest } = box;
     const next: TextBoxState = {
-      ...box,
+      ...boxRest,
       x: nextX ?? box.x,
       y: nextY ?? box.y,
       w: nextW === undefined ? box.w : clampDecorationSize(nextW, TEXT_BOX_LIMITS.w),
       h: nextH === undefined ? box.h : clampDecorationSize(nextH, TEXT_BOX_LIMITS.h),
       markdown: typeof changes.markdown === 'string' ? changes.markdown : box.markdown,
+      ...(nextLockAspect ? { lockAspect: true } : {}),
     };
     if (
       next.x === box.x &&
       next.y === box.y &&
       next.w === box.w &&
       next.h === box.h &&
-      next.markdown === box.markdown
+      next.markdown === box.markdown &&
+      nextLockAspect === currentLockAspect
     ) {
       return sheet;
     }
@@ -3717,6 +3758,8 @@ export function createContainer(
  * 去首尾空白，截断上限 CONTAINER_TITLE_MAX_LENGTH）；w/h clamp 到 CONTAINER_LIMITS；
  * collapsed 仅接受 boolean（true = 收起，false = 展开；非 boolean 忽略）。折叠只是视图状态，
  * 不改变 x/y/w/h，也不影响 containerMembers 的几何判定。
+ * lockAspect 仅接受 boolean：true 写入 lockAspect:true，false 删除该字段（不写 false），
+ * 非 boolean 忽略；未给出时保持现状。无任何字段变化时返回原快照引用。
  * 未知页抛 LoomError，未知容器 id 原样返回。
  */
 export function updateContainer(
@@ -3739,6 +3782,9 @@ export function updateContainer(
     const currentCollapsed = container.collapsed === true;
     const nextCollapsed =
       typeof changes.collapsed === 'boolean' ? changes.collapsed : currentCollapsed;
+    const currentLockAspect = container.lockAspect === true;
+    const nextLockAspect =
+      typeof changes.lockAspect === 'boolean' ? changes.lockAspect : currentLockAspect;
     const x = nextX ?? container.x;
     const y = nextY ?? container.y;
     const w = nextW === undefined ? container.w : clampDecorationSize(nextW, CONTAINER_LIMITS.w);
@@ -3750,11 +3796,16 @@ export function updateContainer(
       w === container.w &&
       h === container.h &&
       title === container.title &&
-      nextCollapsed === currentCollapsed
+      nextCollapsed === currentCollapsed &&
+      nextLockAspect === currentLockAspect
     ) {
       return sheet;
     }
-    const { collapsed: _previousCollapsed, ...containerRest } = container;
+    const {
+      collapsed: _previousCollapsed,
+      lockAspect: _previousLockAspect,
+      ...containerRest
+    } = container;
     const next: ContainerState = {
       ...containerRest,
       x,
@@ -3763,6 +3814,7 @@ export function updateContainer(
       h,
       title,
       ...(nextCollapsed ? { collapsed: true } : {}),
+      ...(nextLockAspect ? { lockAspect: true } : {}),
     };
     const updated = containers.slice();
     updated[index] = next;
@@ -3830,6 +3882,8 @@ export function createShape(
  *   用 restyleShapeSvg 仅重写根属性，把最终字段（显式 patch 优先于 svg 根读回值）同步回源码；
  *   svg 为 '' 时 restyle 原样返回 ''，字段照常更新；strokeWidth <= 0 时根 stroke 写 "none"，
  *   颜色仍保存在 ShapeState.stroke 字段。
+ * - lockAspect：仅 boolean 生效——true 写入 lockAspect:true；false 删除该字段（不写 false）；
+ *   非 boolean 忽略。它只是比例锁标记，不参与 svg 根样式读写 / restyle，也不影响其它字段。
  * - 无任何字段变化（含 svg 文本相同）时返回原快照引用。
  * 未知页抛 LoomError，未知形状 id 原样返回。
  */
@@ -3859,6 +3913,9 @@ export function updateShape(
     let nextStrokeWidth = hasStrokeWidthPatch
       ? clampDecorationSize(patchStrokeWidth, SHAPE_STROKE_WIDTH_LIMITS)
       : current.strokeWidth;
+    const currentLockAspect = current.lockAspect === true;
+    const nextLockAspect =
+      typeof changes.lockAspect === 'boolean' ? changes.lockAspect : currentLockAspect;
 
     // 自定义 SVG：任意不超过上限的字符串都保存为自定义状态；trim 为空统一保存为 ''。
     // '' 表示用户清空了源码（右栏仍显示空串，画布由 UI 按预设渲染）——不能删掉字段回退
@@ -3903,11 +3960,12 @@ export function updateShape(
       nextFill === current.fill &&
       nextStroke === current.stroke &&
       nextStrokeWidth === current.strokeWidth &&
-      nextSvg === current.svg
+      nextSvg === current.svg &&
+      nextLockAspect === currentLockAspect
     ) {
       return sheet;
     }
-    const { svg: _previousSvg, ...shapeRest } = current;
+    const { svg: _previousSvg, lockAspect: _previousLockAspect, ...shapeRest } = current;
     const next: ShapeState = {
       ...shapeRest,
       x,
@@ -3918,6 +3976,7 @@ export function updateShape(
       stroke: nextStroke,
       strokeWidth: nextStrokeWidth,
       ...(nextSvg !== undefined ? { svg: nextSvg } : {}),
+      ...(nextLockAspect ? { lockAspect: true } : {}),
     };
     const updated = shapes.slice();
     updated[index] = next;

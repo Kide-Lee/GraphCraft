@@ -1323,7 +1323,9 @@ html[data-theme='light'] .inspector-panel--reference {
 
 /* 文本框源码：编辑器撑满右栏剩余高度，不依赖固定高度，也不提供手动 resize。 */
 .loom-annotation-panel[data-decoration-kind="text-box"] .loom-annotation-body {
-  overflow: hidden;
+  /* 尺寸字段占一行后，窄窗高度不足时允许滚动，不再裁掉源码编辑器。 */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .loom-annotation-field-fill {
@@ -1399,4 +1401,71 @@ html[data-theme='light'] .inspector-panel--reference {
 .input.loom-stroke-width-input {
   width: 100%;
   font-variant-numeric: tabular-nums;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   装饰尺寸（宽 / 高 / 锁定比例）：文本框、容器、形状共用
+   固定在标题下方、body 之外：只占一行（32px），不参与 body 的高度分配，
+   文本框源码仍独占 body 的剩余高度，窄窗下面板不被挤压。
+   ───────────────────────────────────────────────────────────── */
+
+.loom-size-fields {
+  flex: none;
+  min-width: 0;
+  padding: 10px 18px 0;
+}
+
+.loom-size-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 每个字段 = 行内标签 + 数字框；两字段等分剩余宽度。 */
+.field.loom-size-field {
+  flex: 1 1 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.loom-size-field > .field-label {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 数字框：32px 紧凑高度 + 等宽数字，输入时宽度不随字符跳动。 */
+.input.loom-size-input {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 锁按钮与数字框齐高（32px）；静止时安静，锁定后用强调色标记。 */
+.icon-btn.loom-size-lock {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--gc-border-subtle);
+  border-radius: var(--gc-radius-sm);
+  background: var(--gc-fill-03);
+  color: var(--gc-text-3);
+}
+
+.icon-btn.loom-size-lock:hover {
+  border-color: var(--gc-border-strong);
+  background: var(--gc-fill-06);
+  color: var(--gc-text-1);
+}
+
+.icon-btn.loom-size-lock[aria-pressed='true'] {
+  border-color: var(--gc-border-strong);
+  background: var(--gc-fill-08);
+  color: var(--gc-accent);
 }

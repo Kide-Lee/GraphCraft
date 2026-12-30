@@ -1145,4 +1145,8 @@ export const en: Record<string, string> = {
     'This page only has annotations or controls. PNG export includes cards, tables, and links only.',
   '收起容器': 'Collapse container',
   '展开容器': 'Expand container',
+  '宽度': 'Width',
+  '高度': 'Height',
+  '锁定比例': 'Lock ratio',
+  '解锁比例': 'Unlock ratio',
 };
