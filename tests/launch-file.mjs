@@ -2,7 +2,9 @@
 /**
  * 启动文件参数解析（electron/launchFile.cjs）纯逻辑回归：
  * - Windows / Linux argv（可执行、开发 app 路径、-- 开关、相对路径）与 mac open-file 单路径；
- * - 接受存在的 .graft / .json 常规文件（大小写不敏感、只看最后一段扩展名）；不存在 / 其它扩展名 / 目录 / 开关 / URL 忽略；
+ * - 接受存在的 .graft / .json 常规文件（大小写不敏感、只看最后一段扩展名）；不存在 / 其它扩展名 / 目录 / 开关 / 其它协议 URL 忽略；
+ * - 本地 file:// URI（含 file://localhost 与百分号编码的空格 / 中文）转换为路径后仍走同一套校验；
+ *   远端 host、非法百分号编码、query / hash 与其它协议忽略；
  * - 多参数取首个；第二实例 additionalData 与 commandLine 复用的解析；
  * - 待打开队列按序（含重复路径），空队列返回 null。
  */
@@ -11,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { acceptLaunchFilePath, resolveLaunchFile, resolveLaunchFiles, createLaunchQueue } = require(
@@ -42,6 +45,7 @@ try {
   const notes = path.join(temp, 'notes.txt');
   const graftTxt = path.join(temp, 'foo.graft.txt');
   const txtGraft = path.join(temp, 'foo.txt.graft');
+  const spacedGraft = path.join(temp, '启动 文件 示例.graft');
   const dirJson = path.join(temp, 'dir.json');
   const dirGraft = path.join(temp, 'dir.graft');
   const appRoot = path.join(temp, 'app-root');
@@ -65,6 +69,7 @@ try {
   fs.writeFileSync(notes, 'not a project');
   fs.writeFileSync(graftTxt, 'not a project');
   fs.writeFileSync(txtGraft, 'not a project');
+  fs.writeFileSync(spacedGraft, '{"name":"spaced-graft"}');
   fs.writeFileSync(appJson, '{"name":"app"}');
   fs.writeFileSync(appGraft, '{"name":"app-graft"}');
   fs.writeFileSync(execPath, '');
@@ -154,6 +159,45 @@ try {
     assert.equal(acceptLaunchFilePath(dirGraft, baseOptions), null);
     for (const raw of [null, undefined, 123, {}, '', '   ', '-', '--x', 'https://example.com/a.json', 'https://example.com/a.graft']) {
       assert.equal(acceptLaunchFilePath(raw, baseOptions), null, `应忽略 ${raw === null ? 'null' : String(raw)}`);
+    }
+  });
+
+  check('本地 file:// URI（百分号编码的空格与中文）与 file://localhost 解析为真实 .graft', () => {
+    const fileUrl = pathToFileURL(spacedGraft).href;
+    assert.match(fileUrl, /^file:\/\//i);
+    assert.ok(!fileUrl.includes(' '), 'URI 中的空格应被百分号编码');
+    assert.ok(!/[\u4e00-\u9fff]/.test(fileUrl), 'URI 中的中文应被百分号编码');
+    assert.equal(acceptLaunchFilePath(fileUrl, baseOptions), spacedGraft);
+    assert.equal(resolveLaunchFile([execPath, '--no-sandbox', fileUrl], baseOptions), spacedGraft);
+    const localhostUrl = fileUrl.replace(/^file:\/\/\//i, 'file://localhost/');
+    assert.match(localhostUrl, /^file:\/\/localhost\//i);
+    assert.equal(acceptLaunchFilePath(localhostUrl, baseOptions), spacedGraft);
+    assert.equal(resolveLaunchFile([execPath, localhostUrl], baseOptions), spacedGraft);
+    // 转换后仍走扩展名白名单、skipPaths 与 stat 常规文件校验。
+    assert.equal(acceptLaunchFilePath(fileUrl, { ...baseOptions, skipPaths: [spacedGraft] }), null);
+    assert.equal(acceptLaunchFilePath(pathToFileURL(notes).href, baseOptions), null);
+    assert.equal(acceptLaunchFilePath(pathToFileURL(dirGraft).href, baseOptions), null);
+    assert.equal(acceptLaunchFilePath(pathToFileURL(path.join(temp, 'missing.graft')).href, baseOptions), null);
+  });
+
+  check('file:// 远端 host、非法百分号编码、query / hash 与其它协议 URL 均被拒绝', () => {
+    const fileUrl = pathToFileURL(spacedGraft).href;
+    const remoteUrl = fileUrl.replace(/^file:\/\/\//i, 'file://fileserver.example/');
+    assert.match(remoteUrl, /^file:\/\/fileserver\.example\//i);
+    assert.equal(acceptLaunchFilePath(remoteUrl, baseOptions), null);
+    assert.equal(acceptLaunchFilePath(fileUrl + '?raw=1', baseOptions), null);
+    assert.equal(acceptLaunchFilePath(fileUrl + '#section', baseOptions), null);
+    assert.equal(acceptLaunchFilePath(fileUrl.replace(/\.graft$/i, '%ZZ.graft'), baseOptions), null);
+    assert.equal(acceptLaunchFilePath(fileUrl.replace(/\.graft$/i, '%E4%B8.graft'), baseOptions), null);
+    for (const raw of [
+      'https://example.com/a.graft',
+      'http://example.com/a.json',
+      'ftp://example.com/a.graft',
+      'file:/tmp/a.graft',
+      'file:///',
+      '-',
+    ]) {
+      assert.equal(acceptLaunchFilePath(raw, baseOptions), null, `应忽略 ${raw}`);
     }
   });
 

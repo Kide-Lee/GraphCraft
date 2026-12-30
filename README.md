@@ -29,7 +29,7 @@ npm run test:e2e -- --list                       # 只列 E2E 套件 / 段落 / 
 npm run test:e2e -- --changed src/loom/theme.ts  # 构建后只跑改动相关的真实 Electron 套件
 npm run test:e2e -- --all                        # 构建后全量回归（canonical 82；默认套件级并发）
 npm run test:electron    # 兼容入口：构建后等价于 test:e2e -- --all --no-build
-npm run electron:build   # 生成当前平台安装包到 release/
+npm run electron:build   # 生成当前平台安装包到 release/（Linux 同时产出 AppImage 与 deb）
 ```
 
 项目不保留开发服务器、端口或热更新；每次启动都先由 Vite 构建到 `dist/`，Electron 只加载这份本地构建产物。修改渲染层代码后重新运行 `npm run dev` / `npm start` 即可。
@@ -186,7 +186,7 @@ graphcraft validate --project ./demo.graft
 
 ## 表格
 
-右键画布空白处 → 「新建表格」可以选择任意选择类型。表格第一列是元素名称、其余列是字段：
+右键画布空白处 → 「插入表格」→ 选择类型（卡片与形状分别由同一菜单的「插入卡片」「插入形状」二级菜单创建）。表格第一列是元素名称、其余列是字段：
 
 - 拖动列标题 / 行标题调整顺序；眼睛按钮隐藏列 / 行；表头「行列」按钮可以恢复隐藏的行列并排序。
 - 列宽按字段类型自适应（布尔、整数、小数、字符串、文件、选择、数组、字典、颜色、三维向量各有基础宽度），比统一列宽更紧凑易读。
@@ -199,9 +199,13 @@ graphcraft validate --project ./demo.graft
 
 ## 导入 / 导出工程文件
 
-工程的默认文件扩展名是 `.graft`：新建工程导出 / 另存时默认保存为 `.graft`；要把工程保存为 `.json`，请在保存对话框把“保存类型”选为“JSON 文件”（或按系统对话框的提示输入 `.json`）。应用内打开、启动参数、第二实例、macOS `open-file` 与 CLI 都同时接受 `.graft` 和 `.json`。工程文件的内容仍是 JSON 文本，内部 `format` 保持 `recipe-loom`、版本保持 `3`。
+工程的默认文件扩展名是 `.graft`：新建工程导出 / 另存时默认保存为 `.graft`；要把工程保存为 `.json`，请在保存对话框把“保存类型”选为“JSON 文件”（或按系统对话框的提示输入 `.json`）。应用内打开、启动参数、第二实例、macOS `open-file` 与 CLI 都同时接受 `.graft` 和 `.json`；启动参数为本地 `file://` URI（如桌面环境按 `%U` 递送、含百分号编码的空格或中文）时也能解析为对应工程，其它协议 URL 被忽略。工程文件的内容仍是 JSON 文本，内部 `format` 保持 `recipe-loom`、版本保持 `3`。
 
-系统文件关联只把 `.graft` 注册为 GraphCraft 工程，不注册 `.json`（仍由系统默认程序打开）：Windows 使用 NSIS 安装包时由 electron-builder 自动注册 `.graft`（每用户安装写入 HKCU，选择所有用户安装写入 HKLM）；macOS 在应用的 `Info.plist` 中声明 `.graft` 文档类型；当前 Linux 目标只有 AppImage，不会自动做系统级文件关联注册，需要由桌面环境集成，或以后增加 deb/rpm 包。
+系统文件关联只把 `.graft` 注册为 GraphCraft 工程，不注册 `.json`（仍由系统默认程序打开）：Windows 使用 NSIS 安装包时由 electron-builder 自动注册 `.graft`（每用户安装写入 HKCU，选择所有用户安装写入 HKLM）；macOS 在应用的 `Info.plist` 中声明 `.graft` 文档类型；Linux 的 deb 安装包会通过 MIME / desktop 数据库自动注册 `.graft` 关联（AppImage 不自动注册；本机无 FUSE 无法直接运行 AppImage 时请使用 deb）：
+
+```bash
+sudo apt install ./release/GraphCraft-<version>-linux-amd64.deb
+```
 
 导出文件（`.graft` 或 `.json`）的顶层顺序固定为 `name` → `types` → `editor`。下面是示例工程（节选）：
 
@@ -303,7 +307,7 @@ graphcraft validate --project ./demo.graft
 
 | 操作 | 快捷键 |
 | --- | --- |
-| 新建卡片 / 表格 | 右键画布空白处 |
+| 新建卡片 / 表格 / 形状 / 文本框 / 容器 | 右键画布空白处（插入卡片 / 插入表格 / 插入形状为二级菜单） |
 | 平移画布 | 拖拽空白处；空格 + 拖拽；中键拖拽；按住 W / A / S / D |
 | 框选卡片 / 表格 | Shift + 拖拽空白处 |
 | 加选 / 减选卡片 / 表格 | Shift + 点选 |

@@ -61,6 +61,30 @@ linux:
   synopsis: GraphCraft — 无边画布上的生产网
   target:
     - AppImage
+    - deb
+
+# Debian 包依赖显式列全：electron-builder 的 depends 会整体覆盖默认依赖列表。
+# Debian 13（trixie）起 libgtk-3-0 / libatspi2.0-0 / libasound2 由 t64 包提供，用 | 同时兼容旧包名；
+# 推荐包同理，兼容新增的 libayatana-appindicator3-1 与旧包名 libappindicator3-1。
+# libgbm1、libasound2t64 | libasound2 是 electron 可执行文件的 NEEDED（libgbm.so.1 / libasound.so.2），
+# 不在默认依赖闭包内，需显式补上；shared-mime-info / desktop-file-utils 已由依赖闭包带入，无需单列。
+# maintainer 必须提供：package.json 的 author 不含 email 时 FpmTarget 会直接抛错，不能生成 deb。
+deb:
+  maintainer: "Kide-Lee <kidelee@foxmail.com>"
+  depends:
+    - libgtk-3-0t64 | libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0t64 | libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libgbm1
+    - libasound2t64 | libasound2
+  recommends:
+    - libayatana-appindicator3-1 | libappindicator3-1
 
 # 随安装包附带自包含 CLI（不进入 asar）；需要全局命令时可由用户链接到 PATH 或独立分发。
 extraResources:

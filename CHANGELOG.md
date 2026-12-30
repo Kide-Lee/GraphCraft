@@ -6,6 +6,51 @@
 - 版本发布：<https://github.com/Kide-Lee/GraphCraft/releases>
 - v1.0.0 发布说明（下载、安装与校验信息）：[docs/release-notes-v1.0.0.md](docs/release-notes-v1.0.0.md)
 
+## [1.0.2] - 2026-12-30
+
+本次更新将画布右键创建菜单二级化，并加入文本框 / 容器 / 形状等画布注释对象、对象尺寸与比例锁定、容器折叠样式统一；同时修复关闭应用后残留旁路锁的问题，补充 Linux deb 安装包、本地 `file://` 启动参数与相关测试。
+
+### 新增
+
+#### 画布创建菜单与注释对象
+
+- **右键创建菜单二级化**：画布右键菜单一级项为「插入卡片 / 插入表格 / 插入形状 / 插入文本框 / 插入容器」；「插入卡片」「插入表格」「插入形状」悬停、点击或键盘操作展开右侧二级菜单（卡片类型、全部类型、8 种形状预设），二级菜单独立定位并在视口边缘自动翻转，Esc 与点击外部关闭。
+- **文本框（注释）**：Markdown + 内嵌 HTML 经 marked 渲染并由 DOMPurify 净化（style / img data URI / 任务列表复选框等白名单加固）；右栏用 CodeMirror 高亮编辑 Markdown 源码并占满右栏剩余高度；双击画布内文本框进入 `contentEditable` 所见即所得编辑，以 turndown + GFM 往返 Markdown（保留内嵌 HTML 样式、字面 `<tag>` 转义、段内硬换行与 GFM 对齐表格），退出后回到只读渲染。
+- **容器**：标题居中显示，无标题时隐藏标题栏；8 方向缩放手柄；可收起为标题（过长截断）加成员内容缩略图，成员按几何位置动态判定（卡片 / 表格 / 文本框 / 形状），随容器一起移动，拖出容器后不再跟随；折叠不改变数据矩形，成员判定不受影响。
+- **形状**：提供矩形、圆角矩形、椭圆、菱形、三角形、六边形、星形、箭头 8 种 SVG 预设；右栏可查看 / 编辑 SVG 源码（CodeMirror 语法高亮，渲染前经 DOMPurify 净化），填充色、边框色、边框粗细与源码根 `<svg>` 属性双向同步；支持 8 方向缩放手柄。
+- **装饰数据与兼容**：文本框 / 容器 / 形状仅作为编辑器装饰数据保存在 `editor.sheets[]` 的 `textBoxes` / `containers` / `shapes` 元数据中（非空才写出），不进入业务 `types`；旧工程与旧存档缺省时解析为 `[]`，脏数据宽容清洗后补齐。
+
+#### 对象尺寸与比例锁定
+
+- **检查器宽高输入与锁定比例**：文本框 / 容器 / 形状的右栏检查器新增宽度、高度输入与锁定比例按钮；`lockAspect` 按对象持久化（严格只保留 `true`，旧数据缺省不锁），锁定后改宽 / 高按当前比例联动并 clamp 到两维都合法的范围，`false` 可解除锁定。
+- **画布等比缩放**：Canvas 的 8 方向手柄在对象锁定比例时按等比缩放，未锁定时维持原自由缩放；检查器与手柄共享同一份宽高 / 比例约束。
+
+#### Linux 打包与启动兼容
+
+- **Linux deb 安装包**：Linux 构建目标在 AppImage 之外新增 deb，显式列全 `depends` 以适配 Debian 13（trixie）的 t64 包名并兼容旧包名（`libgtk-3-0t64 | libgtk-3-0`、`libatspi2.0-0t64 | libatspi2.0-0`、`libasound2t64 | libasound2`，并补充 electron 可执行文件 NEEDED 的 `libgbm1`），推荐包为 `libayatana-appindicator3-1 | libappindicator3-1`；deb 的 `maintainer` 显式设为 `Kide-Lee <kidelee@foxmail.com>`（`package.json` 的 author 不含 email 时 FpmTarget 无法生成 deb）。
+- **deb 文件关联**：deb 安装后通过 MIME / desktop 数据库自动注册 `.graft` 关联；AppImage 不自动注册，本机无 FUSE 无法直接运行 AppImage 时改用 deb。
+- **本地 `file://` 启动参数**：桌面环境按 `%U` 以本地 `file://` URI（`file:///abs`、`file://localhost/abs`，含百分号编码的空格与中文）递送工程时，用 `fileURLToPath` 还原路径后继续走原扩展名白名单、skipPaths 与常规文件校验。
+
+### 变更
+
+- **容器折叠态样式统一**：收起态沿用展开态的组件风格（半透明背景 / 边框 / 圆角 / 标题栏 / 右上角收起展开按钮），标题居中截断，成员缩略图透明绘制；无标题容器收起时仅显示收起 / 展开按钮。
+- **版本升至 1.0.2**：`package.json` / `package-lock.json`、CLI 版本（`src/cli/guide.ts`）、`electron/cliBridge.cjs` 的 `appVersion` 兜底默认值与 `tests/cli-sync.mjs` 断言同步更新；README 与更新日志同步说明 Linux deb、文件关联与启动参数行为。
+
+### 修复
+
+- **关闭应用后残留旁路锁**：`will-quit` 改为等待已接受的保存操作排空并有界等待在途取锁 / 持锁操作结束，最后同步校验 nonce 并兜底释放本进程持有的 `<file>.graphcraft.lock`，避免进程先于 `finally` 退出留下锁文件；退出期间拒绝新的写盘 / 绑定 / 取锁，已入队的保存仍会完成，并发 / 重复 `shutdown()` 幂等。
+- **`file://` 解析拒绝范围**：拒绝远端 host、非法百分号编码、带 query / hash 的 URI 与 http(s) / ftp 等其它协议，`-` 开头参数、目录与不存在文件仍忽略。
+
+### 测试与开发
+
+- 新增 `test:annotations`（`tests/annotations-model.mjs`，**27 项**）：文本框 / 容器 / 形状的创建、更新、删除与脏数据清洗，容器成员几何判定与拖动进出，`editor.sheets` 序列化往返与旧工程兼容，`svg` 清空态、`collapsed` 与 `lockAspect` 的严格校验和往返。
+- 新增 `test:markdown`（`tests/markdown.mjs`，**48 项**）：Markdown 与内嵌 HTML 渲染、无 DOM 环境行为、DOMPurify 白名单与危险链接 / 样式 / 属性净化、GFM 表格与任务列表、字面标签转义等。
+- 新增 `test:shape-svg`（`tests/shape-svg.mjs`，**31 项**）：8 种预设几何与 `buildShapeSvg` / `readShapeSvgStyle` / `restyleShapeSvg` 根属性解析与双向更新、颜色 / 粗细边界、净化保留安全结构。
+- 新增 `test:annotations-ui`（`tests/annotations-ui.mjs`，真实 Electron UI，**71 项**）：右键一级 / 二级菜单与 8 种形状预设及视口内定位、文本框创建 / 源码 / 渲染 / 拖动 / 缩放 / 删除 / 撤销、容器标题与成员跟随、形状颜色粗细同步、重载持久化、旧工程打开、所见即所得往返、折叠态样式与宽高 / 比例锁 / 等比缩放；新增 `--only` / `--only-sections` 分段过滤（及 `GC_UI_ONLY` 环境变量），常用依赖组合见测试文件头注释。
+- 更新 `test:launch-file`（`tests/launch-file.mjs`）至 **10 项**：新增本地 `file://` URI（含 `file://localhost` 与百分号编码的空格 / 中文）解析、远端 host 拒绝、`https://` 等其它协议拒绝、非法百分号编码与 query / hash 拒绝用例；已在本机 Linux 实跑验证通过，测试按跨平台构造（含路径 / URI 转换），Windows 侧未在本机实跑。
+- 补充关闭收尾回归：`tests/project-file.mjs` 新增 `shutdown` 等待在途保存、取锁竞态与锁释放用例；新增 `tests/e2e/loom/suites/close-lock.mjs` 真实 Electron 关闭按钮回归（立即关闭与空闲关闭均不残留锁 / `.tmp`）。
+- 受右键菜单二级化影响的旧 UI / i18n 测试同步适配；新增的 annotations / markdown / shape-svg 回归纳入 `test:unit`（`test:launch-file` 已在其中）。
+
 ## [1.0.1] - 2026-12-29
 
 本次更新改进画布连线与交互、选项与元素名称的多语言表达、资源库与表格体验，并引入 `.graft` 工程默认扩展名与平台文件关联。
@@ -141,5 +186,6 @@ GraphCraft 的首个正式版本，也是本文件记录的第一个版本。v1.
 - **资源分类改为字段内联选项**：资源库小类不再是独立的选择类型或元素，不产生分类卡片，也不会在画布上形成引用；分类只作为大类「类型」字段的选项保存。
 - **预置类型与自建类型统一**：预置的「物品 / 配方 / 建筑」不再有内置 / 自建的权限差异，可改名、调整或删除字段；新建空白工程仍以它们作为起点。
 
+[1.0.2]: https://github.com/Kide-Lee/GraphCraft/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Kide-Lee/GraphCraft/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Kide-Lee/GraphCraft/releases

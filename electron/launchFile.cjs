@@ -11,12 +11,47 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { fileURLToPath } = require('node:url');
 
 const PROJECT_LAUNCH_EXTENSIONS = new Set(['.graft', '.json']);
 
 function pathKey(value) {
   const resolved = path.resolve(value);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * 把本地 file:// URI 转成绝对路径；不是可接受的本地 file URI 时返回 null。
+ * 只接受本机 host（空或 localhost）、不含账号 / query / hash（文件名中的字面 ? # 需百分号编码）、
+ * 百分号编码合法且转换后不含 NUL / 超长的 URI；远端 host、非法编码与其它协议一律拒绝。
+ * Linux 桌面以 %U 启动时可能把本地工程递送为 file:// URI。
+ * @param {string} value
+ * @returns {string | null}
+ */
+function localPathFromFileUri(value) {
+  if (!/^file:\/\//i.test(value)) return null;
+  // query / hash（含末尾裸 ? #）不是本地路径的一部分；字面量须先百分号编码。
+  if (value.includes('?') || value.includes('#')) return null;
+  // 非法百分号编码（% 后不足两位十六进制）无法还原为文件名。
+  if (/%(?![0-9a-fA-F]{2})/.test(value)) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'file:') return null;
+  const host = url.hostname.toLowerCase();
+  if (host !== '' && host !== 'localhost') return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  let localPath;
+  try {
+    localPath = fileURLToPath(url);
+  } catch {
+    return null;
+  }
+  if (!localPath || localPath.length > 4096 || localPath.includes('\u0000')) return null;
+  return localPath;
 }
 
 /**
@@ -29,11 +64,19 @@ function acceptLaunchFilePath(raw, options = {}) {
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
   if (!value || value.length > 4096 || value.includes('\u0000')) return null;
-  // 命令行开关（- / --）与协议 URL 不是本地工程路径。
+  // 命令行开关（- / --）不是本地工程路径。
   if (value.startsWith('-')) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) return null;
+  // 本地 file:// URI 先还原为路径；其它协议 URL（http(s) 等）仍拒绝。
+  let candidate = value;
+  if (/^file:/i.test(value)) {
+    const localPath = localPathFromFileUri(value);
+    if (!localPath) return null;
+    candidate = localPath;
+  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) {
+    return null;
+  }
   const cwd = typeof options.cwd === 'string' && options.cwd ? path.resolve(options.cwd) : process.cwd();
-  const resolved = path.resolve(cwd, value);
+  const resolved = path.resolve(cwd, candidate);
   if (!PROJECT_LAUNCH_EXTENSIONS.has(path.extname(resolved).toLowerCase())) return null;
 
   const skipKeys = new Set();
