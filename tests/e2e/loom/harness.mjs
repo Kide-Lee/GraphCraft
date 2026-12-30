@@ -1154,10 +1154,31 @@ async function openCreateMenuAtBlank(prefer) {
   return point;
 }
 
+/**
+ * 展开右键创建菜单的一级项对应的二级子菜单。
+ * 一级项 hover 与 click 均可展开/切换（实现同时支持两种方式）：优先 hover，
+ * 若二级选项未出现再 click 一级项。kind: 'card' | 'table' | 'shape'。
+ */
+async function openCreateSubmenu(kind) {
+  const trigger = ctx.page.locator(`[data-testid="create-menu-${kind}"]`);
+  await trigger.waitFor({ state: 'visible', timeout: 5000 });
+  await trigger.hover();
+  const optionTestId =
+    kind === 'card' ? 'create-card-option' : kind === 'table' ? 'create-table-option' : 'create-shape-option';
+  const option = ctx.page.locator(`[data-testid="${optionTestId}"]:visible`).first();
+  try {
+    await option.waitFor({ state: 'visible', timeout: 1200 });
+  } catch {
+    await trigger.click();
+    await option.waitFor({ state: 'visible', timeout: 3000 });
+  }
+}
+
 async function rightClickCreateCard(typeName, prefer) {
   const before = await ctx.page.locator('[data-testid="element-card"]').count();
   const point = await openCreateMenuAtBlank(prefer);
-  await ctx.page.locator(`[data-testid="create-card-option"][data-create-type="${typeName}"]`).click();
+  await openCreateSubmenu('card');
+  await ctx.page.locator(`[data-testid="create-card-option"][data-create-type="${typeName}"]:visible`).click();
   await ctx.page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 5000 });
   await waitFor(
     async () => (await ctx.page.locator('[data-testid="element-card"]').count()) === before + 1,
@@ -1172,7 +1193,8 @@ async function rightClickCreateCard(typeName, prefer) {
 async function rightClickCreateTable(typeName, prefer) {
   const point = await openCreateMenuAtBlank(prefer);
   const before = await ctx.page.locator('[data-testid="loom-table"]').count();
-  await ctx.page.locator(`[data-testid="create-table-option"][data-create-type="${typeName}"]`).click();
+  await openCreateSubmenu('table');
+  await ctx.page.locator(`[data-testid="create-table-option"][data-create-type="${typeName}"]:visible`).click();
   await ctx.page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 5000 });
   await waitFor(
     async () => (await ctx.page.locator('[data-testid="loom-table"]').count()) === before + 1,
@@ -1360,7 +1382,7 @@ async function fillSettingsNumber(fieldName, testId, value) {
   );
   await waitForNextPaint(60);
 }
-  Object.assign(ctx, { waitFor, storedRecord, storedFile, waitForFile, fieldValue, launchEnv, installDialogStub, setDialogPaths, getDialogCalls, logProcess, launchApp, closeApp, card, sidebarItem, inspectorField, settingsFieldRow, sheetTab, currentSheetName, sheetTabLocator, switchSheet, sheetFromFile, tableFromFile, waitToast, loadExampleProject, waitForAppReady, railIsExpanded, currentRailMode, waitForRailCollapsed, waitForSidebarType, openEnumRail, openTypeFromRail, collapseSidebar, selectedElementName, addElementFromSidebar, createNamedElement, renameSelectedElement, selectSidebarElement, toggleSidebarVisibility, clickCanvasBlank, dragBox, moveDecimalSlider, rightDrag, takeScreenshot, openEnumTypeFromRail, railTypeNames, railSubcategories, selectSubcategory, sidebarHeaderText, selectRailTypeByKind, findBlankPoint, closeCreateMenuIfOpen, openCreateMenuAtBlank, rightClickCreateCard, rightClickCreateTable, clickTableCorner, shiftClickCard, dragTableCorner, sidebarNames, openProjectFromDialog, readTableMetrics, addFieldInSettings, fillSettingsNumber, sleep, sel, RESOURCE_BIG_SET });
+  Object.assign(ctx, { waitFor, storedRecord, storedFile, waitForFile, fieldValue, launchEnv, installDialogStub, setDialogPaths, getDialogCalls, logProcess, launchApp, closeApp, card, sidebarItem, inspectorField, settingsFieldRow, sheetTab, currentSheetName, sheetTabLocator, switchSheet, sheetFromFile, tableFromFile, waitToast, loadExampleProject, waitForAppReady, railIsExpanded, currentRailMode, waitForRailCollapsed, waitForSidebarType, openEnumRail, openTypeFromRail, collapseSidebar, selectedElementName, addElementFromSidebar, createNamedElement, renameSelectedElement, selectSidebarElement, toggleSidebarVisibility, clickCanvasBlank, dragBox, moveDecimalSlider, rightDrag, takeScreenshot, openEnumTypeFromRail, railTypeNames, railSubcategories, selectSubcategory, sidebarHeaderText, selectRailTypeByKind, findBlankPoint, closeCreateMenuIfOpen, openCreateMenuAtBlank, openCreateSubmenu, rightClickCreateCard, rightClickCreateTable, clickTableCorner, shiftClickCard, dragTableCorner, sidebarNames, openProjectFromDialog, readTableMetrics, addFieldInSettings, fillSettingsNumber, sleep, sel, RESOURCE_BIG_SET });
 
   return ctx;
 }

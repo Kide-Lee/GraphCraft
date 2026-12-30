@@ -23,6 +23,7 @@ import type {
   ReferenceDirection,
   ReferenceKind,
   ScalarValue,
+  ShapeKind,
   SheetMeta,
   TableState,
   Viewport,
@@ -87,6 +88,64 @@ const TABLE_COL_WIDTH_BY_TYPE: Record<FieldType, number> = {
 
 export const ZOOM_MIN = 0.2;
 export const ZOOM_MAX = 2.4;
+
+/* ── 装饰对象：文本框 / 容器 / 形状的默认尺寸与限制 ────────── */
+
+/** 注释文本框默认尺寸（px）。 */
+export const TEXT_BOX_SIZE = { w: 240, h: 160 } as const;
+/** 注释文本框尺寸允许范围（更新 / 解析 / reconcile 共用同一套 clamp）。 */
+export const TEXT_BOX_LIMITS = {
+  w: { min: 80, max: 2000 },
+  h: { min: 48, max: 2000 },
+} as const;
+
+/** 容器默认尺寸（px）。 */
+export const CONTAINER_SIZE = { w: 480, h: 320 } as const;
+/** 容器尺寸允许范围。 */
+export const CONTAINER_LIMITS = {
+  w: { min: 160, max: 4000 },
+  h: { min: 96, max: 4000 },
+} as const;
+/** 容器标题最大长度（按 Unicode 码点计；换行 / 控制字符在写入时被规整）。 */
+export const CONTAINER_TITLE_MAX_LENGTH = 80;
+
+/** 预设形状默认尺寸（px）。 */
+export const SHAPE_SIZE = { w: 120, h: 100 } as const;
+/** 预设形状尺寸允许范围。 */
+export const SHAPE_LIMITS = {
+  w: { min: 24, max: 4000 },
+  h: { min: 24, max: 4000 },
+} as const;
+/** 预设形状可选种类（有序，供插入菜单 / 形状选择器遍历）。 */
+export const SHAPE_KINDS: readonly ShapeKind[] = [
+  'rectangle',
+  'rounded-rectangle',
+  'ellipse',
+  'diamond',
+  'triangle',
+  'hexagon',
+  'star',
+  'arrow',
+];
+/** 形状边框粗细范围（0 = 无边框）。 */
+export const SHAPE_STROKE_WIDTH_LIMITS = { min: 0, max: 40 } as const;
+export const DEFAULT_SHAPE_STROKE_WIDTH = 2;
+/** 形状默认填充色（不透明色）。 */
+export const DEFAULT_SHAPE_FILL = '#4a90d9';
+/** 形状默认边框色（深色）。 */
+export const DEFAULT_SHAPE_STROKE = '#1f2d3d';
+
+/** 仅 #rgb / #rrggbb / #rrggbbaa 视为合法形状颜色（首尾空白忽略）。 */
+export function isValidShapeColor(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(value.trim())
+  );
+}
+
+export function isShapeKind(value: unknown): value is ShapeKind {
+  return typeof value === 'string' && (SHAPE_KINDS as readonly string[]).includes(value);
+}
 
 /* ── 小工具 ───────────────────────────────────────────────── */
 
@@ -334,6 +393,93 @@ export function tableRect(table: TableState, type: EnumType | undefined): Rect {
   };
 }
 
+export interface ContainerMembers {
+  /** 中心点落在容器矩形内的可见卡片（按 doc.types / sheet.visible 顺序）。 */
+  elements: ElementRef[];
+  /** 中心点落在容器矩形内且枚举类型仍存在的表格 id。 */
+  tableIds: string[];
+  /** 中心点落在容器矩形内的文本框 id。 */
+  textBoxIds: string[];
+  /** 中心点落在容器矩形内的形状 id。 */
+  shapeIds: string[];
+}
+
+/**
+ * 中心点是否落在矩形内（含边界）。任一坐标非有限时视为不在内部。
+ * 中心点 = (x + w / 2, y + h / 2)，与容器采用同一世界坐标。
+ */
+function centerInsideRect(rect: Rect, area: Rect): boolean {
+  if (
+    !Number.isFinite(rect.x) ||
+    !Number.isFinite(rect.y) ||
+    !Number.isFinite(rect.w) ||
+    !Number.isFinite(rect.h) ||
+    !Number.isFinite(area.x) ||
+    !Number.isFinite(area.y) ||
+    !Number.isFinite(area.w) ||
+    !Number.isFinite(area.h)
+  ) {
+    return false;
+  }
+  const cx = rect.x + rect.w / 2;
+  const cy = rect.y + rect.h / 2;
+  return cx >= area.x && cx <= area.x + area.w && cy >= area.y && cy <= area.y + area.h;
+}
+
+/**
+ * 中心点落在指定容器矩形内的画布对象：仅可见卡片、表格、文本框与形状；
+ * 不含容器自身和其他容器。成员关系不落盘，每次按当前几何位置动态判定，
+ * 因此拖动卡片 / 表格 / 文本框 / 形状进出容器后结果立即随之变化。
+ *
+ * - 卡片：elementRect(sheet, type, name)，需类型与元素均在本页可见；
+ * - 表格：tableRect(table, type)，仅枚举类型仍存在时计入；
+ * - 文本框 / 形状：使用自身的 {x,y,w,h}；
+ * - 中心点落在容器矩形内（含边界）；非法坐标视为不在内部；
+ * - 未知容器 id（或容器字段为脏数据）返回空结果，不抛异常。
+ */
+export function containerMembers(
+  doc: LoomDoc,
+  sheet: SheetMeta,
+  containerId: string,
+): ContainerMembers {
+  const members: ContainerMembers = { elements: [], tableIds: [], textBoxIds: [], shapeIds: [] };
+  const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+  const container = containers.find((item) => item && item.id === containerId);
+  if (!container) return members;
+  const area: Rect = { x: container.x, y: container.y, w: container.w, h: container.h };
+
+  const typeByName = new Map<string, EnumType>();
+  for (const type of doc.types) typeByName.set(type.name, type);
+
+  for (const ref of visibleElementRefs(doc, sheet)) {
+    const type = typeByName.get(ref.type);
+    if (!type) continue;
+    const rect = elementRect(sheet, type, ref.name);
+    if (rect && centerInsideRect(rect, area)) members.elements.push(ref);
+  }
+
+  for (const table of Array.isArray(sheet.tables) ? sheet.tables : []) {
+    if (!table || typeof table.id !== 'string') continue;
+    const type = typeByName.get(table.enumType);
+    if (!type) continue;
+    if (centerInsideRect(tableRect(table, type), area)) members.tableIds.push(table.id);
+  }
+
+  for (const textBox of Array.isArray(sheet.textBoxes) ? sheet.textBoxes : []) {
+    if (!textBox || typeof textBox.id !== 'string') continue;
+    const rect: Rect = { x: textBox.x, y: textBox.y, w: textBox.w, h: textBox.h };
+    if (centerInsideRect(rect, area)) members.textBoxIds.push(textBox.id);
+  }
+
+  for (const shape of Array.isArray(sheet.shapes) ? sheet.shapes : []) {
+    if (!shape || typeof shape.id !== 'string') continue;
+    const rect: Rect = { x: shape.x, y: shape.y, w: shape.w, h: shape.h };
+    if (centerInsideRect(rect, area)) members.shapeIds.push(shape.id);
+  }
+
+  return members;
+}
+
 /**
  * 当前页可见、且所在枚举类型在当前页显示的（类型, 元素）列表。
  * 顺序为 doc.types 顺序，其次为 sheet.visible 中的顺序；去重。
@@ -388,6 +534,38 @@ export function sheetBounds(doc: LoomDoc, sheet: SheetMeta): Rect | null {
   }
   for (const table of sheet.tables) {
     include(tableRect(table, typeByName.get(table.enumType)));
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+    return null;
+  }
+  return { x: minX, y: minY, w: Math.max(0, maxX - minX), h: Math.max(0, maxY - minY) };
+}
+
+/**
+ * 「适应画布」用的可视范围：在卡片 / 表格范围（sheetBounds）基础上并入当前页的
+ * 文本框、容器、形状范围。不改 sheetBounds 本体，避免影响 PNG 导出等只关心卡片 / 表格的调用方。
+ */
+export function sheetVisualBounds(doc: LoomDoc, sheet: SheetMeta): Rect | null {
+  const base = sheetBounds(doc, sheet);
+  let minX = base ? base.x : Infinity;
+  let minY = base ? base.y : Infinity;
+  let maxX = base ? base.x + base.w : -Infinity;
+  let maxY = base ? base.y + base.h : -Infinity;
+  const include = (x: number, y: number, w: number, h: number): void => {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x + w);
+    maxY = Math.max(maxY, y + h);
+  };
+  for (const textBox of Array.isArray(sheet.textBoxes) ? sheet.textBoxes : []) {
+    include(textBox.x, textBox.y, textBox.w, textBox.h);
+  }
+  for (const container of Array.isArray(sheet.containers) ? sheet.containers : []) {
+    include(container.x, container.y, container.w, container.h);
+  }
+  for (const shape of Array.isArray(sheet.shapes) ? sheet.shapes : []) {
+    include(shape.x, shape.y, shape.w, shape.h);
   }
   if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
     return null;

@@ -25,6 +25,10 @@
     "test:element-labels": "node tests/element-labels.mjs",
     "test:localized-display": "node tests/localized-display.mjs",
     "test:card-icon": "node tests/card-icon.mjs",
+    "test:annotations": "node tests/annotations-model.mjs",
+    "test:markdown": "node tests/markdown.mjs",
+    "test:shape-svg": "node tests/shape-svg.mjs",
+    "test:annotations-ui": "npm run build && node tests/annotations-ui.mjs",
     "test:resource-config": "npm run build && node tests/resource-config-ui.mjs",
     "test:page-visibility": "node tests/page-visibility.mjs",
     "test:inspector-write": "node tests/inspector-write.mjs",
@@ -40,7 +44,7 @@
     "test:view-runtime": "node tests/view-runtime.mjs",
     "test:graphcraft-runtime": "node tests/graphcraft-runtime.mjs",
     "test:plugins-dialog": "node tests/plugins-dialog.mjs",
-    "test:unit": "npm run test:fonts && npm run test:field-ui && npm run test:field-layout && npm run test:choices && npm run test:option-labels && npm run test:element-labels && npm run test:localized-display && npm run test:card-icon && npm run test:page-visibility && npm run test:inspector-write && npm run test:inspector-header && npm run test:slider-ticks && npm run test:vector3-field && npm run test:vector3-model && npm run test:desktop-gateway && npm run test:field-types-registry && npm run test:png-formatting && npm run test:project-file-label && npm run test:editor-controller && npm run test:view-runtime && npm run test:graphcraft-runtime && npm run test:plugins-dialog && npm run test:agent-commands && npm run test:cli-host && npm run test:project-file && npm run test:launch-file && npm run test:edge-restore",
+    "test:unit": "npm run test:fonts && npm run test:field-ui && npm run test:field-layout && npm run test:choices && npm run test:option-labels && npm run test:element-labels && npm run test:localized-display && npm run test:card-icon && npm run test:markdown && npm run test:annotations && npm run test:shape-svg && npm run test:page-visibility && npm run test:inspector-write && npm run test:inspector-header && npm run test:slider-ticks && npm run test:vector3-field && npm run test:vector3-model && npm run test:desktop-gateway && npm run test:field-types-registry && npm run test:png-formatting && npm run test:project-file-label && npm run test:editor-controller && npm run test:view-runtime && npm run test:graphcraft-runtime && npm run test:plugins-dialog && npm run test:agent-commands && npm run test:cli-host && npm run test:project-file && npm run test:launch-file && npm run test:edge-restore",
     "test:edge-restore": "node tests/edge-restore.mjs",
     "test:launch-file": "node tests/launch-file.mjs",
     "test:open-launch": "node tests/open-launch.mjs",
@@ -68,7 +72,17 @@
     "test:project-file": "node tests/project-file.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/lang-xml": "^6.1.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
     "@deepseek-ai/cordis": "^4.2.1",
+    "@lezer/highlight": "^1.2.5",
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.5",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
@@ -79,11 +93,12 @@
     "electron": "^45.8.1",
     "electron-builder": "^26.18.0",
     "jiti": "^2.7.0",
+    "jsdom": "^31.3.0",
     "playwright-core": "^1.66.0",
+    "rolldown": "^1.5.1",
     "stylelint": "^17.16.0",
     "typescript": "^5.9.0",
-    "vite": "^8.0.0",
-    "rolldown": "^1.5.1"
+    "vite": "^8.0.0"
   },
   "bin": {
     "graphcraft": "dist-cli/graphcraft.mjs"

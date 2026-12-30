@@ -365,15 +365,21 @@ export async function run(ctx) {
       assert.equal(await ctx.page.locator('[data-testid="create-menu"]').count(), 0, '双击空白不应打开创建菜单');
 
       const point = await openCreateMenuAtBlank({ x: 420, y: 560 });
+      // 二级菜单：先展开「插入卡片」读取卡片类型选项。
+      await ctx.openCreateSubmenu('card');
       const cardOptions = await ctx.page
-        .locator('[data-testid="create-card-option"]')
+        .locator('[data-testid="create-card-option"]:visible')
         .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-create-type')));
       assert.ok(cardOptions.includes('测试枚举'));
+      // 再展开「插入表格」读取全部类型选项。
+      await ctx.openCreateSubmenu('table');
       const tableOptions = await ctx.page
-        .locator('[data-testid="create-table-option"]')
+        .locator('[data-testid="create-table-option"]:visible')
         .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-create-type')));
       assert.deepEqual(tableOptions.slice().sort(), ['物品', '配方', '建筑', '测试枚举'].sort(), '创建表格菜单应列出全部类型');
-      await ctx.page.locator('[data-testid="create-card-option"][data-create-type="测试枚举"]').click();
+      // 切回「插入卡片」并点击测试枚举。
+      await ctx.openCreateSubmenu('card');
+      await ctx.page.locator('[data-testid="create-card-option"][data-create-type="测试枚举"]:visible').click();
       await ctx.page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 3000 });
       const createdName = await selectedElementName();
       const createdCard = card('测试枚举', createdName);
@@ -397,7 +403,8 @@ export async function run(ctx) {
       const point = await findBlankPoint({ x: 260, y: 360 });
       await ctx.page.mouse.click(point.x, point.y, { button: 'right' });
       await ctx.page.locator('[data-testid="create-menu"]').waitFor({ timeout: 5000 });
-      await ctx.page.locator('[data-testid="create-table-option"][data-create-type="测试枚举"]').click();
+      await ctx.openCreateSubmenu('table');
+      await ctx.page.locator('[data-testid="create-table-option"][data-create-type="测试枚举"]:visible').click();
       await ctx.page.locator('[data-testid="loom-table"][data-table-type="测试枚举"]').waitFor({ timeout: 5000 });
       const table = ctx.page.locator('[data-testid="loom-table"][data-table-type="测试枚举"]');
       assert.equal(await table.getAttribute('data-table-columns'), '8');

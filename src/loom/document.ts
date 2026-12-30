@@ -17,6 +17,8 @@ import {
   type ArrowAnchors,
   type ArraySpec,
   type CardStyle,
+  type ContainerPatch,
+  type ContainerState,
   type DecimalSpec,
   type DictKeySpec,
   type DictSpec,
@@ -49,14 +51,20 @@ import {
   type ScalarSpec,
   type ScalarType,
   type ScalarValue,
+  type ShapeKind,
+  type ShapePatch,
+  type ShapeState,
   type SheetMeta,
   type StringSpec,
+  type TextBoxPatch,
+  type TextBoxState,
   type TablePatch,
   type TableState,
   type UIState,
   type Vector3Spec,
   type Vector3Value,
 } from './types';
+export type { ContainerPatch, ShapePatch, TextBoxPatch } from './types';
 import {
   BUILTIN_TYPE_NAMES,
   CARD_STYLE_LIMITS,
@@ -115,13 +123,27 @@ import {
 import { normalizeColor } from './color';
 import { isAbsolutePath, joinPath, normalizePath, relativePath, toForwardSlashes } from './paths';
 import {
+  CONTAINER_LIMITS,
+  CONTAINER_SIZE,
+  CONTAINER_TITLE_MAX_LENGTH,
+  DEFAULT_SHAPE_FILL,
+  DEFAULT_SHAPE_STROKE,
+  DEFAULT_SHAPE_STROKE_WIDTH,
+  SHAPE_LIMITS,
+  SHAPE_SIZE,
+  SHAPE_STROKE_WIDTH_LIMITS,
+  TEXT_BOX_LIMITS,
+  TEXT_BOX_SIZE,
   clampAnchorToRect,
   docReferenceArrowEndpoints,
   elementRect,
+  isShapeKind,
+  isValidShapeColor,
   normalizeArrowAnchors,
   sameArrowAnchors,
   type ReferenceArrowEndpoints,
 } from './geometry';
+import { SHAPE_SVG_MAX_LENGTH, readShapeSvgStyle, restyleShapeSvg } from './shapeSvgCore';
 
 /* ── 通用小工具 ───────────────────────────────────────────── */
 
@@ -192,7 +214,17 @@ export const createId = uid;
 /* ── 初始状态 / 标签页 ────────────────────────────────────── */
 
 function makeSheet(name: string): SheetMeta {
-  return { id: uid('s'), name, hiddenTypes: [], visible: {}, positions: {}, tables: [] };
+  return {
+    id: uid('s'),
+    name,
+    hiddenTypes: [],
+    visible: {},
+    positions: {},
+    tables: [],
+    textBoxes: [],
+    containers: [],
+    shapes: [],
+  };
 }
 
 export function createSheet(name = '画布页'): SheetMeta {
@@ -3412,6 +3444,497 @@ export function deleteTable(state: EditorSnapshot, sheetId: string, tableId: str
   });
 }
 
+/* ── 装饰对象：注释文本框 / 容器 / 形状 ───────────────────── */
+
+/** 容器标题中的换行 / 控制字符（C0、DEL、C1）。 */
+const DECORATION_TITLE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/g;
+
+function clampDecorationSize(
+  value: number,
+  limit: { readonly min: number; readonly max: number },
+): number {
+  return Math.min(limit.max, Math.max(limit.min, value));
+}
+
+/**
+ * 容器标题规整：换行 / 控制字符 → 空格，去首尾空白，按 Unicode 码点截断至
+ * CONTAINER_TITLE_MAX_LENGTH。非字符串按空串处理。
+ */
+export function sanitizeContainerTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(DECORATION_TITLE_CONTROL_PATTERN, ' ').trim();
+  return Array.from(cleaned).slice(0, CONTAINER_TITLE_MAX_LENGTH).join('');
+}
+
+/**
+ * 形状颜色：仅 #rgb / #rrggbb / #rrggbbaa 合法（忽略首尾空白，保留大小写）；否则回退 fallback。
+ * 与 geometry.isValidShapeColor 共用同一判定。
+ */
+function normalizeShapeColor(raw: unknown, fallback: string): string {
+  return isValidShapeColor(raw) ? raw.trim() : fallback;
+}
+
+/**
+ * 清洗文本框列表（解析 / reconcile / 序列化共用）：
+ * - 非数组 → []，非对象项跳过；
+ * - id 缺失 / 重复 → uid('tb')；
+ * - x/y 非有限 → 0；w/h 非有限 → 默认尺寸，否则 clamp 到 TEXT_BOX_LIMITS；
+ * - markdown 非字符串 → 空串（合法字符串原样保留，含空串与控制字符）。
+ * 无需改动的项保持原对象引用，便于 reconcile 判断是否有变化。
+ */
+export function normalizeTextBoxes(raw: unknown): TextBoxState[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const result: TextBoxState[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    let id = typeof item.id === 'string' && item.id ? item.id : uid('tb');
+    while (seenIds.has(id)) id = uid('tb');
+    seenIds.add(id);
+    const x = finiteNumber(item.x) ?? 0;
+    const y = finiteNumber(item.y) ?? 0;
+    const rawW = finiteNumber(item.w);
+    const rawH = finiteNumber(item.h);
+    const w = clampDecorationSize(rawW === undefined ? TEXT_BOX_SIZE.w : rawW, TEXT_BOX_LIMITS.w);
+    const h = clampDecorationSize(rawH === undefined ? TEXT_BOX_SIZE.h : rawH, TEXT_BOX_LIMITS.h);
+    const markdown = typeof item.markdown === 'string' ? item.markdown : '';
+    if (
+      id === item.id &&
+      x === item.x &&
+      y === item.y &&
+      w === item.w &&
+      h === item.h &&
+      markdown === item.markdown
+    ) {
+      result.push(item as unknown as TextBoxState);
+      continue;
+    }
+    result.push({ id, x, y, w, h, markdown });
+  }
+  return result;
+}
+
+/**
+ * 清洗容器列表（规则同 normalizeTextBoxes）：title 经 sanitizeContainerTitle 规整；
+ * id 缺失 / 重复 → uid('ct')；collapsed 仅在严格为 true 时保留（false / 缺省 / 非 boolean 视为展开）。
+ */
+export function normalizeContainers(raw: unknown): ContainerState[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const result: ContainerState[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    let id = typeof item.id === 'string' && item.id ? item.id : uid('ct');
+    while (seenIds.has(id)) id = uid('ct');
+    seenIds.add(id);
+    const x = finiteNumber(item.x) ?? 0;
+    const y = finiteNumber(item.y) ?? 0;
+    const rawW = finiteNumber(item.w);
+    const rawH = finiteNumber(item.h);
+    const w = clampDecorationSize(rawW === undefined ? CONTAINER_SIZE.w : rawW, CONTAINER_LIMITS.w);
+    const h = clampDecorationSize(rawH === undefined ? CONTAINER_SIZE.h : rawH, CONTAINER_LIMITS.h);
+    const title = sanitizeContainerTitle(item.title);
+    const collapsed = item.collapsed === true;
+    const collapsedClean = collapsed ? item.collapsed === true : item.collapsed === undefined;
+    if (
+      id === item.id &&
+      x === item.x &&
+      y === item.y &&
+      w === item.w &&
+      h === item.h &&
+      title === item.title &&
+      collapsedClean
+    ) {
+      result.push(item as unknown as ContainerState);
+      continue;
+    }
+    result.push({ id, title, x, y, w, h, ...(collapsed ? { collapsed: true } : {}) });
+  }
+  return result;
+}
+
+/**
+ * 清洗形状列表：
+ * - 未知 / 非法 shape 种类回退为 'rectangle'；
+ * - fill / stroke 不合法 → DEFAULT_SHAPE_FILL / DEFAULT_SHAPE_STROKE；
+ * - strokeWidth 非有限 → DEFAULT_SHAPE_STROKE_WIDTH，否则 clamp 到 [0, 40]；
+ * - svg：仅接受长度不超过 SHAPE_SVG_MAX_LENGTH 的字符串并原样保留（含空串 '' 与首尾空白）。
+ *   '' 是有效的「用户清空」状态，必须保留而不能丢弃回 undefined，否则右栏编辑器会被预设模板重置；
+ *   非字符串 / 超长 → 丢弃该字段（超长整体丢弃而不是截断，避免把源码截成半截 SVG）；
+ * - 其余尺寸 / id 规则与文本框一致，id 缺失 / 重复 → uid('sh')。
+ */
+export function normalizeShapes(raw: unknown): ShapeState[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const result: ShapeState[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    let id = typeof item.id === 'string' && item.id ? item.id : uid('sh');
+    while (seenIds.has(id)) id = uid('sh');
+    seenIds.add(id);
+    const x = finiteNumber(item.x) ?? 0;
+    const y = finiteNumber(item.y) ?? 0;
+    const rawW = finiteNumber(item.w);
+    const rawH = finiteNumber(item.h);
+    const w = clampDecorationSize(rawW === undefined ? SHAPE_SIZE.w : rawW, SHAPE_LIMITS.w);
+    const h = clampDecorationSize(rawH === undefined ? SHAPE_SIZE.h : rawH, SHAPE_LIMITS.h);
+    const shape = isShapeKind(item.shape) ? item.shape : 'rectangle';
+    const fill = normalizeShapeColor(item.fill, DEFAULT_SHAPE_FILL);
+    const stroke = normalizeShapeColor(item.stroke, DEFAULT_SHAPE_STROKE);
+    const rawStrokeWidth = finiteNumber(item.strokeWidth);
+    const strokeWidth =
+      rawStrokeWidth === undefined
+        ? DEFAULT_SHAPE_STROKE_WIDTH
+        : clampDecorationSize(rawStrokeWidth, SHAPE_STROKE_WIDTH_LIMITS);
+    const rawSvg = item.svg;
+    let svg: string | undefined;
+    if (typeof rawSvg === 'string' && rawSvg.length <= SHAPE_SVG_MAX_LENGTH) {
+      svg = rawSvg;
+    }
+    if (
+      id === item.id &&
+      x === item.x &&
+      y === item.y &&
+      w === item.w &&
+      h === item.h &&
+      shape === item.shape &&
+      fill === item.fill &&
+      stroke === item.stroke &&
+      strokeWidth === item.strokeWidth &&
+      svg === rawSvg
+    ) {
+      result.push(item as unknown as ShapeState);
+      continue;
+    }
+    result.push({ id, shape, x, y, w, h, fill, stroke, strokeWidth, ...(svg !== undefined ? { svg } : {}) });
+  }
+  return result;
+}
+
+/** 在指定页指定位置创建注释文本框：默认尺寸、markdown 为空串。 */
+export function createTextBox(
+  state: EditorSnapshot,
+  sheetId: string,
+  x: number,
+  y: number,
+): { state: EditorSnapshot; textBoxId: string } {
+  requireSheet(state, sheetId);
+  const textBox: TextBoxState = {
+    id: uid('tb'),
+    x: finiteNumber(x) ?? 0,
+    y: finiteNumber(y) ?? 0,
+    w: TEXT_BOX_SIZE.w,
+    h: TEXT_BOX_SIZE.h,
+    markdown: '',
+  };
+  const nextState = updateSheet(state, sheetId, (sheet) => {
+    const textBoxes = Array.isArray(sheet.textBoxes) ? sheet.textBoxes : [];
+    return { ...sheet, textBoxes: [...textBoxes, textBox] };
+  });
+  return { state: nextState, textBoxId: textBox.id };
+}
+
+/**
+ * 更新注释文本框。x/y 需为有限数字，否则保留原值；w/h clamp 到 TEXT_BOX_LIMITS；
+ * markdown 为字符串时原样写入（允许空串）。未知页抛 LoomError，未知文本框 id 原样返回。
+ */
+export function updateTextBox(
+  state: EditorSnapshot,
+  sheetId: string,
+  textBoxId: string,
+  patch: TextBoxPatch,
+): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (sheet) => {
+    const textBoxes = Array.isArray(sheet.textBoxes) ? sheet.textBoxes : [];
+    const index = textBoxes.findIndex((item) => item.id === textBoxId);
+    // 未知 id：原样返回（控件可能已被删除 / 过期事件），不打断画布交互。
+    if (index < 0) return sheet;
+    const box = textBoxes[index];
+    const changes: TextBoxPatch = isPlainObject(patch) ? patch : {};
+    const nextX = finiteNumber(changes.x);
+    const nextY = finiteNumber(changes.y);
+    const nextW = finiteNumber(changes.w);
+    const nextH = finiteNumber(changes.h);
+    const next: TextBoxState = {
+      ...box,
+      x: nextX ?? box.x,
+      y: nextY ?? box.y,
+      w: nextW === undefined ? box.w : clampDecorationSize(nextW, TEXT_BOX_LIMITS.w),
+      h: nextH === undefined ? box.h : clampDecorationSize(nextH, TEXT_BOX_LIMITS.h),
+      markdown: typeof changes.markdown === 'string' ? changes.markdown : box.markdown,
+    };
+    if (
+      next.x === box.x &&
+      next.y === box.y &&
+      next.w === box.w &&
+      next.h === box.h &&
+      next.markdown === box.markdown
+    ) {
+      return sheet;
+    }
+    const updated = textBoxes.slice();
+    updated[index] = next;
+    return { ...sheet, textBoxes: updated };
+  });
+}
+
+/** 删除注释文本框。未知页抛 LoomError，未知文本框 id 原样返回。 */
+export function deleteTextBox(state: EditorSnapshot, sheetId: string, textBoxId: string): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (sheet) => {
+    const textBoxes = Array.isArray(sheet.textBoxes) ? sheet.textBoxes : [];
+    if (!textBoxes.some((item) => item.id === textBoxId)) return sheet;
+    return { ...sheet, textBoxes: textBoxes.filter((item) => item.id !== textBoxId) };
+  });
+}
+
+/** 在指定页指定位置创建容器：默认尺寸、空标题（空标题不渲染标题栏）。 */
+export function createContainer(
+  state: EditorSnapshot,
+  sheetId: string,
+  x: number,
+  y: number,
+): { state: EditorSnapshot; containerId: string } {
+  requireSheet(state, sheetId);
+  const container: ContainerState = {
+    id: uid('ct'),
+    title: '',
+    x: finiteNumber(x) ?? 0,
+    y: finiteNumber(y) ?? 0,
+    w: CONTAINER_SIZE.w,
+    h: CONTAINER_SIZE.h,
+  };
+  const nextState = updateSheet(state, sheetId, (sheet) => {
+    const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+    return { ...sheet, containers: [...containers, container] };
+  });
+  return { state: nextState, containerId: container.id };
+}
+
+/**
+ * 更新容器。title 仅接受字符串，写入前经 sanitizeContainerTitle 规整（换行 / 控制字符 → 空格，
+ * 去首尾空白，截断上限 CONTAINER_TITLE_MAX_LENGTH）；w/h clamp 到 CONTAINER_LIMITS；
+ * collapsed 仅接受 boolean（true = 收起，false = 展开；非 boolean 忽略）。折叠只是视图状态，
+ * 不改变 x/y/w/h，也不影响 containerMembers 的几何判定。
+ * 未知页抛 LoomError，未知容器 id 原样返回。
+ */
+export function updateContainer(
+  state: EditorSnapshot,
+  sheetId: string,
+  containerId: string,
+  patch: ContainerPatch,
+): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (sheet) => {
+    const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+    const index = containers.findIndex((item) => item.id === containerId);
+    if (index < 0) return sheet;
+    const container = containers[index];
+    const changes: ContainerPatch = isPlainObject(patch) ? patch : {};
+    const nextX = finiteNumber(changes.x);
+    const nextY = finiteNumber(changes.y);
+    const nextW = finiteNumber(changes.w);
+    const nextH = finiteNumber(changes.h);
+    const currentCollapsed = container.collapsed === true;
+    const nextCollapsed =
+      typeof changes.collapsed === 'boolean' ? changes.collapsed : currentCollapsed;
+    const x = nextX ?? container.x;
+    const y = nextY ?? container.y;
+    const w = nextW === undefined ? container.w : clampDecorationSize(nextW, CONTAINER_LIMITS.w);
+    const h = nextH === undefined ? container.h : clampDecorationSize(nextH, CONTAINER_LIMITS.h);
+    const title = typeof changes.title === 'string' ? sanitizeContainerTitle(changes.title) : container.title;
+    if (
+      x === container.x &&
+      y === container.y &&
+      w === container.w &&
+      h === container.h &&
+      title === container.title &&
+      nextCollapsed === currentCollapsed
+    ) {
+      return sheet;
+    }
+    const { collapsed: _previousCollapsed, ...containerRest } = container;
+    const next: ContainerState = {
+      ...containerRest,
+      x,
+      y,
+      w,
+      h,
+      title,
+      ...(nextCollapsed ? { collapsed: true } : {}),
+    };
+    const updated = containers.slice();
+    updated[index] = next;
+    return { ...sheet, containers: updated };
+  });
+}
+
+/** 删除容器。未知页抛 LoomError，未知容器 id 原样返回。 */
+export function deleteContainer(state: EditorSnapshot, sheetId: string, containerId: string): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (sheet) => {
+    const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+    if (!containers.some((item) => item.id === containerId)) return sheet;
+    return { ...sheet, containers: containers.filter((item) => item.id !== containerId) };
+  });
+}
+
+/**
+ * 在指定页指定位置创建预设形状：左上角坐标 (x, y)，默认 SHAPE_SIZE、
+ * DEFAULT_SHAPE_FILL / DEFAULT_SHAPE_STROKE / DEFAULT_SHAPE_STROKE_WIDTH。
+ * 未知页或未知形状种类抛 LoomError；x/y 非有限 → 0。
+ */
+export function createShape(
+  state: EditorSnapshot,
+  sheetId: string,
+  shape: ShapeKind,
+  x: number,
+  y: number,
+): { state: EditorSnapshot; shapeId: string } {
+  requireSheet(state, sheetId);
+  if (!isShapeKind(shape)) {
+    throw new LoomError(`不支持的形状类型「${String(shape)}」`);
+  }
+  const nextShape: ShapeState = {
+    id: uid('sh'),
+    shape,
+    x: finiteNumber(x) ?? 0,
+    y: finiteNumber(y) ?? 0,
+    w: SHAPE_SIZE.w,
+    h: SHAPE_SIZE.h,
+    fill: DEFAULT_SHAPE_FILL,
+    stroke: DEFAULT_SHAPE_STROKE,
+    strokeWidth: DEFAULT_SHAPE_STROKE_WIDTH,
+  };
+  const nextState = updateSheet(state, sheetId, (sheet) => {
+    const shapes = Array.isArray(sheet.shapes) ? sheet.shapes : [];
+    return { ...sheet, shapes: [...shapes, nextShape] };
+  });
+  return { state: nextState, shapeId: nextShape.id };
+}
+
+/**
+ * 更新预设形状（形状种类创建后不可改）：
+ * - x/y 需为有限数字，否则保留原值；
+ * - w/h clamp 到 SHAPE_LIMITS；strokeWidth 需为有限数字，clamp 到 [0, 40]；
+ * - fill / stroke 提供但非合法 #rgb/#rrggbb/#rrggbbaa 时回退 DEFAULT_SHAPE_FILL / DEFAULT_SHAPE_STROKE，
+ *   合法值去掉首尾空白后保留。
+ * - svg：仅字符串且长度不超过 SHAPE_SVG_MAX_LENGTH 才生效，并保存为自定义状态：
+ *   trim 为空（含全选删除得到的 ''）→ 保存 ''（视为用户清空：画布回退预设渲染，右栏保留空串继续编辑），
+ *   不删除 svg 字段、不回退 undefined，保留现有 fill/stroke/strokeWidth；
+ *   非空 → 保存原串，并用 readShapeSvgStyle 读回根 fill/stroke/strokeWidth，
+ *   对存在且合法的值覆盖 ShapeState 字段（缺失 / 非法 / 空串无根则保留原字段）。
+ *   超长 → 忽略这次 patch 的 svg 部分（保留原 svg），同一 patch 的其它字段照常生效；非字符串 → 忽略。
+ * - 当 patch 含显式 fill / stroke / strokeWidth（合法有限值）且（本次 patch 后）svg 不为 undefined 时，
+ *   用 restyleShapeSvg 仅重写根属性，把最终字段（显式 patch 优先于 svg 根读回值）同步回源码；
+ *   svg 为 '' 时 restyle 原样返回 ''，字段照常更新；strokeWidth <= 0 时根 stroke 写 "none"，
+ *   颜色仍保存在 ShapeState.stroke 字段。
+ * - 无任何字段变化（含 svg 文本相同）时返回原快照引用。
+ * 未知页抛 LoomError，未知形状 id 原样返回。
+ */
+export function updateShape(
+  state: EditorSnapshot,
+  sheetId: string,
+  shapeId: string,
+  patch: ShapePatch,
+): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (sheet) => {
+    const shapes = Array.isArray(sheet.shapes) ? sheet.shapes : [];
+    const index = shapes.findIndex((item) => item.id === shapeId);
+    if (index < 0) return sheet;
+    const current = shapes[index];
+    const changes: ShapePatch = isPlainObject(patch) ? patch : {};
+    const nextX = finiteNumber(changes.x);
+    const nextY = finiteNumber(changes.y);
+    const nextW = finiteNumber(changes.w);
+    const nextH = finiteNumber(changes.h);
+    const patchStrokeWidth = finiteNumber(changes.strokeWidth);
+    const hasFillPatch = changes.fill !== undefined;
+    const hasStrokePatch = changes.stroke !== undefined;
+    const hasStrokeWidthPatch = patchStrokeWidth !== undefined;
+    let nextFill = hasFillPatch ? normalizeShapeColor(changes.fill, DEFAULT_SHAPE_FILL) : current.fill;
+    let nextStroke = hasStrokePatch ? normalizeShapeColor(changes.stroke, DEFAULT_SHAPE_STROKE) : current.stroke;
+    let nextStrokeWidth = hasStrokeWidthPatch
+      ? clampDecorationSize(patchStrokeWidth, SHAPE_STROKE_WIDTH_LIMITS)
+      : current.strokeWidth;
+
+    // 自定义 SVG：任意不超过上限的字符串都保存为自定义状态；trim 为空统一保存为 ''。
+    // '' 表示用户清空了源码（右栏仍显示空串，画布由 UI 按预设渲染）——不能删掉字段回退
+    // undefined，否则右栏输入框会被预设模板重置、光标跳回开头，继续键入会拼出非法源码。
+    // 超长 / 非字符串忽略 svg 部分（保留原 svg），同一 patch 的其它字段照常生效。
+    let nextSvg: string | undefined = current.svg;
+    let svgAccepted = false;
+    if (typeof changes.svg === 'string' && changes.svg.length <= SHAPE_SVG_MAX_LENGTH) {
+      svgAccepted = true;
+      nextSvg = changes.svg.trim() === '' ? '' : changes.svg;
+    }
+
+    // patch 提供非空合法 svg：先读回根样式覆盖字段（仅合法值；缺失保留原字段）。
+    // 空串没有根可读，字段保持不变。
+    if (svgAccepted && nextSvg !== undefined && nextSvg !== '') {
+      const svgStyle = readShapeSvgStyle(nextSvg);
+      if (!hasFillPatch && svgStyle.fill !== undefined) nextFill = svgStyle.fill;
+      if (!hasStrokePatch && svgStyle.stroke !== undefined) nextStroke = svgStyle.stroke;
+      if (!hasStrokeWidthPatch && svgStyle.strokeWidth !== undefined) nextStrokeWidth = svgStyle.strokeWidth;
+    }
+
+    // 显式样式 patch + svg 不为 undefined：把最终字段（patch 显式值优先）写回根属性。
+    // svg === '' 时 restyleShapeSvg 原样返回 ''，字段照常更新（画布回退预设按字段渲染）。
+    const hasStylePatch = hasFillPatch || hasStrokePatch || hasStrokeWidthPatch;
+    if (nextSvg !== undefined && hasStylePatch) {
+      nextSvg = restyleShapeSvg(nextSvg, {
+        fill: nextFill,
+        stroke: nextStroke,
+        strokeWidth: nextStrokeWidth,
+      });
+    }
+
+    const x = nextX ?? current.x;
+    const y = nextY ?? current.y;
+    const w = nextW === undefined ? current.w : clampDecorationSize(nextW, SHAPE_LIMITS.w);
+    const h = nextH === undefined ? current.h : clampDecorationSize(nextH, SHAPE_LIMITS.h);
+    if (
+      x === current.x &&
+      y === current.y &&
+      w === current.w &&
+      h === current.h &&
+      nextFill === current.fill &&
+      nextStroke === current.stroke &&
+      nextStrokeWidth === current.strokeWidth &&
+      nextSvg === current.svg
+    ) {
+      return sheet;
+    }
+    const { svg: _previousSvg, ...shapeRest } = current;
+    const next: ShapeState = {
+      ...shapeRest,
+      x,
+      y,
+      w,
+      h,
+      fill: nextFill,
+      stroke: nextStroke,
+      strokeWidth: nextStrokeWidth,
+      ...(nextSvg !== undefined ? { svg: nextSvg } : {}),
+    };
+    const updated = shapes.slice();
+    updated[index] = next;
+    return { ...sheet, shapes: updated };
+  });
+}
+
+/** 删除预设形状。未知页抛 LoomError，未知形状 id 原样返回。 */
+export function deleteShape(state: EditorSnapshot, sheetId: string, shapeId: string): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (sheet) => {
+    const shapes = Array.isArray(sheet.shapes) ? sheet.shapes : [];
+    if (!shapes.some((item) => item.id === shapeId)) return sheet;
+    return { ...sheet, shapes: shapes.filter((item) => item.id !== shapeId) };
+  });
+}
+
 /* ── 引用图与右键引用写入 ─────────────────────────────────── */
 
 export function referenceGraph(doc: LoomDoc): ReferenceGraph {
@@ -5058,7 +5581,18 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       const reconciled = reconcileTable(candidate, type);
       if (reconciled) tables.push(reconciled);
     }
-    const provisionalSheet: SheetMeta = { id, name, hiddenTypes, visible, positions, tables };
+    // 临时 sheet 仅用于按当前位置夹紧锚点；装饰对象在下方统一清洗后写入最终 sheet。
+    const provisionalSheet: SheetMeta = {
+      id,
+      name,
+      hiddenTypes,
+      visible,
+      positions,
+      tables,
+      textBoxes: [],
+      containers: [],
+      shapes: [],
+    };
     const rawArrowAnchors = (raw as { arrowAnchors?: unknown }).arrowAnchors;
     const normalizedArrowAnchors = normalizeArrowAnchors(
       rawArrowAnchors,
@@ -5079,6 +5613,10 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       normalizedArrowAnchors !== undefined && sameArrowAnchors(normalizedArrowAnchors, rawArrowAnchors)
         ? (rawArrowAnchors as ArrowAnchors)
         : normalizedArrowAnchors;
+    // 装饰对象：文本框 / 容器 / 形状。旧工程缺省为 []；id 去重、尺寸 / 颜色 / 粗细统一清洗。
+    const textBoxes = normalizeTextBoxes(raw.textBoxes);
+    const containers = normalizeContainers(raw.containers);
+    const shapes = normalizeShapes(raw.shapes);
     const sheet: SheetMeta = {
       id,
       name,
@@ -5086,9 +5624,15 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       visible,
       positions,
       tables,
+      textBoxes,
+      containers,
+      shapes,
       ...(arrowAnchors !== undefined ? { arrowAnchors } : {}),
     };
     const rawHiddenTypes = (raw as { hiddenTypes?: unknown }).hiddenTypes;
+    const rawTextBoxes = (raw as { textBoxes?: unknown }).textBoxes;
+    const rawContainers = (raw as { containers?: unknown }).containers;
+    const rawShapes = (raw as { shapes?: unknown }).shapes;
     if (
       id !== raw.id ||
       name !== raw.name ||
@@ -5099,6 +5643,15 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       positions !== raw.positions ||
       tables.length !== rawTables.length ||
       tables.some((table, index) => table !== rawTables[index]) ||
+      !Array.isArray(rawTextBoxes) ||
+      textBoxes.length !== rawTextBoxes.length ||
+      textBoxes.some((textBox, index) => textBox !== rawTextBoxes[index]) ||
+      !Array.isArray(rawContainers) ||
+      containers.length !== rawContainers.length ||
+      containers.some((container, index) => container !== rawContainers[index]) ||
+      !Array.isArray(rawShapes) ||
+      shapes.length !== rawShapes.length ||
+      shapes.some((shape, index) => shape !== rawShapes[index]) ||
       arrowAnchors !== rawArrowAnchors
     ) {
       changed = true;

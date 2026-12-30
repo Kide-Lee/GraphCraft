@@ -1,0 +1,17 @@
+/* ─────────────────────────────────────────────────────────────
+   SourceEditor（CodeMirror 6 封装）：右栏源码编辑器外层包装。
+   内部编辑器样式（光标 / 选区 / 字体等）在 SourceEditor.tsx 的 EditorView.theme 中定义；
+   此处只负责撑满父容器、边框与背景；不提供手动 resize。
+   ───────────────────────────────────────────────────────────── */
+
+.source-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--gc-border-strong);
+  border-radius: var(--gc-radius-sm);
+  background: var(--gc-surface-3);
+}

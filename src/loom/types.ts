@@ -444,6 +444,79 @@ export interface TableState {
   y: number;
 }
 
+/** 注释文本框（Markdown 源码，可含内嵌 HTML）。 */
+export interface TextBoxState {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Markdown 源码；允许空串（画布占位提示由 UI 决定）。 */
+  markdown: string;
+}
+
+/** 带标题容器；成员关系由几何位置动态判定，不显式存储。 */
+export interface ContainerState {
+  id: string;
+  /** 容器标题；允许空串（空标题不渲染标题栏）。 */
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /**
+   * 视图折叠状态：true = 收起（显示标题（过长由 UI 截断）与内容缩略图）；缺省 / false = 展开。
+   * 仅影响绘制，不改变 x/y/w/h（数据矩形始终保持展开尺寸，供成员几何判定使用）。
+   */
+  collapsed?: boolean;
+}
+
+/** 画布预设形状的种类（左上角坐标 + 宽高 + 填充 / 边框）。 */
+export type ShapeKind =
+  | 'rectangle'
+  | 'rounded-rectangle'
+  | 'ellipse'
+  | 'diamond'
+  | 'triangle'
+  | 'hexagon'
+  | 'star'
+  | 'arrow';
+
+/** 画布上的装饰形状（纯编辑器元数据，不进入业务数据）。 */
+export interface ShapeState {
+  id: string;
+  shape: ShapeKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** 填充色，合法 CSS 颜色文本（仅 #rgb / #rrggbb / #rrggbbaa）。 */
+  fill: string;
+  /** 边框色，合法 CSS 颜色文本（仅 #rgb / #rrggbb / #rrggbbaa）。 */
+  stroke: string;
+  /** 边框粗细（px）；0 = 无边框。 */
+  strokeWidth: number;
+  /**
+   * 自定义 SVG 源码：
+   * - `undefined` = 未自定义：画布使用预设模板渲染，右栏显示按 fill/stroke/strokeWidth 生成的预设模板；
+   * - 任意 string（含空串 ''）= 自定义源码。'' 表示用户清空了源码：画布回退预设渲染，但右栏
+   *   保留空串以便继续编辑（不退回 undefined，避免编辑器被预设模板重置、光标跳到开头）；
+   * - 任意非空 string = 用户编辑过的源码文本（渲染前经 sanitizeShapeSvg 净化）。
+   * 颜色与粗细以 fill/stroke/strokeWidth 字段为准，并同步到源码根 `<svg>` 的属性上。
+   * 数据层只做长度 / 类型清洗，渲染前必须经 sanitizeShapeSvg 净化。
+   */
+  svg?: string;
+}
+
+/** 画布装饰对象的种类：注释文本框 / 容器 / 形状。 */
+export type DecorationKind = 'text-box' | 'container' | 'shape';
+
+/** 指向某个注释文本框 / 容器 / 形状的引用（仅用于编辑器内部选中 / 拖拽）。 */
+export interface DecorationRef {
+  kind: DecorationKind;
+  id: string;
+}
+
 export type TablePatch = Partial<
   Pick<
     TableState,
@@ -457,6 +530,18 @@ export type TablePatch = Partial<
     | 'rowHeights'
     | 'firstColWidth'
   >
+>;
+
+/** 注释文本框的可更新字段（x/y 有限数字；w/h 会被 clamp；markdown 原样字符串）。 */
+export type TextBoxPatch = Partial<Pick<TextBoxState, 'x' | 'y' | 'w' | 'h' | 'markdown'>>;
+/** 容器的可更新字段（title 会被规整并截断；w/h 会被 clamp；collapsed 仅接受 boolean）。 */
+export type ContainerPatch = Partial<Pick<ContainerState, 'x' | 'y' | 'w' | 'h' | 'title' | 'collapsed'>>;
+/**
+ * 预设形状的可更新字段（形状种类创建后不变）。
+ * svg 为自定义 SVG 源码：任意 string（含 ''）都会被保存为自定义状态，'' 表示用户清空（右栏保留空串继续编辑）。
+ */
+export type ShapePatch = Partial<
+  Pick<ShapeState, 'x' | 'y' | 'w' | 'h' | 'fill' | 'stroke' | 'strokeWidth' | 'svg'>
 >;
 
 /** 一个标签页（工作表）里与业务数据无关的视图状态。 */
@@ -474,6 +559,21 @@ export interface SheetMeta {
   positions: Record<string, Record<string, Point>>;
   /** 该页上的表格视图。 */
   tables: TableState[];
+  /**
+   * 该页上的注释文本框（有序）。属于编辑器元数据，不进入业务数据；
+   * 旧工程 / 旧存档缺省时由 reconcileEditor 补齐为 []。
+   */
+  textBoxes: TextBoxState[];
+  /**
+   * 该页上的容器（有序）。容器成员关系按几何位置动态判定，不显式存储；
+   * 旧工程 / 旧存档缺省时由 reconcileEditor 补齐为 []。
+   */
+  containers: ContainerState[];
+  /**
+   * 该页上的装饰形状（有序）。属于编辑器元数据，不进入业务数据；
+   * 旧工程 / 旧存档缺省时由 reconcileEditor 补齐为 []。
+   */
+  shapes: ShapeState[];
   /** 连线自由出入点：箭头 id → 两端锚点；缺省 / 空对象不写入导出文件。 */
   arrowAnchors?: ArrowAnchors;
 }

@@ -9,7 +9,14 @@ import {
   type EditorControllerOptions,
   type EditorState,
 } from '../editorController';
-import type { EditorSnapshot, ElementRef, ViewState, LoomDoc, SheetMeta } from '../../loom/types';
+import type {
+  DecorationRef,
+  EditorSnapshot,
+  ElementRef,
+  ViewState,
+  LoomDoc,
+  SheetMeta,
+} from '../../loom/types';
 
 export interface EditorSessionConfig extends EditorControllerOptions {
   initial: EditorSnapshot;
@@ -21,6 +28,7 @@ export interface EditorSessionState extends EditorState {
   readonly view: ViewState;
   readonly selection: readonly ElementRef[];
   readonly selectedTableIds: readonly string[];
+  readonly selectedDecoration: DecorationRef | null;
   readonly projectPath: string | null;
 }
 
@@ -30,6 +38,7 @@ export class EditorSessionService extends Service {
   private projectPath: string | null;
   private selection: ElementRef[] = [];
   private selectedTableIds: string[] = [];
+  private selectedDecoration: DecorationRef | null = null;
   private readonly listeners = new Set<() => void>();
   private cachedState: EditorSessionState;
   private suppressControllerNotify = false;
@@ -54,6 +63,7 @@ export class EditorSessionService extends Service {
     view: this.view,
     selection: this.selection,
     selectedTableIds: this.selectedTableIds,
+    selectedDecoration: this.selectedDecoration,
     projectPath: this.projectPath,
   });
   subscribe = (listener: () => void): (() => void) => {
@@ -66,9 +76,14 @@ export class EditorSessionService extends Service {
   }
   setView(view: ViewState): void { if (Object.is(view, this.view)) return; this.view = view; this.notify(); }
   setProjectPath(path: string | null): void { if (path === this.projectPath) return; this.projectPath = path; this.notify(); }
-  setSelection(refs: readonly ElementRef[], tableIds: readonly string[] = []): void {
+  setSelection(
+    refs: readonly ElementRef[],
+    tableIds: readonly string[] = [],
+    decoration: DecorationRef | null = null,
+  ): void {
     this.selection = [...refs];
     this.selectedTableIds = [...new Set(tableIds)];
+    this.selectedDecoration = decoration;
     this.notify();
   }
   commitMutation(mutation: Parameters<EditorController['runMutation']>[0], options?: Parameters<EditorController['runMutation']>[1]): boolean {
@@ -97,6 +112,7 @@ export class EditorSessionService extends Service {
     this.projectPath = projectPath ?? null;
     this.selection = [];
     this.selectedTableIds = [];
+    this.selectedDecoration = null;
     this.notify();
   }
 

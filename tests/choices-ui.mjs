@@ -322,6 +322,25 @@ async function findBlankPoint() {
   return point;
 }
 
+/**
+ * 展开右键创建菜单的二级子菜单：一级项 hover 与 click 均可展开/切换，
+ * 优先 hover，二级选项未出现时再 click 一级项。kind: 'card' | 'table' | 'shape'。
+ */
+async function expandCreateSubmenu(kind) {
+  const trigger = page.locator(`[data-testid="create-menu-${kind}"]`);
+  await trigger.waitFor({ state: 'visible', timeout: 5000 });
+  await trigger.hover();
+  const optionTestId =
+    kind === 'card' ? 'create-card-option' : kind === 'table' ? 'create-table-option' : 'create-shape-option';
+  const option = page.locator(`[data-testid="${optionTestId}"]:visible`).first();
+  try {
+    await option.waitFor({ state: 'visible', timeout: 1200 });
+  } catch {
+    await trigger.click();
+    await option.waitFor({ state: 'visible', timeout: 3000 });
+  }
+}
+
 async function rightClickCreateTable(typeName) {
   if ((await page.locator('[data-testid="create-menu"]').count()) > 0) {
     await page.keyboard.press('Escape');
@@ -331,7 +350,8 @@ async function rightClickCreateTable(typeName) {
   const before = await page.locator('[data-testid="loom-table"]').count();
   await page.mouse.click(point.x, point.y, { button: 'right' });
   await page.locator('[data-testid="create-menu"]').waitFor({ timeout: 5000 });
-  await page.locator(`[data-testid="create-table-option"][data-create-type="${typeName}"]`).click();
+  await expandCreateSubmenu('table');
+  await page.locator(`[data-testid="create-table-option"][data-create-type="${typeName}"]:visible`).click();
   await page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 5000 });
   await waitFor(async () => (await page.locator('[data-testid="loom-table"]').count()) === before + 1, `新建「${typeName}」表格`, 5000);
   await page.waitForTimeout(250);
@@ -1828,10 +1848,24 @@ async function main() {
           0,
           '建筑全部已分类，不渲染未分类条目',
         );
+        // 期望值不硬编码：示例建筑基线 7 个（采集设施 1 + 生产设施 6），本用例前面又新增了
+        // 「测试工位一 / 二」两个生产设施工位（合计 9）。以存档中建筑类型的实际元素数为准，
+        // 并额外校验展示的名称集合包含采集设施与生产设施的全部元素（不按小类筛选）。
+        const buildingsFile = await waitForFile((file) => Boolean(file.types['建筑']), '读取建筑类型存档');
+        const allBuildingNames = Object.keys(buildingsFile.types['建筑'] ?? {});
+        assert.equal(allBuildingNames.length, 9, '存档中建筑应为示例 7 个 + 本用例新增 2 个工位');
         await waitFor(
-          async () => (await page.locator('[data-testid="sidebar-item"]').count()) === 7,
-          'Sidebar 不按小类筛选，展示建筑全部 7 个元素',
+          async () => (await page.locator('[data-testid="sidebar-item"]').count()) === allBuildingNames.length,
+          `Sidebar 不按小类筛选，展示建筑全部 ${allBuildingNames.length} 个元素`,
           5000,
+        );
+        const shownBuildingNames = await page
+          .locator('[data-testid="sidebar-item"]')
+          .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-element-name')));
+        assert.deepEqual(
+          shownBuildingNames.slice().sort(),
+          allBuildingNames.slice().sort(),
+          'Sidebar 应列出建筑全部元素（采集设施 + 生产设施，不按小类筛选）',
         );
         assert.equal(
           await page.evaluate(() => document.querySelector('.sidebar-list')?.scrollTop ?? -1),

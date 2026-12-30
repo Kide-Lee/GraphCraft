@@ -2,6 +2,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import type {
   AnchorPoint,
   CommitResult,
+  ContainerPatch,
+  DecorationRef,
   EditorSnapshot,
   ElementPositionUpdate,
   ElementRef,
@@ -17,8 +19,11 @@ import type {
   Rect,
   ReferenceArrow,
   ReferenceWrite,
+  ShapeKind,
+  ShapePatch,
   SheetMeta,
   TablePatch,
+  TextBoxPatch,
   UIState,
   Viewport,
   ViewState,
@@ -42,11 +47,17 @@ import {
   addSheet,
   applyReferenceWrite,
   countReferences,
+  createContainer,
   createEnumType,
+  createShape,
   createTable,
+  createTextBox,
+  deleteContainer,
   deleteElement,
   deleteEnumType,
+  deleteShape,
   deleteTable,
+  deleteTextBox,
   duplicateElements,
   isVisibleOnSheet,
   moveArrowAnchor,
@@ -67,7 +78,10 @@ import {
   setTypeVisible,
   updateLocalization,
   updateEnumType,
+  updateContainer,
+  updateShape,
   updateTable,
+  updateTextBox,
 } from './document';
 import { createBlankProject, parseProjectText, serializeProject } from './serialize';
 import { commitInspectorFieldValue } from './inspectorWrite';
@@ -75,13 +89,18 @@ import {
   autoLayoutSheet,
   cardSize,
   clampZoom,
+  CONTAINER_SIZE,
+  containerMembers,
   elementRect,
   findFreePosition,
   fitViewport,
+  SHAPE_SIZE,
   sheetArrows,
   sheetBounds,
+  sheetVisualBounds,
   tableRect,
   tableSize,
+  TEXT_BOX_SIZE,
   viewportCenterWorld,
   visibleElementRefs,
 } from './geometry';
@@ -123,6 +142,11 @@ import type { GraphCraftRuntime } from '../application/runtime/graphCraftRuntime
  */
 const Inspector = lazy(() =>
   import('./components/Inspector').then((module) => ({ default: module.Inspector })),
+);
+const AnnotationInspector = lazy(() =>
+  import('./components/AnnotationInspector').then((module) => ({
+    default: module.AnnotationInspector,
+  })),
 );
 const EnumSettingsPanel = lazy(() =>
   import('./components/EnumSettingsPanel').then((module) => ({ default: module.EnumSettingsPanel })),
@@ -316,6 +340,7 @@ export default function App({
 
   const selection = [...editorState.selection];
   const selectedTableIds = [...editorState.selectedTableIds];
+  const selectedDecoration = editorState.selectedDecoration;
   const setSelection = (refs: ElementRef[]) => editor.setSelection(refs, editor.getState().selectedTableIds);
   const setSelectedTableIds = (ids: string[]) => editor.setSelection(editor.getState().selection, ids);
   const [railMode, setRailMode] = useState<RailMode>('resource');
@@ -343,8 +368,9 @@ export default function App({
   const projectPathRef = { get current() { return editor.getState().projectPath; }, set current(next: string | null) { editor.setProjectPath(next); } };
   const defaultDirRef = useRef(defaultProjectDir);
   defaultDirRef.current = defaultProjectDir;
-  const selectionRef = { get current() { return [...editor.getState().selection]; }, set current(next: ElementRef[]) { editor.setSelection(next, editor.getState().selectedTableIds); } };
-  const tableSelRef = { get current() { return [...editor.getState().selectedTableIds]; }, set current(next: string[]) { editor.setSelection(editor.getState().selection, next); } };
+  // 这两个 setter 只同步元素 / 表格选择，保留当前装饰选择；需要清装饰的调用方另行显式清空。
+  const selectionRef = { get current() { return [...editor.getState().selection]; }, set current(next: ElementRef[]) { editor.setSelection(next, editor.getState().selectedTableIds, editor.getState().selectedDecoration); } };
+  const tableSelRef = { get current() { return [...editor.getState().selectedTableIds]; }, set current(next: string[]) { editor.setSelection(editor.getState().selection, next, editor.getState().selectedDecoration); } };
   const settingsRef = useRef(settingsState);
   settingsRef.current = settingsState;
 
@@ -392,18 +418,28 @@ export default function App({
     return [...new Set(ids)].filter((id) => existing.has(id));
   }
 
-  function replaceSelection(refs: ElementRef[], tableIds: string[] = []): void {
+  function replaceSelection(
+    refs: ElementRef[],
+    tableIds: string[] = [],
+    decoration: DecorationRef | null = null,
+  ): void {
     clearSelectedArrow();
     const next = typeOfSelection(snapshotRef.current, refs);
     const nextTables = cleanTableIds(tableIds);
     selectionRef.current = next;
-    editor.setSelection(next, nextTables);
+    editor.setSelection(next, nextTables, decoration);
     tableSelRef.current = nextTables;
   }
 
   function clearSelectionUI(): void {
     clearSelectedArrow();
-    if (!selectionRef.current.length && !tableSelRef.current.length) return;
+    if (
+      !selectionRef.current.length &&
+      !tableSelRef.current.length &&
+      editor.getState().selectedDecoration === null
+    ) {
+      return;
+    }
     replaceSelection([], []);
   }
 
@@ -420,8 +456,18 @@ export default function App({
       return;
     }
     if (selectionRef.current.length > 0 || tableSelRef.current.length > 0) replaceSelection([], []);
+    if (editor.getState().selectedDecoration !== null) replaceSelection([], []);
     selectedArrowRef.current = arrowId;
     setSelectedArrowId(arrowId);
+  }
+
+  /** 点击装饰：清空元素 / 表格 / 箭头选择，只保留该装饰的选中状态。 */
+  function handleSelectDecoration(ref: DecorationRef | null): void {
+    if (!ref) {
+      replaceSelection(selectionRef.current, tableSelRef.current, null);
+      return;
+    }
+    replaceSelection([], [], ref);
   }
 
   function handleCloseEdgeInspector(): void {
@@ -463,7 +509,8 @@ export default function App({
     return (
       selectionRef.current.length > 0 ||
       tableSelRef.current.length > 0 ||
-      selectedArrowRef.current !== null
+      selectedArrowRef.current !== null ||
+      editor.getState().selectedDecoration !== null
     );
   }
 
@@ -521,7 +568,8 @@ export default function App({
   /* ── 视图适配 ────────────────────────────────────────────── */
   function fitSheetInView(snap: EditorSnapshot, sheetId: string, panelWillShow: boolean): Viewport | null {
     const sheet = sheetFor(snap, sheetId);
-    const bounds = sheetBounds(snap.doc, sheet);
+    // 适应范围包含文本框 / 容器 / 形状；只有装饰的页也能居中适配。
+    const bounds = sheetVisualBounds(snap.doc, sheet);
     if (!bounds) return null;
     return fitViewport(bounds, canvasArea(leftColumnOpen(snap), panelWillShow));
   }
@@ -1007,6 +1055,15 @@ export default function App({
       const current = snapshotRef.current;
       const activeId = currentActiveSheetId();
       const sheet = sheetFor(current, activeId);
+      // PNG 只绘制卡片、表格与连线：页面上只有注释 / 控件时给出准确提示，而不是渲染失败。
+      if (!sheetBounds(current.doc, sheet)) {
+        const hasDecorations =
+          sheet.textBoxes.length > 0 || sheet.containers.length > 0 || sheet.shapes.length > 0;
+        if (hasDecorations) {
+          showToast(t('当前页只有注释或控件，PNG 仅导出卡片、表格与连线'), { tone: 'error' });
+          return;
+        }
+      }
       // 先渲染再弹保存对话框：空页/无可见内容时直接失败，不打扰用户选路径，
       // 也避免 prepareExport 留下的未使用 token。
       const exporter = runtime.ctx.get('graphcraftPngExport');
@@ -2047,6 +2104,156 @@ export default function App({
     }
   }
 
+  /* ── 右键空白新建装饰（文本框 / 容器 / 形状） ─────────────── */
+
+  /**
+   * 把新装饰的左上角按默认尺寸钳制回可视区（与表格创建保持一致，避免贴边创建看不到）。
+   * 新建装饰会立即选中并打开右栏检查器，所以按「右栏可见」预留空间；
+   * 否则宽屏右侧 352px 的装饰会压在检查器下方，右上角的收起按钮也会被拦截。
+   */
+  function clampDecorationTopLeft(
+    snap: EditorSnapshot,
+    sheetId: string,
+    world: Point,
+    size: { w: number; h: number },
+  ): Point {
+    const vp = viewportOf(viewRef.current, sheetId);
+    const area = canvasArea(leftColumnOpen(snap), true);
+    const margin = 12;
+    const minX = (area.x + margin - vp.x) / vp.zoom;
+    const maxX = (area.x + area.w - margin - size.w * vp.zoom - vp.x) / vp.zoom;
+    const minY = (area.y + margin - vp.y) / vp.zoom;
+    const maxY = (area.y + area.h - margin - size.h * vp.zoom - vp.y) / vp.zoom;
+    const rawX = Number.isFinite(world.x) ? world.x : minX;
+    const rawY = Number.isFinite(world.y) ? world.y : minY;
+    const x = maxX >= minX ? Math.min(Math.max(rawX, minX), maxX) : minX;
+    const y = maxY >= minY ? Math.min(Math.max(rawY, minY), maxY) : minY;
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+
+  function handleRequestCreateTextBox(world: Point): void {
+    const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      const pos = clampDecorationTopLeft(snap, activeId, world, TEXT_BOX_SIZE);
+      const result = createTextBox(snap, activeId, pos.x, pos.y);
+      commitSnapshot(result.state);
+      replaceSelection([], [], { kind: 'text-box', id: result.textBoxId });
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  function handleRequestCreateContainer(world: Point): void {
+    const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      const pos = clampDecorationTopLeft(snap, activeId, world, CONTAINER_SIZE);
+      const result = createContainer(snap, activeId, pos.x, pos.y);
+      commitSnapshot(result.state);
+      replaceSelection([], [], { kind: 'container', id: result.containerId });
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  function handleRequestCreateShape(kind: ShapeKind, world: Point): void {
+    const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      const pos = clampDecorationTopLeft(snap, activeId, world, SHAPE_SIZE);
+      const result = createShape(snap, activeId, kind, pos.x, pos.y);
+      commitSnapshot(result.state);
+      replaceSelection([], [], { kind: 'shape', id: result.shapeId });
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  /* ── 装饰的瞬态更新（拖动 / 缩放每帧；由 onEndTransient 合并为一次撤销） ── */
+
+  function handleUpdateTextBox(id: string, patch: TextBoxPatch): void {
+    const prev = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      setSnapshotTransient(updateTextBox(prev, activeId, id, patch));
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  function handleUpdateContainer(id: string, patch: ContainerPatch): void {
+    const prev = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      setSnapshotTransient(updateContainer(prev, activeId, id, patch));
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  function handleUpdateShape(id: string, patch: ShapePatch): void {
+    const prev = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      setSnapshotTransient(updateShape(prev, activeId, id, patch));
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  /* ── 右栏装饰编辑（合并连续输入为一步撤销） ─────────────────── */
+
+  function handleChangeTextBox(id: string, patch: TextBoxPatch): void {
+    const activeId = currentActiveSheetId();
+    runMutation((prev) => updateTextBox(prev, activeId, id, patch), { historyKey: `textbox:${id}` });
+  }
+
+  function handleChangeContainer(id: string, patch: ContainerPatch): void {
+    const activeId = currentActiveSheetId();
+    runMutation((prev) => updateContainer(prev, activeId, id, patch), {
+      historyKey: `container:${id}`,
+    });
+  }
+
+  function handleChangeShape(id: string, patch: ShapePatch): void {
+    const activeId = currentActiveSheetId();
+    runMutation((prev) => updateShape(prev, activeId, id, patch), { historyKey: `shape:${id}` });
+  }
+
+  /** 收起 / 展开容器：走合并撤销；收起时清掉可能被隐藏的内部元素选择并选中容器。 */
+  function handleToggleContainerCollapsed(id: string, collapsed: boolean): void {
+    const activeId = currentActiveSheetId();
+    const result = runMutation((prev) => updateContainer(prev, activeId, id, { collapsed }), {
+      historyKey: `container-collapse:${id}`,
+    });
+    if (!result.ok) return;
+    if (collapsed) replaceSelection([], [], { kind: 'container', id });
+  }
+
+  function handleDeleteDecoration(): void {
+    const decoration = editor.getState().selectedDecoration;
+    if (!decoration) return;
+    const prev = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      const next =
+        decoration.kind === 'text-box'
+          ? deleteTextBox(prev, activeId, decoration.id)
+          : decoration.kind === 'container'
+            ? deleteContainer(prev, activeId, decoration.id)
+            : deleteShape(prev, activeId, decoration.id);
+      commitSnapshot(next);
+      replaceSelection([], [], null);
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  function handleCloseDecorationInspector(): void {
+    replaceSelection([], [], null);
+  }
+
   /* ── 空状态 / 显示全部 / 自动布局 ───────────────────────── */
   function handleEmptyCreate(): void {
     const snap = snapshotRef.current;
@@ -2211,6 +2418,11 @@ export default function App({
         clearSelectedArrow();
         return;
       }
+      if (editor.getState().selectedDecoration !== null) {
+        event.preventDefault();
+        replaceSelection([], [], null);
+        return;
+      }
       if (selectionRef.current.length || tableSelRef.current.length) {
         event.preventDefault();
         clearSelectionUI();
@@ -2259,6 +2471,10 @@ export default function App({
       if (selectionRef.current.length || tableSelRef.current.length) {
         event.preventDefault();
         handleDeleteSelection();
+      } else if (editor.getState().selectedDecoration !== null) {
+        // 正在输入框里编辑时已在上面 editing 分支提前返回，不会误删装饰。
+        event.preventDefault();
+        handleDeleteDecoration();
       }
       return;
     }
@@ -2586,7 +2802,23 @@ export default function App({
     ? activeArrows.find((arrow) => arrow.id === selectedArrowId) ?? null
     : null;
   const edgePanelVisible = Boolean(selectedArrow) && !panelVisible;
-  const hasAnyPanel = panelVisible || edgePanelVisible;
+  // 选中的装饰必须仍存在于当前页；否则视为失效（等 effect 清理）。
+  const selectedTextBox =
+    selectedDecoration?.kind === 'text-box'
+      ? activeSheet.textBoxes.find((item) => item.id === selectedDecoration.id) ?? null
+      : null;
+  const selectedContainer =
+    selectedDecoration?.kind === 'container'
+      ? activeSheet.containers.find((item) => item.id === selectedDecoration.id) ?? null
+      : null;
+  const selectedShape =
+    selectedDecoration?.kind === 'shape'
+      ? activeSheet.shapes.find((item) => item.id === selectedDecoration.id) ?? null
+      : null;
+  const decorationExists = Boolean(selectedTextBox || selectedContainer || selectedShape);
+  const decorationPanelVisible =
+    Boolean(selectedDecoration) && decorationExists && !panelVisible && !edgePanelVisible;
+  const hasAnyPanel = panelVisible || edgePanelVisible || decorationPanelVisible;
   const primaryVisible = Boolean(
     primaryRef && primaryType && isVisibleOnSheet(activeSheet, primaryRef),
   );
@@ -2598,7 +2830,11 @@ export default function App({
     .join('、');
 
   const hasVisibleContent =
-    visibleElementRefs(snapshot.doc, activeSheet).length > 0 || activeSheet.tables.length > 0;
+    visibleElementRefs(snapshot.doc, activeSheet).length > 0 ||
+    activeSheet.tables.length > 0 ||
+    activeSheet.textBoxes.length > 0 ||
+    activeSheet.containers.length > 0 ||
+    activeSheet.shapes.length > 0;
   const docHasElements = snapshot.doc.types.some((type) => Object.keys(type.elements).length > 0);
   const allHidden = !hasVisibleContent && docHasElements;
   const projectDir = projectPath ? dirnamePath(projectPath) : defaultProjectDir;
@@ -2620,6 +2856,59 @@ export default function App({
       setSelectedArrowId(null);
     }
   }, [selectedArrowId, selection.length, selectedTableIds.length, activeArrows]);
+
+  // 装饰被删除 / 撤销 / 切页后自动清理选择：快照里已不存在就不要再显示面板。
+  useEffect(() => {
+    if (selectedDecoration === null) return;
+    if (decorationExists) return;
+    replaceSelection([], [], null);
+  }, [selectedDecoration, decorationExists]);
+
+  // 收起容器的成员不可见：撤销 / 重做 / 程序化恢复折叠态后，清掉指向隐藏对象的选中
+  // （元素、表格、被隐藏的文本框 / 形状装饰，以及任一端被隐藏的连线），保留仍可见的选中。
+  useEffect(() => {
+    if (!activeSheet.containers.some((container) => container.collapsed === true)) return;
+    const hiddenElementKeys = new Set<string>();
+    const hiddenTableIds = new Set<string>();
+    const hiddenTextBoxIds = new Set<string>();
+    const hiddenShapeIds = new Set<string>();
+    for (const container of activeSheet.containers) {
+      if (container.collapsed !== true) continue;
+      const members = containerMembers(snapshot.doc, activeSheet, container.id);
+      for (const ref of members.elements) hiddenElementKeys.add(elementRefKey(ref));
+      for (const id of members.tableIds) hiddenTableIds.add(id);
+      for (const id of members.textBoxIds) hiddenTextBoxIds.add(id);
+      for (const id of members.shapeIds) hiddenShapeIds.add(id);
+    }
+    const currentSelection = editor.getState().selection;
+    const currentTables = editor.getState().selectedTableIds;
+    const currentDecoration = editor.getState().selectedDecoration;
+    const nextSelection = currentSelection.filter((ref) => !hiddenElementKeys.has(elementRefKey(ref)));
+    const nextTables = currentTables.filter((id) => !hiddenTableIds.has(id));
+    const nextDecoration =
+      currentDecoration &&
+      ((currentDecoration.kind === 'text-box' && hiddenTextBoxIds.has(currentDecoration.id)) ||
+        (currentDecoration.kind === 'shape' && hiddenShapeIds.has(currentDecoration.id)))
+        ? null
+        : currentDecoration;
+    if (
+      nextSelection.length !== currentSelection.length ||
+      nextTables.length !== currentTables.length ||
+      nextDecoration !== currentDecoration
+    ) {
+      editor.setSelection(typeOfSelection(snapshot, nextSelection), nextTables, nextDecoration);
+    }
+    const arrowId = selectedArrowRef.current;
+    if (arrowId !== null) {
+      const arrow = activeArrows.find((item) => item.id === arrowId);
+      if (
+        arrow &&
+        (hiddenElementKeys.has(elementRefKey(arrow.from)) || hiddenElementKeys.has(elementRefKey(arrow.to)))
+      ) {
+        clearSelectedArrow();
+      }
+    }
+  }, [snapshot, activeSheet, activeId, editorState, activeArrows, selectedArrowId]);
 
   return (
     <I18nProvider displayLanguage={displayLanguage}>
@@ -2662,11 +2951,13 @@ export default function App({
         selection={selection}
         selectedTableIds={selectedTableIds}
         selectedArrowId={selectedArrowId}
+        selectedDecoration={selectedDecoration}
         onViewportChange={(next) => updateViewportFor(activeId, next)}
         onSelectElements={handleSelectElements}
         onMarqueeSelect={handleMarqueeSelection}
         onSelectTable={handleSelectTable}
         onSelectArrow={handleSelectArrow}
+        onSelectDecoration={handleSelectDecoration}
         onClearSelection={clearSelectionUI}
         onBeginTransient={handleBeginTransient}
         onMoveElements={handleMoveElements}
@@ -2677,6 +2968,14 @@ export default function App({
         onApplyReferenceWrite={handleApplyReferenceWrite}
         onRequestCreateElement={handleRequestCreateElement}
         onRequestCreateTable={handleRequestCreateTable}
+        onRequestCreateTextBox={handleRequestCreateTextBox}
+        onRequestCreateContainer={handleRequestCreateContainer}
+        onRequestCreateShape={handleRequestCreateShape}
+        onUpdateTextBox={handleUpdateTextBox}
+        onUpdateContainer={handleUpdateContainer}
+        onUpdateShape={handleUpdateShape}
+        onEditTextBox={handleChangeTextBox}
+        onToggleContainerCollapsed={handleToggleContainerCollapsed}
         onChangeTable={handleChangeTable}
         onDeleteTable={handleDeleteTable}
         onChangeValue={handleChangeValue}
@@ -2887,6 +3186,22 @@ export default function App({
                 onSetElementIcon={handleSetElementIcon}
               />
             )}
+          </div>
+        </Suspense>
+      )}
+
+      {decorationPanelVisible && selectedDecoration && (
+        <Suspense fallback={null}>
+          <div className="inspector-dock inspector-dock--annotation" data-testid="inspector-dock">
+            <AnnotationInspector
+              decoration={selectedDecoration}
+              sheet={activeSheet}
+              onClose={handleCloseDecorationInspector}
+              onDelete={handleDeleteDecoration}
+              onChangeTextBox={handleChangeTextBox}
+              onChangeContainer={handleChangeContainer}
+              onChangeShape={handleChangeShape}
+            />
           </div>
         </Suspense>
       )}

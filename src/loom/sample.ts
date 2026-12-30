@@ -288,6 +288,9 @@ export function createSampleProject(): ImportedProject {
     },
     positions: sheet1Positions,
     tables: [],
+    textBoxes: [],
+    containers: [],
+    shapes: [],
   };
 
   const recipeType = getType(doc, '配方');
@@ -309,6 +312,9 @@ export function createSampleProject(): ImportedProject {
         y: 100,
       },
     ],
+    textBoxes: [],
+    containers: [],
+    shapes: [],
   };
 
   const layout: LayoutState = {

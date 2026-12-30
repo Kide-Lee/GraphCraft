@@ -13,6 +13,8 @@ import {
 import type {
   AnchorPoint,
   CommitResult,
+  ContainerPatch,
+  DecorationRef,
   ElementPositionUpdate,
   ElementRef,
   EnumType,
@@ -22,8 +24,11 @@ import type {
   Rect,
   ReferenceArrow,
   ReferenceWrite,
+  ShapeKind,
+  ShapePatch,
   SheetMeta,
   TablePatch,
+  TextBoxPatch,
   Viewport,
 } from '../types';
 import {
@@ -37,11 +42,15 @@ import {
   cardSize,
   clampZoom,
   computeArrowGeometry,
+  containerMembers,
+  CONTAINER_LIMITS,
   elementRect,
   nearestAnchorOnRect,
+  SHAPE_LIMITS,
   sheetHiddenReferenceLinks,
   sheetArrows,
   tableRect,
+  TEXT_BOX_LIMITS,
   visibleElementRefs,
   type ArrowGeometry,
 } from '../geometry';
@@ -49,8 +58,12 @@ import { describeEdge, edgeStringHash, type EdgePresentation } from '../edgePres
 import { cardElementColor, elementLabelFor, getType } from '../schema';
 import { useT } from '../i18n';
 import { CreateMenu } from './CreateMenu';
+import { ContainerCard, type ContainerThumbItem } from './ContainerCard';
 import { ElementCard } from './ElementCard';
 import { ReferenceChooser } from './ReferenceChooser';
+import { ShapeView } from './ShapeView';
+import { TextBoxCard } from './TextBoxCard';
+import type { ResizeDirection } from './ResizeHandles';
 import './canvas.css';
 import './edge.css';
 
@@ -65,11 +78,13 @@ export interface CanvasProps {
   selection: ElementRef[];
   selectedTableIds: string[];
   selectedArrowId: string | null;
+  selectedDecoration: DecorationRef | null;
   onViewportChange(next: Viewport): void;
   onSelectElements(refs: ElementRef[], mode: 'replace' | 'add' | 'toggle'): void;
   onMarqueeSelect(refs: ElementRef[], tableIds: string[]): void;
   onSelectTable(tableId: string | null, mode?: 'replace' | 'toggle'): void;
   onSelectArrow(id: string | null): void;
+  onSelectDecoration(ref: DecorationRef | null): void;
   onClearSelection(): void;
   onBeginTransient(): void;
   onMoveElements(updates: ElementPositionUpdate[]): void;
@@ -81,6 +96,16 @@ export interface CanvasProps {
   onApplyReferenceWrite(write: ReferenceWrite): CommitResult;
   onRequestCreateElement(typeName: string, world: Point): void;
   onRequestCreateTable(typeName: string, world: Point): void;
+  onRequestCreateTextBox(world: Point): void;
+  onRequestCreateContainer(world: Point): void;
+  onRequestCreateShape(kind: ShapeKind, world: Point): void;
+  onUpdateTextBox(id: string, patch: TextBoxPatch): void;
+  onUpdateContainer(id: string, patch: ContainerPatch): void;
+  onUpdateShape(id: string, patch: ShapePatch): void;
+  /** 文本框画布内直接编辑（合并撤销，区别于拖拽用的瞬态更新）。 */
+  onEditTextBox(id: string, patch: TextBoxPatch): void;
+  /** 容器收起 / 展开。 */
+  onToggleContainerCollapsed(id: string, collapsed: boolean): void;
   onChangeTable(tableId: string, patch: TablePatch): void;
   onDeleteTable(tableId: string): void;
   /** 删除一条引用连线（只清除对应字段里的引用值）。 */
@@ -314,11 +339,13 @@ export function Canvas({
   selection,
   selectedTableIds,
   selectedArrowId,
+  selectedDecoration,
   onViewportChange,
   onSelectElements,
   onMarqueeSelect,
   onSelectTable,
   onSelectArrow,
+  onSelectDecoration,
   onClearSelection,
   onBeginTransient,
   onMoveElements,
@@ -329,6 +356,14 @@ export function Canvas({
   onApplyReferenceWrite,
   onRequestCreateElement,
   onRequestCreateTable,
+  onRequestCreateTextBox,
+  onRequestCreateContainer,
+  onRequestCreateShape,
+  onUpdateTextBox,
+  onUpdateContainer,
+  onUpdateShape,
+  onEditTextBox,
+  onToggleContainerCollapsed,
   onChangeTable,
   onDeleteTable,
   onDeleteReference,
@@ -369,6 +404,7 @@ export function Canvas({
     onMarqueeSelect,
     onSelectTable,
     onSelectArrow,
+    onSelectDecoration,
     onClearSelection,
     onBeginTransient,
     onMoveElements,
@@ -379,6 +415,14 @@ export function Canvas({
     onApplyReferenceWrite,
     onRequestCreateElement,
     onRequestCreateTable,
+    onRequestCreateTextBox,
+    onRequestCreateContainer,
+    onRequestCreateShape,
+    onUpdateTextBox,
+    onUpdateContainer,
+    onUpdateShape,
+    onEditTextBox,
+    onToggleContainerCollapsed,
     onChangeTable,
     onDeleteTable,
     onDeleteReference,
@@ -397,6 +441,7 @@ export function Canvas({
     onMarqueeSelect,
     onSelectTable,
     onSelectArrow,
+    onSelectDecoration,
     onClearSelection,
     onBeginTransient,
     onMoveElements,
@@ -407,6 +452,14 @@ export function Canvas({
     onApplyReferenceWrite,
     onRequestCreateElement,
     onRequestCreateTable,
+    onRequestCreateTextBox,
+    onRequestCreateContainer,
+    onRequestCreateShape,
+    onUpdateTextBox,
+    onUpdateContainer,
+    onUpdateShape,
+    onEditTextBox,
+    onToggleContainerCollapsed,
     onChangeTable,
     onDeleteTable,
     onDeleteReference,
@@ -423,6 +476,7 @@ export function Canvas({
   const [panning, setPanning] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [draggingCard, setDraggingCard] = useState(false);
+  const [draggingDecoration, setDraggingDecoration] = useState(false);
   const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(
     null,
   );
@@ -449,6 +503,70 @@ export function Canvas({
     return map;
   }, [doc]);
 
+  // 收起容器的成员即隐藏集合（判定与拖动随动一致，都用 containerMembers）。
+  const hiddenMembers = useMemo(() => {
+    const elementKeys = new Set<string>();
+    const tableIds = new Set<string>();
+    const textBoxIds = new Set<string>();
+    const shapeIds = new Set<string>();
+    for (const container of sheet.containers) {
+      if (container.collapsed !== true) continue;
+      const members = containerMembers(doc, sheet, container.id);
+      for (const ref of members.elements) elementKeys.add(elementRefKey(ref));
+      for (const id of members.tableIds) tableIds.add(id);
+      for (const id of members.textBoxIds) textBoxIds.add(id);
+      for (const id of members.shapeIds) shapeIds.add(id);
+    }
+    return { elementKeys, tableIds, textBoxIds, shapeIds };
+  }, [doc, sheet]);
+
+  // 收起容器缩略图的成员世界矩形（卡片 / 表格 / 文本框 / 形状）。
+  const containerThumbs = useMemo(() => {
+    const map = new Map<string, ContainerThumbItem[]>();
+    for (const container of sheet.containers) {
+      if (container.collapsed !== true) continue;
+      const members = containerMembers(doc, sheet, container.id);
+      const items: ContainerThumbItem[] = [];
+      for (const ref of members.elements) {
+        const type = typeByName.get(ref.type);
+        const rect = type ? elementRect(sheet, type, ref.name) : null;
+        if (rect) items.push({ key: `element:${elementRefKey(ref)}`, ...rect });
+      }
+      for (const tableId of members.tableIds) {
+        const table = sheet.tables.find((item) => item.id === tableId);
+        const type = table ? typeByName.get(table.enumType) : undefined;
+        if (table && type) items.push({ key: `table:${tableId}`, ...tableRect(table, type) });
+      }
+      for (const textBoxId of members.textBoxIds) {
+        const textBox = sheet.textBoxes.find((item) => item.id === textBoxId);
+        if (textBox) {
+          items.push({
+            key: `text-box:${textBoxId}`,
+            x: textBox.x,
+            y: textBox.y,
+            w: textBox.w,
+            h: textBox.h,
+          });
+        }
+      }
+      for (const shapeId of members.shapeIds) {
+        const shape = sheet.shapes.find((item) => item.id === shapeId);
+        if (shape) {
+          items.push({
+            key: `shape:${shapeId}`,
+            x: shape.x,
+            y: shape.y,
+            w: shape.w,
+            h: shape.h,
+            fill: shape.fill,
+          });
+        }
+      }
+      map.set(container.id, items);
+    }
+    return map;
+  }, [doc, sheet, typeByName]);
+
   const cardViews = useMemo<CardView[]>(() => {
     const cards: CardView[] = [];
     for (const type of doc.types) {
@@ -463,6 +581,7 @@ export function Canvas({
         const point = positions && hasOwn(positions, name) ? positions[name] : undefined;
         if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
         seen.add(name);
+        if (hiddenMembers.elementKeys.has(elementRefKey({ type: type.name, name }))) continue;
         cards.push({
           type,
           name,
@@ -473,7 +592,7 @@ export function Canvas({
       }
     }
     return cards;
-  }, [doc, sheet]);
+  }, [doc, sheet, hiddenMembers]);
 
   const arrowViews = useMemo<ArrowView[]>(() => {
     const arrows = sheetArrows(doc, sheet);
@@ -484,6 +603,13 @@ export function Canvas({
       presentation: EdgePresentation;
     }> = [];
     for (const arrow of arrows) {
+      // 任一端被收起的容器隐藏时，连线一并隐藏（不指向空处）。
+      if (
+        hiddenMembers.elementKeys.has(elementRefKey(arrow.from)) ||
+        hiddenMembers.elementKeys.has(elementRefKey(arrow.to))
+      ) {
+        continue;
+      }
       const fromType = typeByName.get(arrow.from.type);
       const toType = typeByName.get(arrow.to.type);
       if (
@@ -559,7 +685,7 @@ export function Canvas({
       });
     });
     return views;
-  }, [doc, sheet, typeByName, cardViews]);
+  }, [doc, sheet, typeByName, cardViews, hiddenMembers]);
 
   arrowViewsRef.current = arrowViews;
 
@@ -716,6 +842,7 @@ export function Canvas({
     spaceHeld ? 'is-space' : '',
     connect ? 'is-connecting' : '',
     draggingCard ? 'is-card-dragging' : '',
+    draggingDecoration ? 'is-decoration-dragging' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -1077,6 +1204,8 @@ export function Canvas({
       for (const type of currentDoc.types) map.set(type.name, type);
       const refs: ElementRef[] = [];
       for (const ref of visibleElementRefs(currentDoc, currentSheet)) {
+        // 框选不命中被收起容器隐藏的元素（它们不可见，不能在画布上被选中）。
+        if (hiddenMembers.elementKeys.has(elementRefKey(ref))) continue;
         const type = map.get(ref.type);
         if (!type) continue;
         const box = elementRect(currentSheet, type, ref.name);
@@ -1092,6 +1221,7 @@ export function Canvas({
       }
       const tableIds: string[] = [];
       for (const table of currentSheet.tables) {
+        if (hiddenMembers.tableIds.has(table.id)) continue;
         const type = map.get(table.enumType);
         if (!type) continue;
         const box = tableRect(table, type);
@@ -1474,6 +1604,297 @@ export function Canvas({
     window.addEventListener('blur', onBlur);
   };
 
+  /* ── 装饰（文本框 / 容器 / 形状）：选中、拖动（容器带动成员）、缩放 ── */
+
+  interface ContainerMemberBases {
+    elements: Array<{ type: string; name: string; x: number; y: number }>;
+    tables: Array<{ id: string; x: number; y: number }>;
+    textBoxes: Array<{ id: string; x: number; y: number }>;
+    shapes: Array<{ id: string; x: number; y: number }>;
+  }
+
+  /** 拖动真正开始时抓取容器成员快照（卡片位置、表格、文本框、形状的起始坐标）。 */
+  const captureContainerMembers = (containerId: string): ContainerMemberBases => {
+    const currentDoc = docRef.current;
+    const currentSheet = sheetRef.current;
+    const members = containerMembers(currentDoc, currentSheet, containerId);
+    const elements: ContainerMemberBases['elements'] = [];
+    for (const member of members.elements) {
+      const point = currentSheet.positions[member.type]?.[member.name];
+      if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+      elements.push({ type: member.type, name: member.name, x: point.x, y: point.y });
+    }
+    const tables: ContainerMemberBases['tables'] = [];
+    for (const id of members.tableIds) {
+      const table = currentSheet.tables.find((item) => item.id === id);
+      if (table) tables.push({ id, x: table.x, y: table.y });
+    }
+    const textBoxes: ContainerMemberBases['textBoxes'] = [];
+    for (const id of members.textBoxIds) {
+      const textBox = currentSheet.textBoxes.find((item) => item.id === id);
+      if (textBox) textBoxes.push({ id, x: textBox.x, y: textBox.y });
+    }
+    const shapes: ContainerMemberBases['shapes'] = [];
+    for (const id of members.shapeIds) {
+      const shape = currentSheet.shapes.find((item) => item.id === id);
+      if (shape) shapes.push({ id, x: shape.x, y: shape.y });
+    }
+    return { elements, tables, textBoxes, shapes };
+  };
+
+  const startDecorationResize = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    ref: DecorationRef,
+    start: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      limits: { w: { min: number; max: number }; h: { min: number; max: number } };
+    },
+    direction: ResizeDirection,
+  ) => {
+    if (event.button !== 0 || spaceRef.current) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const captureEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const vp = viewportRef.current;
+    const z = Number.isFinite(vp.zoom) && Math.abs(vp.zoom) > 1e-6 ? vp.zoom : 1;
+    let started = false;
+    let settled = false;
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      /* ignore */
+    }
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        /* ignore */
+      }
+      if (activeGestureRef.current === cancel) activeGestureRef.current = null;
+      setDraggingDecoration(false);
+    };
+    const cancel = () => {
+      const wasStarted = started;
+      cleanup();
+      if (wasStarted) handlersRef.current.onEndTransient();
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!started) {
+        if (Math.hypot(dx, dy) <= DRAG_THRESHOLD) return;
+        started = true;
+        setDraggingDecoration(true);
+        handlersRef.current.onBeginTransient();
+      }
+      const worldDx = dx / z;
+      const worldDy = dy / z;
+      const hasE = direction.includes('e');
+      const hasW = direction.includes('w');
+      const hasS = direction.includes('s');
+      const hasN = direction.includes('n');
+      let x = start.x;
+      let y = start.y;
+      let w = start.w;
+      let h = start.h;
+      if (hasE || hasW) {
+        w = Math.min(
+          start.limits.w.max,
+          Math.max(start.limits.w.min, roundTenth(hasE ? start.w + worldDx : start.w - worldDx)),
+        );
+        // 拖西侧边时右边界固定：x 随新宽度同步移动。
+        if (hasW) x = roundTenth(start.x + (start.w - w));
+      }
+      if (hasS || hasN) {
+        h = Math.min(
+          start.limits.h.max,
+          Math.max(start.limits.h.min, roundTenth(hasN ? start.h - worldDy : start.h + worldDy)),
+        );
+        // 拖北侧边时下边界固定：y 随新高度同步移动。
+        if (hasN) y = roundTenth(start.y + (start.h - h));
+      }
+      if (ref.kind === 'text-box') handlersRef.current.onUpdateTextBox(ref.id, { x, y, w, h });
+      else if (ref.kind === 'shape') handlersRef.current.onUpdateShape(ref.id, { x, y, w, h });
+      else handlersRef.current.onUpdateContainer(ref.id, { x, y, w, h });
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const wasStarted = started;
+      cleanup();
+      if (wasStarted) handlersRef.current.onEndTransient();
+    };
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const wasStarted = started;
+      cleanup();
+      if (wasStarted) handlersRef.current.onEndTransient();
+    };
+
+    activeGestureRef.current = cancel;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const startDecorationDrag = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    ref: DecorationRef,
+    start: { x: number; y: number },
+  ) => {
+    const captureEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const vp = viewportRef.current;
+    const z = Number.isFinite(vp.zoom) && Math.abs(vp.zoom) > 1e-6 ? vp.zoom : 1;
+    let started = false;
+    let settled = false;
+    let members: ContainerMemberBases | null = null;
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      /* ignore */
+    }
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        /* ignore */
+      }
+      if (activeGestureRef.current === cancel) activeGestureRef.current = null;
+      setDraggingDecoration(false);
+    };
+    const cancel = () => {
+      const wasStarted = started;
+      cleanup();
+      if (wasStarted) handlersRef.current.onEndTransient();
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!started) {
+        if (Math.hypot(dx, dy) <= DRAG_THRESHOLD) return;
+        started = true;
+        setDraggingDecoration(true);
+        handlersRef.current.onBeginTransient();
+        if (ref.kind === 'container') members = captureContainerMembers(ref.id);
+      }
+      const worldDx = dx / z;
+      const worldDy = dy / z;
+      const nextX = roundTenth(start.x + worldDx);
+      const nextY = roundTenth(start.y + worldDy);
+      if (ref.kind === 'text-box') {
+        handlersRef.current.onUpdateTextBox(ref.id, { x: nextX, y: nextY });
+        return;
+      }
+      if (ref.kind === 'shape') {
+        handlersRef.current.onUpdateShape(ref.id, { x: nextX, y: nextY });
+        return;
+      }
+      handlersRef.current.onUpdateContainer(ref.id, { x: nextX, y: nextY });
+      if (!members) return;
+      if (members.elements.length) {
+        const updates: ElementPositionUpdate[] = members.elements.map((base) => ({
+          type: base.type,
+          name: base.name,
+          x: roundTenth(base.x + worldDx),
+          y: roundTenth(base.y + worldDy),
+        }));
+        handlersRef.current.onMoveElements(updates);
+      }
+      for (const table of members.tables) {
+        handlersRef.current.onMoveTable(
+          table.id,
+          roundTenth(table.x + worldDx),
+          roundTenth(table.y + worldDy),
+        );
+      }
+      for (const textBox of members.textBoxes) {
+        handlersRef.current.onUpdateTextBox(textBox.id, {
+          x: roundTenth(textBox.x + worldDx),
+          y: roundTenth(textBox.y + worldDy),
+        });
+      }
+      for (const shape of members.shapes) {
+        handlersRef.current.onUpdateShape(shape.id, {
+          x: roundTenth(shape.x + worldDx),
+          y: roundTenth(shape.y + worldDy),
+        });
+      }
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const wasStarted = started;
+      cleanup();
+      if (wasStarted) handlersRef.current.onEndTransient();
+    };
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const wasStarted = started;
+      cleanup();
+      if (wasStarted) handlersRef.current.onEndTransient();
+    };
+
+    activeGestureRef.current = cancel;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const handleDecorationPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    ref: DecorationRef,
+    start: { x: number; y: number },
+  ) => {
+    if (spaceRef.current) return; // 交给根节点做平移
+    if (event.button === 2) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (ref.kind === 'container') {
+        // 容器空白 / 标题区右键 = 右键空白：在指针处打开创建菜单；容器内卡片 / 表格等在上层先拦截。
+        closeFloating();
+        setChooser(null);
+        setCreateMenu({
+          screen: { x: event.clientX, y: event.clientY },
+          world: clientToWorld(event.clientX, event.clientY),
+        });
+      } else {
+        // 文本框 / 形状上右键不弹创建菜单。
+        closeFloating();
+      }
+      return;
+    }
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    closeFloating();
+    if (selectedArrowIdRef.current) {
+      selectedArrowIdRef.current = null;
+      handlersRef.current.onSelectArrow(null);
+    }
+    handlersRef.current.onSelectDecoration(ref);
+    startDecorationDrag(event, ref, start);
+  };
+
   const handleCardPointerDown = (event: ReactPointerEvent<HTMLDivElement>, ref: ElementRef) => {
     if (selectedArrowIdRef.current) {
       selectedArrowIdRef.current = null;
@@ -1517,7 +1938,10 @@ export function Canvas({
     // 空态提示层里的按钮自己处理点击；右键则落回画布创建菜单。
     if (target && target.closest('.empty-state') && event.button !== 2) return;
     const interactive = Boolean(
-      target && (target.closest('[data-loom-card]') || target.closest('[data-loom-table]')),
+      target &&
+        (target.closest('[data-loom-card]') ||
+          target.closest('[data-loom-table]') ||
+          target.closest('[data-loom-decoration]')),
     );
     const space = spaceRef.current;
     if (interactive && !space && event.button !== 1) return;
@@ -1552,6 +1976,24 @@ export function Canvas({
     const menu = createMenu;
     setCreateMenu(null);
     if (menu) handlersRef.current.onRequestCreateTable(typeName, menu.world);
+  };
+
+  const handlePickCreateShape = (kind: ShapeKind) => {
+    const menu = createMenu;
+    setCreateMenu(null);
+    if (menu) handlersRef.current.onRequestCreateShape(kind, menu.world);
+  };
+
+  const handlePickCreateTextBox = () => {
+    const menu = createMenu;
+    setCreateMenu(null);
+    if (menu) handlersRef.current.onRequestCreateTextBox(menu.world);
+  };
+
+  const handlePickCreateContainer = () => {
+    const menu = createMenu;
+    setCreateMenu(null);
+    if (menu) handlersRef.current.onRequestCreateContainer(menu.world);
   };
 
   const handlePickReference = (write: ReferenceWrite) => {
@@ -1617,6 +2059,107 @@ export function Canvas({
       )}
 
       <div className="world" style={worldStyle}>
+        {/* 底层：容器（先渲染，卡片 / 表格等自然浮在容器上方）。 */}
+        {sheet.containers.map((container) => {
+          const ref: DecorationRef = { kind: 'container', id: container.id };
+          const selected =
+            selectedDecoration?.kind === 'container' && selectedDecoration.id === container.id;
+          const collapsed = container.collapsed === true;
+          return (
+            <ContainerCard
+              key={`container:${container.id}`}
+              container={container}
+              selected={selected}
+              collapsed={collapsed}
+              thumbnails={collapsed ? containerThumbs.get(container.id) ?? [] : []}
+              onPointerDown={(event) =>
+                handleDecorationPointerDown(event, ref, { x: container.x, y: container.y })
+              }
+              onResizePointerDown={(event, direction) =>
+                startDecorationResize(
+                  event,
+                  ref,
+                  {
+                    x: container.x,
+                    y: container.y,
+                    w: container.w,
+                    h: container.h,
+                    limits: CONTAINER_LIMITS,
+                  },
+                  direction,
+                )
+              }
+              onToggleCollapse={(id, next) =>
+                handlersRef.current.onToggleContainerCollapsed(id, next)
+              }
+            />
+          );
+        })}
+
+        {/* 形状层。 */}
+        {sheet.shapes.filter((shape) => !hiddenMembers.shapeIds.has(shape.id)).map((shape) => {
+          const ref: DecorationRef = { kind: 'shape', id: shape.id };
+          const selected = selectedDecoration?.kind === 'shape' && selectedDecoration.id === shape.id;
+          return (
+            <ShapeView
+              key={`shape:${shape.id}`}
+              shape={shape}
+              selected={selected}
+              onPointerDown={(event) =>
+                handleDecorationPointerDown(event, ref, { x: shape.x, y: shape.y })
+              }
+              onResizePointerDown={(event, direction) =>
+                startDecorationResize(
+                  event,
+                  ref,
+                  {
+                    x: shape.x,
+                    y: shape.y,
+                    w: shape.w,
+                    h: shape.h,
+                    limits: SHAPE_LIMITS,
+                  },
+                  direction,
+                )
+              }
+            />
+          );
+        })}
+
+        {/* 文本框层：默认显示 Markdown 渲染结果，双击进入框内源码编辑。 */}
+        {sheet.textBoxes
+          .filter((textBox) => !hiddenMembers.textBoxIds.has(textBox.id))
+          .map((textBox) => {
+            const ref: DecorationRef = { kind: 'text-box', id: textBox.id };
+            const selected =
+              selectedDecoration?.kind === 'text-box' && selectedDecoration.id === textBox.id;
+            return (
+              <TextBoxCard
+                key={`textbox:${textBox.id}`}
+                textBox={textBox}
+                selected={selected}
+                onPointerDown={(event) =>
+                  handleDecorationPointerDown(event, ref, { x: textBox.x, y: textBox.y })
+                }
+                onResizePointerDown={(event, direction) =>
+                  startDecorationResize(
+                    event,
+                    ref,
+                    {
+                      x: textBox.x,
+                      y: textBox.y,
+                      w: textBox.w,
+                      h: textBox.h,
+                      limits: TEXT_BOX_LIMITS,
+                    },
+                    direction,
+                  )
+                }
+                onEditTextBox={(id, patch) => handlersRef.current.onEditTextBox(id, patch)}
+              />
+            );
+          })}
+
         {arrowViews.length > 0 && arrowBounds && (
           <svg
             className="loom-arrows-svg edges-svg"
@@ -1788,7 +2331,7 @@ export function Canvas({
           );
         })}
 
-        {sheet.tables.map((table) => {
+        {sheet.tables.filter((table) => !hiddenMembers.tableIds.has(table.id)).map((table) => {
           const selected = selectedTableIds.includes(table.id);
           return (
             // TableCard 自己按 table.x / table.y 绝对定位（父级 .world 即包含块），
@@ -1975,6 +2518,9 @@ export function Canvas({
           screen={createMenu.screen}
           onPickCard={handlePickCreateCard}
           onPickTable={handlePickCreateTable}
+          onPickShape={handlePickCreateShape}
+          onPickTextBox={handlePickCreateTextBox}
+          onPickContainer={handlePickCreateContainer}
           onClose={() => setCreateMenu(null)}
         />
       )}

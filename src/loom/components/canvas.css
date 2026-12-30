@@ -723,3 +723,482 @@ html[data-theme='light'] .loom-connect-dot {
 .loom-el-field-value {
   font-size: var(--gc-font-body);
 }
+
+/* ─────────────────────────────────────────────────────────────
+   二级创建菜单 / 注释文本框 / 容器 / 形状（画布装饰）
+   ───────────────────────────────────────────────────────────── */
+
+.loom-create-menu {
+  width: 216px;
+  max-height: calc(100vh - 16px);
+}
+
+.loom-menu-item--sub {
+  justify-content: flex-start;
+}
+
+.loom-menu-chevron {
+  flex: none;
+  margin-left: auto;
+  color: var(--gc-text-3);
+  font-size: var(--gc-font-body);
+  line-height: 1;
+}
+
+.loom-menu-item--sub[aria-expanded='true'] {
+  background: var(--gc-fill-06);
+}
+
+.loom-menu-item--sub[aria-expanded='true'] .loom-menu-chevron {
+  color: var(--gc-text-1);
+}
+
+.loom-submenu {
+  position: fixed;
+  z-index: 119;
+  width: 236px;
+  max-height: min(420px, calc(100vh - 16px));
+  overflow-y: auto;
+  animation: none;
+}
+
+.loom-menu-shape-preview {
+  flex: none;
+  width: 18px;
+  height: 16px;
+  overflow: visible;
+  color: var(--gc-text-2);
+  fill: currentColor;
+  stroke: none;
+}
+
+.loom-container,
+.loom-shape,
+.loom-textbox {
+  position: absolute;
+  box-sizing: border-box;
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+}
+
+.loom-container {
+  border: 1px solid var(--gc-border-strong);
+  border-radius: var(--gc-radius-lg);
+  background: var(--gc-fill-03);
+  color: var(--gc-text-2);
+  transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+
+.loom-container:hover {
+  background: var(--gc-fill-06);
+}
+
+.loom-container.is-selected {
+  border-color: var(--gc-accent);
+  background: var(--gc-fill-06);
+  box-shadow: 0 0 0 1px var(--gc-accent), var(--gc-shadow-2);
+}
+
+.loom-container-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  /* 左右等量留白，让标题文字居中于整条标题栏；右侧空间同时避开收起按钮。 */
+  padding: 0 36px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--gc-border-subtle);
+  font-size: var(--gc-font-body);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.loom-container-title-text {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--gc-text-1);
+  text-overflow: ellipsis;
+}
+
+.loom-container-toggle {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--gc-text-3);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.loom-container-toggle:hover {
+  background: var(--gc-fill-12);
+  color: var(--gc-text-1);
+}
+
+.loom-container-toggle:focus-visible {
+  border-color: var(--gc-accent);
+  outline: none;
+}
+
+/* 收起态容器：只改渲染尺寸（宽 ≤240、高 ≤148），数据 x/y/w/h 保持展开值。 */
+.loom-container.is-collapsed {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--gc-radius-md);
+  background: var(--gc-surface-2);
+  box-shadow: var(--gc-shadow-1);
+}
+
+.loom-container.is-collapsed:hover {
+  background: var(--gc-surface-2);
+}
+
+.loom-container.is-collapsed.is-selected {
+  border-color: var(--gc-accent);
+  background: var(--gc-surface-2);
+  box-shadow: 0 0 0 1px var(--gc-accent), var(--gc-shadow-2);
+}
+
+.loom-container-collapsed-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  min-width: 0;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--gc-border-subtle);
+}
+
+.loom-container-collapsed-head > .loom-container-toggle {
+  position: static;
+  flex: none;
+  /* 无标题时按钮是头部唯一子项，也固定收在右侧。 */
+  margin-left: auto;
+}
+
+.loom-container-collapsed-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gc-text-1);
+  font-size: var(--gc-font-body);
+  font-weight: 650;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.loom-container-thumbnail {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 6px;
+  overflow: hidden;
+}
+
+.loom-container-thumbnail > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.loom-shape {
+  line-height: 0;
+}
+
+.loom-shape-svg {
+  width: 100%;
+  height: 100%;
+  line-height: 0;
+}
+
+.loom-shape-svg > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.loom-shape.is-selected {
+  outline: 1px dashed var(--gc-accent);
+  outline-offset: 3px;
+}
+
+.loom-textbox {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  border: 1px solid var(--gc-border-strong);
+  border-radius: var(--gc-radius-md);
+  background: var(--gc-surface-2);
+  color: var(--gc-text-1);
+  box-shadow: var(--gc-shadow-1);
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+
+.loom-textbox:hover {
+  border-color: color-mix(in srgb, var(--gc-border-strong) 55%, var(--gc-text-3));
+}
+
+.loom-textbox.is-selected {
+  border-color: var(--gc-accent);
+  box-shadow: 0 0 0 1px var(--gc-accent), var(--gc-shadow-2);
+}
+
+.loom-textbox-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.loom-textbox-empty {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  color: var(--gc-text-3);
+  font-size: var(--gc-font-body);
+}
+
+/* 框内直接编辑：铺满文本框的源码输入区（无手动 resize）。 */
+.loom-textbox.is-editing {
+  cursor: text;
+}
+
+.loom-textbox-inline {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: var(--gc-radius-md);
+  outline: none;
+  background: transparent;
+  color: var(--gc-text-1);
+  font-family: var(--gc-font-mono);
+  font-size: var(--gc-font-body);
+  line-height: 1.6;
+  resize: none;
+  user-select: text;
+  cursor: text;
+}
+
+.loom-markdown h1,
+.loom-markdown h2,
+.loom-markdown h3,
+.loom-markdown h4,
+.loom-markdown h5,
+.loom-markdown h6 {
+  margin: 0 0 0.5em;
+  color: var(--gc-text-1);
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.loom-markdown h1 {
+  font-size: var(--gc-font-title);
+}
+
+.loom-markdown h2,
+.loom-markdown h3 {
+  font-size: var(--gc-font-subtitle);
+}
+
+.loom-markdown h4,
+.loom-markdown h5,
+.loom-markdown h6 {
+  font-size: var(--gc-font-body);
+}
+
+.loom-markdown p {
+  margin: 0 0 0.6em;
+  font-size: var(--gc-font-body);
+  line-height: 1.65;
+}
+
+.loom-markdown ul,
+.loom-markdown ol {
+  margin: 0 0 0.6em;
+  padding-left: 1.4em;
+  font-size: var(--gc-font-body);
+  line-height: 1.6;
+}
+
+.loom-markdown li {
+  margin: 0.15em 0;
+}
+
+.loom-markdown code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--gc-fill-08);
+  font-family: var(--gc-font-mono);
+  font-size: var(--gc-font-hint);
+}
+
+.loom-markdown pre {
+  margin: 0 0 0.6em;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--gc-border-subtle);
+  border-radius: var(--gc-radius-sm);
+  background: var(--gc-fill-03);
+}
+
+.loom-markdown pre code {
+  padding: 0;
+  background: transparent;
+  font-size: var(--gc-font-hint);
+}
+
+.loom-markdown blockquote {
+  margin: 0 0 0.6em;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--gc-accent);
+  color: var(--gc-text-2);
+}
+
+.loom-markdown a {
+  color: var(--gc-status-info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: inherit;
+  pointer-events: none;
+}
+
+.loom-markdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--gc-radius-sm);
+}
+
+.loom-markdown table {
+  margin: 0 0 0.6em;
+  border-collapse: collapse;
+  font-size: var(--gc-font-hint);
+}
+
+.loom-markdown th,
+.loom-markdown td {
+  padding: 4px 8px;
+  border: 1px solid var(--gc-border-subtle);
+  text-align: left;
+}
+
+.loom-markdown th {
+  background: var(--gc-fill-03);
+  font-weight: 600;
+}
+
+.loom-markdown hr {
+  height: 1px;
+  margin: 0.8em 0;
+  border: 0;
+  background: var(--gc-border-subtle);
+}
+
+.loom-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+/* 八方向缩放手柄：四角小块 + 四边中点的小条，中心落在边框上（translate 居中）。 */
+.loom-decoration-handle {
+  position: absolute;
+  z-index: 6;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 1px solid var(--gc-surface-0);
+  border-radius: 3px;
+  background: var(--gc-accent);
+  box-shadow: var(--gc-shadow-1);
+  transform: translate(-50%, -50%);
+  touch-action: none;
+}
+
+.loom-decoration-handle:hover {
+  background: var(--gc-accent-strong);
+}
+
+.loom-decoration-handle:focus-visible {
+  outline: 1px solid var(--gc-accent-strong);
+  outline-offset: 1px;
+}
+
+.loom-decoration-handle--n,
+.loom-decoration-handle--s {
+  left: 50%;
+  width: 16px;
+  height: 10px;
+  cursor: ns-resize;
+}
+
+.loom-decoration-handle--e,
+.loom-decoration-handle--w {
+  top: 50%;
+  width: 10px;
+  height: 16px;
+  cursor: ew-resize;
+}
+
+.loom-decoration-handle--n {
+  top: 0;
+}
+
+.loom-decoration-handle--s {
+  top: 100%;
+}
+
+.loom-decoration-handle--e {
+  left: 100%;
+}
+
+.loom-decoration-handle--w {
+  left: 0;
+}
+
+.loom-decoration-handle--ne {
+  top: 0;
+  left: 100%;
+  cursor: nesw-resize;
+}
+
+.loom-decoration-handle--nw {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
+.loom-decoration-handle--se {
+  top: 100%;
+  left: 100%;
+  cursor: nwse-resize;
+}
+
+.loom-decoration-handle--sw {
+  top: 100%;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.loom-canvas-root.is-decoration-dragging {
+  cursor: grabbing;
+}

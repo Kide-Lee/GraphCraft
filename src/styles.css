@@ -2971,6 +2971,12 @@ html[data-theme="light"] .item-node.is-selected {
     left: calc(var(--rail-edge) + var(--rail-w) + 8px);
     overflow-x: auto;
   }
+  /* 注释面板（文本框 / 容器 / 形状）：底部抽屉高度由内容决定会让 100% 失效、
+     源码编辑器无法撑满；这里给一个确定高度（不超过既有最大高度口径）。 */
+  .inspector-dock.inspector-dock--annotation {
+    height: min(62vh, 560px);
+    max-height: calc(100vh - 78px - var(--bottombar-h) - 16px);
+  }
   .inspector-dock .side-panel.inspector-panel {
     top: auto;
     right: auto;

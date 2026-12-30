@@ -1299,3 +1299,104 @@ html[data-theme='light'] .inspector-panel--reference {
 .loom-inspector-field.is-inline .loom-vector-field {
   width: 100%;
 }
+
+/* ─────────────────────────────────────────────────────────────
+   右栏装饰面板（文本框 / 容器 / 形状）
+   ───────────────────────────────────────────────────────────── */
+
+.loom-annotation-panel {
+  height: 100%;
+  width: 352px;
+}
+
+.loom-annotation-body {
+  display: flex;
+  flex-direction: column;
+  padding-top: 14px;
+}
+
+.loom-annotation-field {
+  gap: 6px;
+  margin-bottom: 16px;
+  min-width: 0;
+}
+
+/* 文本框源码：编辑器撑满右栏剩余高度，不依赖固定高度，也不提供手动 resize。 */
+.loom-annotation-panel[data-decoration-kind="text-box"] .loom-annotation-body {
+  overflow: hidden;
+}
+
+.loom-annotation-field-fill {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: 0;
+}
+
+.loom-annotation-field-fill > .field-label {
+  flex: none;
+}
+
+.loom-annotation-field-fill > .source-editor {
+  flex: 1 1 auto;
+  height: auto;
+  /* 窄屏下面板高度不确定时保底可编辑高度；宽屏占满时由 flex 继续撑高。 */
+  min-height: 160px;
+}
+
+/* 形状源码：占颜色 / 粗细字段之外的剩余高度，面板不够高时由面板滚动兜底。 */
+.loom-annotation-shape-source {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 200px;
+  margin-bottom: 0;
+}
+
+.loom-annotation-shape-source > .field-label {
+  flex: none;
+}
+
+.loom-annotation-shape-source > .source-editor {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.loom-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.loom-color-swatch {
+  flex: none;
+  width: 38px;
+  height: 32px;
+  padding: 2px;
+  border: 1px solid var(--gc-border-strong);
+  border-radius: var(--gc-radius-sm);
+  background: var(--gc-fill-03);
+  cursor: pointer;
+}
+
+.loom-color-swatch::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.loom-color-swatch::-webkit-color-swatch {
+  border: 0;
+  border-radius: 4px;
+}
+
+.input.loom-color-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--gc-font-mono);
+}
+
+.input.loom-stroke-width-input {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}

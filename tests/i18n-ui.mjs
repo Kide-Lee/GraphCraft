@@ -459,6 +459,25 @@ async function findBlankPoint() {
   return point;
 }
 
+/**
+ * 展开右键创建菜单的二级子菜单：一级项 hover 与 click 均可展开/切换，
+ * 优先 hover，二级选项未出现时再 click 一级项。kind: 'card' | 'table' | 'shape'。
+ */
+async function expandCreateSubmenu(kind) {
+  const trigger = page.locator(`[data-testid="create-menu-${kind}"]`);
+  await trigger.waitFor({ state: 'visible', timeout: 5000 });
+  await trigger.hover();
+  const optionTestId =
+    kind === 'card' ? 'create-card-option' : kind === 'table' ? 'create-table-option' : 'create-shape-option';
+  const option = page.locator(`[data-testid="${optionTestId}"]:visible`).first();
+  try {
+    await option.waitFor({ state: 'visible', timeout: 1200 });
+  } catch {
+    await trigger.click();
+    await option.waitFor({ state: 'visible', timeout: 3000 });
+  }
+}
+
 async function openLanguageMenuAndPick(paneTestId, language) {
   const pane = page.locator(`[data-testid="${paneTestId}"]`);
   const buttonTestId = paneTestId === 'inspector' ? 'inspector-language' : 'inspector-reference-language';
@@ -815,7 +834,8 @@ async function main() {
       const point = await findBlankPoint();
       await page.mouse.click(point.x, point.y, { button: 'right' });
       await page.locator('[data-testid="create-menu"]').waitFor({ timeout: 5000 });
-      await page.locator('[data-testid="create-table-option"][data-create-type="物品X"]').click();
+      await expandCreateSubmenu('table');
+      await page.locator('[data-testid="create-table-option"][data-create-type="物品X"]:visible').click();
       await page.locator('[data-testid="create-menu"]').waitFor({ state: 'detached', timeout: 5000 });
       await waitFor(
         async () => (await page.locator('[data-testid="loom-table"][data-table-type="物品X"]').count()) === before + 1,

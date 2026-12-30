@@ -43,6 +43,9 @@ import {
   fillLegacyBuiltinCategoryFields,
   legacyCategoryFieldRenames,
   migrateLegacyCategoryFields,
+  normalizeContainers,
+  normalizeShapes,
+  normalizeTextBoxes,
   reconcileDoc,
   reconcileEditor,
   uid,
@@ -339,6 +342,46 @@ function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record
     },
   );
   if (arrowAnchors) sheetOut.arrowAnchors = arrowAnchors;
+  // 装饰对象（注释文本框 / 容器 / 形状）：仅在非空时写出；
+  // 空数组 / 缺省不写，旧工程导出的字段形态保持逐字节一致。
+  const textBoxes = normalizeTextBoxes((sheet as { textBoxes?: unknown }).textBoxes);
+  if (textBoxes.length > 0) {
+    sheetOut.textBoxes = textBoxes.map((textBox) => ({
+      id: textBox.id,
+      x: textBox.x,
+      y: textBox.y,
+      w: textBox.w,
+      h: textBox.h,
+      markdown: textBox.markdown,
+    }));
+  }
+  const containers = normalizeContainers((sheet as { containers?: unknown }).containers);
+  if (containers.length > 0) {
+    sheetOut.containers = containers.map((container) => ({
+      id: container.id,
+      title: container.title,
+      x: container.x,
+      y: container.y,
+      w: container.w,
+      h: container.h,
+      ...(container.collapsed === true ? { collapsed: true } : {}),
+    }));
+  }
+  const shapes = normalizeShapes((sheet as { shapes?: unknown }).shapes);
+  if (shapes.length > 0) {
+    sheetOut.shapes = shapes.map((shape) => ({
+      id: shape.id,
+      shape: shape.shape,
+      x: shape.x,
+      y: shape.y,
+      w: shape.w,
+      h: shape.h,
+      fill: shape.fill,
+      stroke: shape.stroke,
+      strokeWidth: shape.strokeWidth,
+      ...(typeof shape.svg === 'string' && shape.svg !== '' ? { svg: shape.svg } : {}),
+    }));
+  }
   return sheetOut;
 }
 
@@ -767,6 +810,11 @@ export function parseProject(raw: unknown): ImportedProject {
       tables: (Array.isArray(source.tables)
         ? source.tables.map(migrateTableColumns)
         : source.tables) as TableState[],
+      // 装饰对象：缺省 / 非数组 → []；结构非法项统一交给 reconcileEditor 清洗
+      // （id 去重、w/h clamp、颜色 / 标题 / 形状种类回退）。旧工程没有这些字段。
+      textBoxes: (Array.isArray(source.textBoxes) ? source.textBoxes : []) as SheetMeta['textBoxes'],
+      containers: (Array.isArray(source.containers) ? source.containers : []) as SheetMeta['containers'],
+      shapes: (Array.isArray(source.shapes) ? source.shapes : []) as SheetMeta['shapes'],
       ...(source.arrowAnchors !== undefined
         ? { arrowAnchors: source.arrowAnchors as ArrowAnchors }
         : {}),
