@@ -1,5 +1,6 @@
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { ContainerState } from '../types';
+import { containerVisualRect } from '../geometry';
 import { useT } from '../i18n';
 import { Icon } from '../Icon';
 import { ResizeHandles, type ResizeDirection } from './ResizeHandles';
@@ -27,16 +28,6 @@ export interface ContainerCardProps {
   thumbnails: readonly ContainerThumbItem[];
 }
 
-/** 收起态视觉宽：数据宽与 240 的较小值（不改数据 w/h）。 */
-export function collapsedWidth(container: Pick<ContainerState, 'w'>): number {
-  return Math.min(container.w, 240);
-}
-
-/** 收起态视觉高：数据高与 148 的较小值（不改数据 w/h）。 */
-export function collapsedHeight(container: Pick<ContainerState, 'h'>): number {
-  return Math.min(container.h, 148);
-}
-
 /**
  * 画布上的容器：带标题的半透明矩形，整块可拖动（容器内的元素由 Canvas 带动）。
  * 标题为空时不渲染标题栏；收起态显示标题（过长截断）与成员缩略图，不渲染缩放手柄。
@@ -53,6 +44,8 @@ export function ContainerCard({
   const t = useT();
   const title = container.title.trim();
   const toggleLabel = collapsed ? t('展开容器') : t('收起容器');
+  // 收起 / 展开两态共用同一个几何来源：收起盒与展开矩形共享右上角锚点，互为逆操作。
+  const rect = containerVisualRect(container);
 
   const toggleButton = (
     <button
@@ -85,10 +78,10 @@ export function ContainerCard({
       <div
         className={`loom-container is-collapsed${selected ? ' is-selected' : ''}`}
         style={{
-          left: container.x,
-          top: container.y,
-          width: collapsedWidth(container),
-          height: collapsedHeight(container),
+          left: rect.x,
+          top: rect.y,
+          width: rect.w,
+          height: rect.h,
         }}
         data-testid="loom-container"
         data-container-id={container.id}
@@ -138,7 +131,7 @@ export function ContainerCard({
   return (
     <div
       className={`loom-container${selected ? ' is-selected' : ''}`}
-      style={{ left: container.x, top: container.y, width: container.w, height: container.h }}
+      style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
       data-testid="loom-container"
       data-container-id={container.id}
       data-loom-decoration={`container:${container.id}`}

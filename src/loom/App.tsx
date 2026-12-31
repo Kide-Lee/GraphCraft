@@ -10,6 +10,7 @@ import type {
   EnumType,
   EnumTypeMeta,
   FieldDef,
+  GhostCreateResult,
   IconRef,
   LocalizationConfig,
   FieldValue,
@@ -60,6 +61,7 @@ import {
   deleteTextBox,
   duplicateElements,
   isVisibleOnSheet,
+  listReferenceWrites,
   moveArrowAnchor,
   moveElements,
   moveTable,
@@ -85,6 +87,8 @@ import {
 } from './document';
 import { createBlankProject, parseProjectText, serializeProject } from './serialize';
 import { commitInspectorFieldValue } from './inspectorWrite';
+import { ghostRowY, pickReferenceWrites } from './quickCreate';
+import { isCollapsedProxyArrowId, projectCollapsedArrows } from './containerArrows';
 import {
   autoLayoutSheet,
   cardSize,
@@ -2075,6 +2079,58 @@ export default function App({
     }
   }
 
+  /**
+   * 右键拖拽落到卡片虚影：创建该类型卡片，并尽量在同一次提交里写入能对上的引用。
+   * 唯一候选自动落笔（一次撤销同时回退卡片与引用）；多个同级候选交给画布弹出选择菜单。
+   */
+  function handleQuickCreateFromGhost(source: ElementRef, ghostType: string): GhostCreateResult {
+    const snap = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    const sheet = sheetFor(snap, activeId);
+    const type = getType(snap.doc, ghostType);
+    if (!type) {
+      showToast(t('无法创建新元素'), { tone: 'error' });
+      return { ok: false };
+    }
+    if (!isTypeVisibleOnSheet(sheet, ghostType)) {
+      showToast(t('该选择类型在当前页已隐藏，请先在左栏显示'), { tone: 'error' });
+      return { ok: false };
+    }
+    try {
+      const sourceType = getType(snap.doc, source.type);
+      const sourceRect = sourceType ? elementRect(sheet, sourceType, source.name) : null;
+      if (!sourceRect) throw new LoomError(t('无法创建新元素'));
+      const created = addElement(snap, ghostType);
+      const ref = created.created?.[0] ?? newElementRef(snap, created.state, ghostType);
+      if (!ref) throw new LoomError(t('无法创建新元素'));
+      const size = cardSize(type);
+      // 新卡片落在源卡片正下方居中（虚影位置）；被占用时由确定性空位搜索就近摆开。
+      const desired = {
+        x: Math.round(sourceRect.x + (sourceRect.w - size.w) / 2),
+        y: ghostRowY(sourceRect),
+      };
+      const nextSheet = sheetFor(created.state, activeId);
+      const pos = findFreePosition(
+        occupiedRects(created.state.doc, nextSheet),
+        desired,
+        size.w,
+        size.h,
+      );
+      let next = setElementVisible(created.state, activeId, ref, true, pos).state;
+      const picked = pickReferenceWrites(listReferenceWrites(next.doc, source, ref));
+      if (picked.auto) next = applyReferenceWrite(next, picked.auto).state;
+      commitSnapshot(next);
+      replaceSelection([ref], []);
+      return picked.options.length > 0 && !picked.auto
+        ? { ok: true, created: ref, pendingWrites: picked.options }
+        : { ok: true, created: ref };
+    } catch (error) {
+      const message = t(errorMessage(error));
+      showToast(message, { tone: 'error' });
+      return { ok: false, error: message };
+    }
+  }
+
   function handleRequestCreateTable(typeName: string, world: Point): void {
     const snap = snapshotRef.current;
     const type = getType(snap.doc, typeName);
@@ -2798,10 +2854,19 @@ export default function App({
   const primaryExists = Boolean(primaryRef && getElement(snapshot.doc, primaryRef));
   const panelVisible = primaryExists && Boolean(primaryType);
   const activeArrows = useMemo(() => sheetArrows(snapshot.doc, activeSheet), [snapshot.doc, activeSheet]);
+  const selectedArrowIsProxy = selectedArrowId !== null && isCollapsedProxyArrowId(selectedArrowId);
+  // 仅在选中的是代理箭头 id（NUL 前缀）时才需要投影；普通箭头选中走 activeArrows 原逻辑。
+  const activeProjected = useMemo(
+    () => (selectedArrowIsProxy ? projectCollapsedArrows(snapshot.doc, activeSheet) : []),
+    [selectedArrowIsProxy, snapshot.doc, activeSheet],
+  );
   const selectedArrow = selectedArrowId
     ? activeArrows.find((arrow) => arrow.id === selectedArrowId) ?? null
     : null;
-  const edgePanelVisible = Boolean(selectedArrow) && !panelVisible;
+  const selectedProxy = selectedArrowId
+    ? activeProjected.find((entry) => entry.proxy && entry.id === selectedArrowId) ?? null
+    : null;
+  const edgePanelVisible = (Boolean(selectedArrow) || Boolean(selectedProxy)) && !panelVisible;
   // 选中的装饰必须仍存在于当前页；否则视为失效（等 effect 清理）。
   const selectedTextBox =
     selectedDecoration?.kind === 'text-box'
@@ -2847,15 +2912,18 @@ export default function App({
   // 被删除 / 隐藏 / 撤销 / 切页后箭头不存在，或元素 / 表格选择出现时，自动关闭连线选择。
   useEffect(() => {
     if (selectedArrowId === null) return;
+    const arrowStillExists =
+      activeArrows.some((arrow) => arrow.id === selectedArrowId) ||
+      activeProjected.some((entry) => entry.proxy && entry.id === selectedArrowId);
     if (
       selection.length > 0 ||
       selectedTableIds.length > 0 ||
-      !activeArrows.some((arrow) => arrow.id === selectedArrowId)
+      !arrowStillExists
     ) {
       selectedArrowRef.current = null;
       setSelectedArrowId(null);
     }
-  }, [selectedArrowId, selection.length, selectedTableIds.length, activeArrows]);
+  }, [selectedArrowId, selection.length, selectedTableIds.length, activeArrows, activeProjected]);
 
   // 装饰被删除 / 撤销 / 切页后自动清理选择：快照里已不存在就不要再显示面板。
   useEffect(() => {
@@ -2966,6 +3034,7 @@ export default function App({
         onResetArrowAnchor={handleResetArrowAnchor}
         onEndTransient={handleEndTransient}
         onApplyReferenceWrite={handleApplyReferenceWrite}
+        onQuickCreateFromGhost={handleQuickCreateFromGhost}
         onRequestCreateElement={handleRequestCreateElement}
         onRequestCreateTable={handleRequestCreateTable}
         onRequestCreateTextBox={handleRequestCreateTextBox}
@@ -3211,6 +3280,18 @@ export default function App({
           <EdgeInspector
             doc={snapshot.doc}
             arrow={selectedArrow}
+            onClose={handleCloseEdgeInspector}
+            onSelectElement={handleSelectEdgeElement}
+          />
+        </div>
+      )}
+
+      {edgePanelVisible && !selectedArrow && selectedProxy && (
+        <div className="inspector-dock edge-dock" data-testid="inspector-dock">
+          <EdgeInspector
+            doc={snapshot.doc}
+            arrow={selectedProxy.arrow}
+            proxy={selectedProxy}
             onClose={handleCloseEdgeInspector}
             onSelectElement={handleSelectEdgeElement}
           />

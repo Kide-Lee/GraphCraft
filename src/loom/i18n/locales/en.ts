@@ -1147,6 +1147,12 @@ export const en: Record<string, string> = {
   '展开容器': 'Expand container',
   '宽度': 'Width',
   '高度': 'Height',
+  '起点': 'Start',
+  '终点': 'End',
+  '收起后的容器': 'Collapsed container',
+  '包含的引用': 'References in this link',
+  '合并的 {count} 条引用': '{count} references merged',
+  '合并的 {count} 条引用#one': '{count} reference merged',
   '锁定比例': 'Lock ratio',
   '解锁比例': 'Unlock ratio',
 };

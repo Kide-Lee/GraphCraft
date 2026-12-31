@@ -19,6 +19,7 @@ import type {
   ElementRef,
   EnumType,
   FieldValue,
+  GhostCreateResult,
   LoomDoc,
   Point,
   Rect,
@@ -38,8 +39,11 @@ import {
   sameElementRef,
 } from '../types';
 import { listReferenceWrites } from '../document';
+import { ghostCardLayout, ghostTypesForCard, pickReferenceWrites } from '../quickCreate';
+import { projectCollapsedArrows, type ProjectedEndpoint } from '../containerArrows';
 import {
   cardSize,
+  clampAnchorToRect,
   clampZoom,
   computeArrowGeometry,
   containerMembers,
@@ -48,7 +52,6 @@ import {
   nearestAnchorOnRect,
   SHAPE_LIMITS,
   sheetHiddenReferenceLinks,
-  sheetArrows,
   tableRect,
   TEXT_BOX_LIMITS,
   visibleElementRefs,
@@ -60,6 +63,7 @@ import { useT } from '../i18n';
 import { CreateMenu } from './CreateMenu';
 import { ContainerCard, type ContainerThumbItem } from './ContainerCard';
 import { ElementCard } from './ElementCard';
+import { GhostCard } from './GhostCard';
 import { ReferenceChooser } from './ReferenceChooser';
 import { ShapeView } from './ShapeView';
 import { TextBoxCard } from './TextBoxCard';
@@ -94,6 +98,8 @@ export interface CanvasProps {
   onResetArrowAnchor?(arrowId: string, end: 'source' | 'target'): void;
   onEndTransient(): void;
   onApplyReferenceWrite(write: ReferenceWrite): CommitResult;
+  /** 右键拖拽落到卡片虚影：创建该类型卡片并填写引用（位置由 App 计算）。 */
+  onQuickCreateFromGhost(source: ElementRef, ghostType: string): GhostCreateResult;
   onRequestCreateElement(typeName: string, world: Point): void;
   onRequestCreateTable(typeName: string, world: Point): void;
   onRequestCreateTextBox(world: Point): void;
@@ -245,6 +251,11 @@ interface ConnectPreview {
   box: { x: number; y: number; w: number; h: number };
 }
 
+/** 右键拖拽当前命中的目标：实体卡片，或原卡片下方的候选虚影。 */
+type ConnectTarget =
+  | { kind: 'element'; ref: ElementRef }
+  | { kind: 'ghost'; typeName: string };
+
 /** 从源卡片边界到指针的三次贝塞尔预览线。 */
 function buildConnectPreview(rect: Rect, point: Point): ConnectPreview | null {
   if (
@@ -304,6 +315,16 @@ interface CardView {
 
 interface ArrowView {
   arrow: ReferenceArrow;
+  /** 投影后的视觉箭头 id：普通箭头 = 原 id；代理箭头 = 合成 id（渲染 / data-* 用）。 */
+  projectedId: string;
+  /** 投影后的视觉端点与节点 key（收起容器端点 / 元素端点）。 */
+  from: ProjectedEndpoint;
+  to: ProjectedEndpoint;
+  fromKey: string;
+  toKey: string;
+  /** 代理箭头（至少一端是收起容器）：纯视觉连线，不可选中 / 删除 / 拖出入点。 */
+  proxy: boolean;
+  sourceCount: number;
   presentation: EdgePresentation;
   geometry: ArrowGeometry;
   color: string;
@@ -354,6 +375,7 @@ export function Canvas({
   onResetArrowAnchor,
   onEndTransient,
   onApplyReferenceWrite,
+  onQuickCreateFromGhost,
   onRequestCreateElement,
   onRequestCreateTable,
   onRequestCreateTextBox,
@@ -413,6 +435,7 @@ export function Canvas({
     onResetArrowAnchor,
     onEndTransient,
     onApplyReferenceWrite,
+    onQuickCreateFromGhost,
     onRequestCreateElement,
     onRequestCreateTable,
     onRequestCreateTextBox,
@@ -450,6 +473,7 @@ export function Canvas({
     onResetArrowAnchor,
     onEndTransient,
     onApplyReferenceWrite,
+    onQuickCreateFromGhost,
     onRequestCreateElement,
     onRequestCreateTable,
     onRequestCreateTextBox,
@@ -480,7 +504,11 @@ export function Canvas({
   const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(
     null,
   );
-  const [connect, setConnect] = useState<{ source: ElementRef; point: Point; target: ElementRef | null } | null>(
+  const [connect, setConnect] = useState<{
+    source: ElementRef;
+    point: Point;
+    target: ConnectTarget | null;
+  } | null>(
     null,
   );
   const selectedArrowIdRef = useRef<string | null>(null);
@@ -595,39 +623,9 @@ export function Canvas({
   }, [doc, sheet, hiddenMembers]);
 
   const arrowViews = useMemo<ArrowView[]>(() => {
-    const arrows = sheetArrows(doc, sheet);
-    const positioned: Array<{
-      arrow: ReferenceArrow;
-      fromRect: Rect;
-      toRect: Rect;
-      presentation: EdgePresentation;
-    }> = [];
-    for (const arrow of arrows) {
-      // 任一端被收起的容器隐藏时，连线一并隐藏（不指向空处）。
-      if (
-        hiddenMembers.elementKeys.has(elementRefKey(arrow.from)) ||
-        hiddenMembers.elementKeys.has(elementRefKey(arrow.to))
-      ) {
-        continue;
-      }
-      const fromType = typeByName.get(arrow.from.type);
-      const toType = typeByName.get(arrow.to.type);
-      if (
-        !fromType ||
-        !toType ||
-        !isTypeVisibleOnSheet(sheet, fromType.name) ||
-        !isTypeVisibleOnSheet(sheet, toType.name)
-      ) {
-        continue;
-      }
-      const fromRect = elementRect(sheet, fromType, arrow.from.name);
-      const toRect = elementRect(sheet, toType, arrow.to.name);
-      if (!fromRect || !toRect) continue;
-      positioned.push({ arrow, fromRect, toRect, presentation: describeEdge(doc, arrow) });
-    }
-    const pairKeys = new Set(
-      positioned.map((entry) => `${elementRefKey(entry.arrow.from)}>${elementRefKey(entry.arrow.to)}`),
-    );
+    // 收起容器内的成员端点投影成容器；同向箭头按视觉节点有序对合并。
+    const positioned = projectCollapsedArrows(doc, sheet);
+    const pairKeys = new Set(positioned.map((entry) => `${entry.fromKey}>${entry.toKey}`));
     const cardBoxes = cardViews.map((card) => {
       const size = cardSize(card.type);
       return {
@@ -640,37 +638,54 @@ export function Canvas({
     });
     const views: ArrowView[] = [];
     positioned.forEach((entry, index) => {
-      const { arrow, fromRect, toRect, presentation } = entry;
-      const reverseKey = `${elementRefKey(arrow.to)}>${elementRefKey(arrow.from)}`;
+      const { arrow, fromRect, toRect, proxy, sources, fromKey, toKey } = entry;
+      const projectedId = entry.id;
+      const presentation = describeEdge(doc, arrow);
+      const reverseKey = `${toKey}>${fromKey}`;
+      // 普通箭头（原 id）与代理箭头（合成代理 id）都从当前页 arrowAnchors 读取自定义出入点。
       const arrowAnchors = sheet.arrowAnchors;
-      const anchors = arrowAnchors && hasOwn(arrowAnchors, arrow.id) ? arrowAnchors[arrow.id] : undefined;
+      let anchors = arrowAnchors && hasOwn(arrowAnchors, projectedId) ? arrowAnchors[projectedId] : undefined;
+      if (proxy && anchors) {
+        // 收起容器尺寸 / 数据变化后，防御性把代理锚点夹回当前投影矩形（容器 = 收起盒）。
+        const source = anchors.source ? clampAnchorToRect(anchors.source, fromRect) : undefined;
+        const target = anchors.target ? clampAnchorToRect(anchors.target, toRect) : undefined;
+        anchors = source || target ? { ...(source ? { source } : {}), ...(target ? { target } : {}) } : undefined;
+      }
       const customAnchors = anchors && (anchors.source || anchors.target) ? anchors : undefined;
       // 双向箭头必须传同一个正 offset：几何函数按线段方向应用偏移，同号会自动分居两侧。
       // 有自定义自由出入点时按显式锚点绘制，不再额外做 ±18 自动分居。
       const routingOffset = !customAnchors && pairKeys.has(reverseKey) ? ARROW_ROUTING_OFFSET : 0;
       const geometry = computeArrowGeometry(fromRect, toRect, routingOffset, customAnchors);
-      const fromKey = elementRefKey(arrow.from);
-      const toKey = elementRefKey(arrow.to);
-      const labelWidth = estimateLabelWidth(presentation.labelText);
-      const labelLeft = geometry.mid.x - labelWidth / 2;
-      const labelTop = geometry.mid.y - 16;
-      const labelOverlapsCard = cardBoxes.some((box) => {
-        if (box.refKey === fromKey || box.refKey === toKey) return false;
-        return (
-          labelLeft < box.x + box.w &&
-          labelLeft + labelWidth > box.x &&
-          labelTop < box.y + box.h &&
-          labelTop + 32 > box.y
-        );
-      });
-      const wideLabel = Math.abs(geometry.end.x - geometry.start.x) >= 140 && !labelOverlapsCard;
-      const hash = edgeStringHash(arrow.id);
+      let wideLabel = false;
+      if (!proxy) {
+        const labelWidth = estimateLabelWidth(presentation.labelText);
+        const labelLeft = geometry.mid.x - labelWidth / 2;
+        const labelTop = geometry.mid.y - 16;
+        const labelOverlapsCard = cardBoxes.some((box) => {
+          if (box.refKey === fromKey || box.refKey === toKey) return false;
+          return (
+            labelLeft < box.x + box.w &&
+            labelLeft + labelWidth > box.x &&
+            labelTop < box.y + box.h &&
+            labelTop + 32 > box.y
+          );
+        });
+        wideLabel = Math.abs(geometry.end.x - geometry.start.x) >= 140 && !labelOverlapsCard;
+      }
+      const hash = edgeStringHash(projectedId);
       views.push({
         arrow,
+        projectedId,
+        from: entry.from,
+        to: entry.to,
+        fromKey,
+        toKey,
+        proxy,
+        sourceCount: sources.length,
         presentation,
         geometry,
         color: presentation.color,
-        key: `${arrow.id}\u0000${arrow.from.type}\u0000${arrow.from.name}\u0000${arrow.to.type}\u0000${arrow.to.name}`,
+        key: `${projectedId}\u0000${fromKey}\u0000${toKey}`,
         safePathId: `loom-edge-path-${index}`,
         fromRect,
         toRect,
@@ -685,7 +700,7 @@ export function Canvas({
       });
     });
     return views;
-  }, [doc, sheet, typeByName, cardViews, hiddenMembers]);
+  }, [doc, sheet, cardViews]);
 
   arrowViewsRef.current = arrowViews;
 
@@ -801,7 +816,9 @@ export function Canvas({
     return keys;
   }, [selection]);
 
-  const connectTargetKey = connect?.target ? elementRefKey(connect.target) : null;
+  const connectTargetKey =
+    connect?.target?.kind === 'element' ? elementRefKey(connect.target.ref) : null;
+  const connectGhostType = connect?.target?.kind === 'ghost' ? connect.target.typeName : null;
   const connectSourceKey = connect ? elementRefKey(connect.source) : null;
 
   const connectPreview = useMemo(() => {
@@ -812,6 +829,17 @@ export function Canvas({
     if (!rect) return null;
     return buildConnectPreview(rect, connect.point);
   }, [connect, sheet, typeByName]);
+
+  // 右键拖拽时原卡片下方的候选虚影；只依赖连线起点，指针移动不会重算布局。
+  const connectSource = connect?.source ?? null;
+  const ghostViews = useMemo(() => {
+    if (!connectSource) return [];
+    const sourceType = typeByName.get(connectSource.type);
+    if (!sourceType) return [];
+    const rect = elementRect(sheet, sourceType, connectSource.name);
+    if (!rect) return [];
+    return ghostCardLayout(rect, ghostTypesForCard(doc, sheet, connectSource.type));
+  }, [connectSource, doc, sheet, typeByName]);
 
   const vx = finite(viewport.x, 0);
   const vy = finite(viewport.y, 0);
@@ -832,8 +860,10 @@ export function Canvas({
   // 旧版标签规则：宽线（横向间距 >=140 且标签盒不压其他可见卡片）常态显示；
   // 窄线或可能被遮挡的线只在其被选中时显示。
   const labeledArrowViews = showArrowLabels
-    ? arrowViews.filter((view) => view.wideLabel || view.arrow.id === selectedArrowId)
+    ? arrowViews.filter((view) => !view.proxy && (view.wideLabel || view.projectedId === selectedArrowId))
     : [];
+  // 代理箭头与普通箭头一样拥有两端自由出入点圆点（仍不可选中 / 删除 / 显示标签）。
+  const handleArrowViews = arrowViews;
 
   const rootClasses = [
     'canvas-root',
@@ -854,7 +884,7 @@ export function Canvas({
 
   /** 激活一条连线的选择（点 hit / 点标签 / 键盘激活 / 点击手柄共用，幂等）。 */
   const activateArrow = (view: ArrowView) => {
-    const arrowId = view.arrow.id;
+    const arrowId = view.projectedId;
     if (
       selectedArrowIdRef.current === arrowId &&
       selectionRef.current.length === 0 &&
@@ -976,7 +1006,7 @@ export function Canvas({
           !event.altKey
         ) {
           const arrow = arrowViewsRef.current.find(
-            (view) => view.arrow.id === selectedArrowIdRef.current,
+            (view) => !view.proxy && view.projectedId === selectedArrowIdRef.current,
           )?.arrow;
           if (arrow) {
             event.preventDefault();
@@ -1391,9 +1421,22 @@ export function Canvas({
     window.addEventListener('pointercancel', onCancel);
   };
 
-  const findConnectTarget = (clientX: number, clientY: number, source: ElementRef): ElementRef | null => {
+  const findConnectTarget = (
+    clientX: number,
+    clientY: number,
+    source: ElementRef,
+  ): ConnectTarget | null => {
     const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
     if (!el) return null;
+    const ghostEl = el.closest('[data-loom-ghost-type]') as HTMLElement | null;
+    if (ghostEl) {
+      const ghostType = ghostEl.getAttribute('data-loom-ghost-type');
+      if (!ghostType) return null;
+      // 防御性校验：只有仍属于本次候选、且当前页未隐藏的类型才算命中。
+      const candidates = ghostTypesForCard(docRef.current, sheetRef.current, source.type);
+      if (!candidates.some((type) => type.name === ghostType)) return null;
+      return { kind: 'ghost', typeName: ghostType };
+    }
     if (el.closest('[data-loom-table]')) return null;
     const cardEl = el.closest('[data-loom-card]') as HTMLElement | null;
     if (!cardEl) return null;
@@ -1411,7 +1454,7 @@ export function Canvas({
     }
     const point = sheetRef.current.positions[typeName]?.[name];
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
-    return { type: typeName, name };
+    return { kind: 'element', ref: { type: typeName, name } };
   };
 
   const resolveReferenceDrop = (
@@ -1430,20 +1473,29 @@ export function Canvas({
       showTip(t('没有可对应的选择字段'), clientX, clientY);
       return;
     }
-    const preferred = writes.filter((write) => write.preferred);
-    if (preferred.length === 1) {
-      handlersRef.current.onApplyReferenceWrite(preferred[0]);
+    const picked = pickReferenceWrites(writes);
+    if (picked.auto) {
+      handlersRef.current.onApplyReferenceWrite(picked.auto);
       return;
     }
-    if (preferred.length > 1) {
-      setChooser({ writes: preferred, source, target, screen: { x: clientX, y: clientY } });
-      return;
+    if (picked.options.length) {
+      setChooser({ writes: picked.options, source, target, screen: { x: clientX, y: clientY } });
     }
-    if (writes.length === 1) {
-      handlersRef.current.onApplyReferenceWrite(writes[0]);
-      return;
+  };
+
+  /** 松手落在卡片虚影上：交给 App 创建该类型卡片并写入引用。 */
+  const resolveGhostDrop = (source: ElementRef, ghostType: string, clientX: number, clientY: number) => {
+    const result = handlersRef.current.onQuickCreateFromGhost(source, ghostType);
+    if (!result.ok) return;
+    // 多个同级引用写入：新卡片已提交，由画布弹出引用选择菜单落笔。
+    if (result.created && result.pendingWrites && result.pendingWrites.length > 0) {
+      setChooser({
+        writes: result.pendingWrites,
+        source,
+        target: result.created,
+        screen: { x: clientX, y: clientY },
+      });
     }
-    setChooser({ writes, source, target, screen: { x: clientX, y: clientY } });
   };
 
   const startConnect = (event: ReactPointerEvent<HTMLDivElement>, source: ElementRef) => {
@@ -1455,7 +1507,7 @@ export function Canvas({
     if (!rect) return;
 
     const startWorld: Point = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
-    let latestTarget: ElementRef | null = null;
+    let latestTarget: ConnectTarget | null = null;
     let settled = false;
     setCreateMenu(null);
     setChooser(null);
@@ -1495,7 +1547,12 @@ export function Canvas({
       if (ev.pointerId !== pointerId) return;
       const target = findConnectTarget(ev.clientX, ev.clientY, source) ?? latestTarget;
       cleanup();
-      if (target) resolveReferenceDrop(source, target, ev.clientX, ev.clientY);
+      if (!target) return;
+      if (target.kind === 'ghost') {
+        resolveGhostDrop(source, target.typeName, ev.clientX, ev.clientY);
+      } else {
+        resolveReferenceDrop(source, target.ref, ev.clientX, ev.clientY);
+      }
     };
     const onCancel = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
@@ -1520,7 +1577,7 @@ export function Canvas({
     if (event.button !== 0 || spaceRef.current) return;
     event.stopPropagation();
     event.preventDefault();
-    const arrowId = view.arrow.id;
+    const arrowId = view.projectedId;
     // 两张卡片挨得很近时两端 24px 命中圆会重叠，事件可能落在另一端的按钮上。
     // 指针若明显更靠近另一端圆点（且在其命中半径内），按最近的端点开始拖动。
     const vpNow = viewportRef.current;
@@ -2223,19 +2280,25 @@ export function Canvas({
             aria-hidden="true"
           >
             {arrowViews.map((view) => {
-              const selected = selectedArrowId === view.arrow.id;
+              const selected = selectedArrowId === view.projectedId;
+              const fromElement = view.from.kind === 'element' ? view.from.ref : null;
+              const toElement = view.to.kind === 'element' ? view.to.ref : null;
               return (
                 <g
                   key={view.key}
                   className={`loom-arrow-group edge-group${selected ? ' is-selected' : ''}`}
                   data-testid="reference-arrow"
-                  data-arrow-id={view.arrow.id}
-                  data-edge-id={view.arrow.id}
+                  data-arrow-id={view.projectedId}
+                  data-edge-id={view.projectedId}
+                  data-proxy={view.proxy ? 'true' : undefined}
+                  data-proxy-sources={view.proxy ? String(view.sourceCount) : undefined}
+                  data-proxy-from-container={view.from.kind === 'container' ? view.from.container.id : undefined}
+                  data-proxy-to-container={view.to.kind === 'container' ? view.to.container.id : undefined}
                   data-selected={selected ? 'true' : undefined}
-                  data-from-type={view.arrow.from.type}
-                  data-from-name={view.arrow.from.name}
-                  data-to-type={view.arrow.to.type}
-                  data-to-name={view.arrow.to.name}
+                  data-from-type={fromElement?.type}
+                  data-from-name={fromElement?.name}
+                  data-to-type={toElement?.type}
+                  data-to-name={toElement?.name}
                 >
                   <path
                     id={view.safePathId}
@@ -2254,7 +2317,7 @@ export function Canvas({
                     fill={view.color}
                     opacity={selected ? 1 : 0.9}
                   />
-                  {/* 透明宽命中带：点选连线，选中后由 Canvas 的键盘处理 Delete 删除。 */}
+                  {/* 透明宽命中带：点选连线；代理箭头只可查看详情，选中后 Delete 删除仍只对普通箭头生效。 */}
                   <path
                     className="loom-arrow-hit edge-hit"
                     d={view.geometry.hitPath ?? view.geometry.path}
@@ -2263,8 +2326,8 @@ export function Canvas({
                     strokeWidth={18}
                     vectorEffect="non-scaling-stroke"
                     data-testid="reference-arrow-hit"
-                    data-arrow-id={view.arrow.id}
-                    data-edge-id={view.arrow.id}
+                    data-arrow-id={view.projectedId}
+                    data-edge-id={view.projectedId}
                     onPointerDown={(event) => {
                       if (event.button !== 0 || spaceRef.current) return;
                       event.stopPropagation();
@@ -2303,7 +2366,7 @@ export function Canvas({
         {labeledArrowViews.length > 0 && (
           <div className="edge-label-layer loom-arrow-labels">
             {labeledArrowViews.map((view) => {
-              const selected = selectedArrowId === view.arrow.id;
+              const selected = selectedArrowId === view.projectedId;
               const localizedName = elementLabelFor(
                 doc,
                 view.presentation.referenced.type,
@@ -2334,8 +2397,8 @@ export function Canvas({
                   aria-label={ariaLabel}
                   data-testid="edge-label"
                   data-canvas-interactive="edge-label"
-                  data-edge-id={view.arrow.id}
-                  data-arrow-id={view.arrow.id}
+                  data-edge-id={view.projectedId}
+                  data-arrow-id={view.projectedId}
                   onPointerDown={(event) => {
                     if (event.button !== 0 || spaceRef.current) return;
                     event.stopPropagation();
@@ -2383,6 +2446,19 @@ export function Canvas({
             />
           );
         })}
+
+        {ghostViews.map((ghost) => (
+          <GhostCard
+            key={`ghost:${ghost.type.name}`}
+            type={ghost.type}
+            x={ghost.x}
+            y={ghost.y}
+            w={ghost.w}
+            h={ghost.h}
+            projectDir={projectDir}
+            active={connectGhostType === ghost.type.name}
+          />
+        ))}
 
         {sheet.tables.filter((table) => !hiddenMembers.tableIds.has(table.id)).map((table) => {
           const selected = selectedTableIds.includes(table.id);
@@ -2479,10 +2555,17 @@ export function Canvas({
           </div>
         ))}
 
-        {showArrowHandles && arrowViews.length > 0 && (
+        {showArrowHandles && handleArrowViews.length > 0 && (
           <div className="edge-handle-layer">
-            {arrowViews.map((view) => {
-              const handleName = view.presentation.referenced.name || view.arrow.to.name || view.arrow.from.name;
+            {handleArrowViews.map((view) => {
+              const handleNameFor = (end: 'source' | 'target'): string => {
+                if (!view.proxy) {
+                  return view.presentation.referenced.name || view.arrow.to.name || view.arrow.from.name;
+                }
+                const endpoint = end === 'source' ? view.from : view.to;
+                if (endpoint.kind === 'container') return endpoint.container.title.trim() || t('容器');
+                return elementLabelFor(doc, endpoint.ref.type, endpoint.ref.name);
+              };
               const dragTitle = t('拖动这个出入点，可沿卡片四边自由移动');
               return (
                 <Fragment key={`handle:${view.key}`}>
@@ -2498,11 +2581,11 @@ export function Canvas({
                       } as CSSProperties
                     }
                     data-canvas-interactive="edge-handle"
-                    data-edge-id={view.arrow.id}
-                    data-arrow-id={view.arrow.id}
+                    data-edge-id={view.projectedId}
+                    data-arrow-id={view.projectedId}
                     data-edge-end="source"
                     data-has-custom-anchor={view.hasCustomAnchor.source ? 'true' : 'false'}
-                    aria-label={t('连线起点：{name}，拖动可移动出入点', { name: handleName })}
+                    aria-label={t('连线起点：{name}，拖动可移动出入点', { name: handleNameFor('source') })}
                     title={dragTitle}
                     onPointerDown={(event) => startArrowAnchorDrag(event, view, 'source')}
                     onDoubleClick={(event) => event.stopPropagation()}
@@ -2521,11 +2604,11 @@ export function Canvas({
                       } as CSSProperties
                     }
                     data-canvas-interactive="edge-handle"
-                    data-edge-id={view.arrow.id}
-                    data-arrow-id={view.arrow.id}
+                    data-edge-id={view.projectedId}
+                    data-arrow-id={view.projectedId}
                     data-edge-end="target"
                     data-has-custom-anchor={view.hasCustomAnchor.target ? 'true' : 'false'}
-                    aria-label={t('连线入点：{name}，拖动可移动出入点', { name: handleName })}
+                    aria-label={t('连线入点：{name}，拖动可移动出入点', { name: handleNameFor('target') })}
                     title={dragTitle}
                     onPointerDown={(event) => startArrowAnchorDrag(event, view, 'target')}
                     onDoubleClick={(event) => event.stopPropagation()}

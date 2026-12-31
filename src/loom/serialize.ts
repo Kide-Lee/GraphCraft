@@ -22,6 +22,7 @@ import {
   type LayoutState,
   type LoomDoc,
   type OptionLabelMap,
+  type Rect,
   type ScalarSpec,
   type ScalarType,
   type ScalarValue,
@@ -50,6 +51,11 @@ import {
   reconcileEditor,
   uid,
 } from './document';
+import {
+  collapsedProxyIdsForRetention,
+  isCollapsedProxyArrowId,
+  projectCollapsedArrows,
+} from './containerArrows';
 import {
   cardSize,
   clampAnchorToRect,
@@ -326,10 +332,37 @@ function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record
   const arrowEndpoints = docReferenceArrowEndpoints(doc);
   const validArrowIds = new Set(arrowEndpoints.keys());
   const typeByName = new Map(doc.types.map((type) => [type.name, type]));
+  const rawArrowAnchors = (sheet as { arrowAnchors?: unknown }).arrowAnchors;
+  // 收起代理箭头锚点：与 reconcileEditor 相同策略——保留「当前投影 ∪ 全部容器临时收起」
+  // 的代理 id（容器展开期间不丢）；陈旧代理锚点被剪掉；当前有投影时按收起盒 / 元素矩形夹紧。
+  const rawProxyIds: string[] = [];
+  if (isPlainObject(rawArrowAnchors)) {
+    for (const key of Object.keys(rawArrowAnchors)) {
+      if (isCollapsedProxyArrowId(key)) rawProxyIds.push(key);
+    }
+  }
+  if (rawProxyIds.length > 0) {
+    const retention = collapsedProxyIdsForRetention(doc, sheet);
+    for (const id of rawProxyIds) {
+      if (retention.has(id)) validArrowIds.add(id);
+    }
+  }
+  const proxyRects = new Map<string, { source: Rect; target: Rect }>();
+  if (rawProxyIds.length > 0) {
+    for (const entry of projectCollapsedArrows(doc, sheet)) {
+      if (!entry.proxy || !validArrowIds.has(entry.id)) continue;
+      proxyRects.set(entry.id, { source: entry.fromRect, target: entry.toRect });
+    }
+  }
   const arrowAnchors = normalizeArrowAnchors(
-    (sheet as { arrowAnchors?: unknown }).arrowAnchors,
+    rawArrowAnchors,
     validArrowIds,
     (arrowId, end, anchor) => {
+      if (isCollapsedProxyArrowId(arrowId)) {
+        const rects = proxyRects.get(arrowId);
+        if (!rects) return anchor;
+        return clampAnchorToRect(anchor, end === 'source' ? rects.source : rects.target);
+      }
       const endpoints = arrowEndpoints.get(arrowId);
       if (!endpoints) return undefined;
       const ref = end === 'source' ? endpoints.from : endpoints.to;

@@ -11,6 +11,7 @@ import type {
   ArrowAnchorPair,
   ArrowAnchors,
   ArrowSide,
+  ContainerState,
   ElementRef,
   EnumSpec,
   EnumType,
@@ -391,6 +392,58 @@ export function tableRect(table: TableState, type: EnumType | undefined): Rect {
     w: size.w,
     h: size.h,
   };
+}
+
+/* ── 收起容器视觉尺寸（数据 x/y/w/h 不变） ─────────────────── */
+
+export const COLLAPSED_CONTAINER_MAX_W = 240;
+export const COLLAPSED_CONTAINER_MAX_H = 148;
+
+/** 收起态视觉宽：数据宽与 240 的较小值（不改数据 w/h）。 */
+export function collapsedWidth(container: Pick<ContainerState, 'w'>): number {
+  return Math.min(container.w, COLLAPSED_CONTAINER_MAX_W);
+}
+
+/** 收起态视觉高：数据高与 148 的较小值（不改数据 w/h）。 */
+export function collapsedHeight(container: Pick<ContainerState, 'h'>): number {
+  return Math.min(container.h, COLLAPSED_CONTAINER_MAX_H);
+}
+
+/**
+ * 收起容器的视觉矩形：数据 x/y/w/h 保持不变，只按视觉上限收缩宽高，
+ * 并收纳在原容器的右上角（右边缘 = x+w、上边缘 = y；left = x + w - 收起宽）。
+ * 与 expandedContainerRect 共享同一右上角锚点，收起 / 展开互为逆操作。
+ */
+export function collapsedContainerRect(
+  container: Pick<ContainerState, 'x' | 'y' | 'w' | 'h'>,
+): Rect {
+  const w = collapsedWidth(container);
+  return {
+    x: container.x + container.w - w,
+    y: container.y,
+    w,
+    h: collapsedHeight(container),
+  };
+}
+
+/**
+ * 展开容器的视觉矩形 = 数据矩形本身。
+ * 与 collapsedContainerRect 共享同一右上角锚点（右边缘 = x+w、上边缘 = y）：
+ * 展开即从收起盒右上角向左 / 向下还原数据宽高，因此两态互为逆操作。
+ */
+export function expandedContainerRect(
+  container: Pick<ContainerState, 'x' | 'y' | 'w' | 'h'>,
+): Rect {
+  return { x: container.x, y: container.y, w: container.w, h: container.h };
+}
+
+/** 容器当前视觉矩形统一入口：收起用右上角对齐的收起盒，展开用数据矩形。 */
+export function containerVisualRect(
+  container: Pick<ContainerState, 'x' | 'y' | 'w' | 'h' | 'collapsed'>,
+): Rect {
+  return container.collapsed === true
+    ? collapsedContainerRect(container)
+    : expandedContainerRect(container);
 }
 
 export interface ContainerMembers {

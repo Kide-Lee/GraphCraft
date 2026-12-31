@@ -44,6 +44,7 @@ import {
   type OptionRenameHint,
   type Point,
   type ReferenceArrow,
+  type Rect,
   type ReferenceDirection,
   type ReferenceGraph,
   type ReferenceKind,
@@ -143,6 +144,12 @@ import {
   sameArrowAnchors,
   type ReferenceArrowEndpoints,
 } from './geometry';
+import {
+  collapsedProxyAnchorIdMap,
+  collapsedProxyIdsForRetention,
+  isCollapsedProxyArrowId,
+  projectCollapsedArrows,
+} from './containerArrows';
 import { SHAPE_SVG_MAX_LENGTH, readShapeSvgStyle, restyleShapeSvg } from './shapeSvgCore';
 
 /* ── 通用小工具 ───────────────────────────────────────────── */
@@ -815,6 +822,7 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
     };
   });
 
+  const nextDoc: LoomDoc = { ...state.doc, types: nextTypes };
   const nextSheets = state.layout.sheets.map((sheet) => {
     const visibleNames = sheet.visible[typeName];
     let nextVisibleNames = visibleNames;
@@ -858,9 +866,33 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
       }
       return changed ? { ...table, rowOrder, hiddenRows, ...(rowHeights ? { rowHeights } : {}) } : table;
     });
-    const nextArrowAnchors = sheet.arrowAnchors
-      ? migrateArrowAnchorKeys(sheet.arrowAnchors, mapArrowId)
-      : sheet.arrowAnchors;
+    let nextArrowAnchors = sheet.arrowAnchors;
+    if (sheet.arrowAnchors) {
+      let mapId = mapArrowId;
+      // 代理箭头 id 也含元素名：按新旧投影的视觉端点对迁移代理锚点 key（不做字符串替换）。
+      if (Object.keys(sheet.arrowAnchors).some((id) => isCollapsedProxyArrowId(id))) {
+        const nextSheetForProjection: SheetMeta = {
+          ...sheet,
+          visible:
+            nextVisibleNames === visibleNames
+              ? sheet.visible
+              : { ...sheet.visible, [typeName]: nextVisibleNames },
+          positions: nextPositions,
+          tables: nextTables,
+        };
+        const proxyMap = collapsedProxyAnchorIdMap(
+          state.doc,
+          sheet,
+          nextDoc,
+          nextSheetForProjection,
+          (ref) => (ref.type === typeName && ref.name === from ? { ...ref, name: nextName } : ref),
+        );
+        if (proxyMap.size > 0) {
+          mapId = (arrowId) => proxyMap.get(arrowId) ?? mapArrowId(arrowId);
+        }
+      }
+      nextArrowAnchors = migrateArrowAnchorKeys(sheet.arrowAnchors, mapId);
+    }
     if (
       nextVisibleNames === visibleNames &&
       nextPositions === sheet.positions &&
@@ -878,7 +910,7 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
     };
   });
 
-  return { state: { doc: { ...state.doc, types: nextTypes }, layout: { ...state.layout, sheets: nextSheets } } };
+  return { state: { doc: nextDoc, layout: { ...state.layout, sheets: nextSheets } } };
 }
 
 /** 从选择字段值 / 默认值里移除被删除的元素名（仅引用来源；单选回退 ''，多选过滤该项）。 */
@@ -2456,6 +2488,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
         ref.type === typeName ? { ...ref, type: nextName } : ref,
       )
     : null;
+  const nextDoc: LoomDoc = { ...state.doc, localization, types: workingTypes };
 
   // 4. 更新所有页 / 表格：类型改名 + 字段改名。
   const renamedTypes = new Map<string, string>();
@@ -2501,10 +2534,31 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
         ...(columnWidths ? { columnWidths } : {}),
       };
     });
-    const arrowAnchors =
-      mapTypeArrowId && sheet.arrowAnchors
-        ? migrateArrowAnchorKeys(sheet.arrowAnchors, mapTypeArrowId)
-        : sheet.arrowAnchors;
+    let arrowAnchors = sheet.arrowAnchors;
+    if (mapTypeArrowId && sheet.arrowAnchors) {
+      let mapId = mapTypeArrowId;
+      // 代理箭头 id 也含类型名：按新旧投影的视觉端点对迁移代理锚点 key（不做字符串替换）。
+      if (Object.keys(sheet.arrowAnchors).some((id) => isCollapsedProxyArrowId(id))) {
+        const nextSheetForProjection: SheetMeta = {
+          ...sheet,
+          hiddenTypes,
+          visible,
+          positions,
+          tables,
+        };
+        const proxyMap = collapsedProxyAnchorIdMap(
+          state.doc,
+          sheet,
+          nextDoc,
+          nextSheetForProjection,
+          (ref) => (ref.type === typeName ? { ...ref, type: nextName } : ref),
+        );
+        if (proxyMap.size > 0) {
+          mapId = (arrowId) => proxyMap.get(arrowId) ?? mapTypeArrowId(arrowId);
+        }
+      }
+      arrowAnchors = migrateArrowAnchorKeys(sheet.arrowAnchors, mapId);
+    }
     if (
       hiddenTypes === sheet.hiddenTypes &&
       visible === sheet.visible &&
@@ -2530,7 +2584,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
   }
 
   const nextStateRaw: EditorSnapshot = {
-    doc: { ...state.doc, localization, types: workingTypes },
+    doc: nextDoc,
     layout: { ...state.layout, sheets: nextSheets, ui: nextUi },
   };
   const cleanedDoc = reconcileDoc(nextStateRaw.doc);
@@ -5640,7 +5694,12 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       const reconciled = reconcileTable(candidate, type);
       if (reconciled) tables.push(reconciled);
     }
-    // 临时 sheet 仅用于按当前位置夹紧锚点；装饰对象在下方统一清洗后写入最终 sheet。
+    // 装饰对象先归一化：临时 sheet 供代理箭头投影（收起容器端点矩形）与锚点夹紧共用，
+    // 最终 sheet 复用同一批归一化结果。
+    const textBoxes = normalizeTextBoxes(raw.textBoxes);
+    const containers = normalizeContainers(raw.containers);
+    const shapes = normalizeShapes(raw.shapes);
+    // 临时 sheet 仅用于按当前位置夹紧锚点与代理箭头投影。
     const provisionalSheet: SheetMeta = {
       id,
       name,
@@ -5648,15 +5707,47 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       visible,
       positions,
       tables,
-      textBoxes: [],
-      containers: [],
-      shapes: [],
+      textBoxes,
+      containers,
+      shapes,
     };
     const rawArrowAnchors = (raw as { arrowAnchors?: unknown }).arrowAnchors;
+    // 代理箭头 id 带固定前缀；即使当前展开 / 尚未投影也保留形状合法的代理锚点，
+    // 避免展开期间或重开工程后丢失自定义出入点。
+    const rawProxyIds: string[] = [];
+    if (isPlainObject(rawArrowAnchors)) {
+      for (const key of Object.keys(rawArrowAnchors)) {
+        if (isCollapsedProxyArrowId(key)) rawProxyIds.push(key);
+      }
+    }
+    let sheetValidArrowIds: ReadonlySet<string> = validArrowIds;
+    const proxyRects = new Map<string, { source: Rect; target: Rect }>();
+    if (rawProxyIds.length > 0) {
+      // 只保留真实 id 与「当前投影 ∪ 全部容器临时收起」的代理 id；
+      // 删除容器 / 清空引用 / 改名后的陈旧代理锚点会被剪掉。
+      const retention = collapsedProxyIdsForRetention(doc, provisionalSheet);
+      const merged = new Set(validArrowIds);
+      for (const id of rawProxyIds) {
+        if (retention.has(id)) merged.add(id);
+      }
+      sheetValidArrowIds = merged;
+      // 当前页代理箭头投影 id → 两端视觉矩形（容器端 = 收起盒）；仅在有代理锚点时计算。
+      for (const entry of projectCollapsedArrows(doc, provisionalSheet)) {
+        if (!entry.proxy || !merged.has(entry.id)) continue;
+        proxyRects.set(entry.id, { source: entry.fromRect, target: entry.toRect });
+      }
+    }
     const normalizedArrowAnchors = normalizeArrowAnchors(
       rawArrowAnchors,
-      validArrowIds,
+      sheetValidArrowIds,
       (arrowId, end, anchor) => {
+        if (isCollapsedProxyArrowId(arrowId)) {
+          const rects = proxyRects.get(arrowId);
+          // 当前未投影（容器已展开 / 容器被删等）：保留形状合法锚点；
+          // 收起后再次投影时 Canvas / 下一次 reconcile 会按收起盒夹紧。
+          if (!rects) return anchor;
+          return clampAnchorToRect(anchor, end === 'source' ? rects.source : rects.target);
+        }
         const endpoints = docArrowEndpoints.get(arrowId);
         if (!endpoints) return undefined;
         const ref = end === 'source' ? endpoints.from : endpoints.to;
@@ -5672,10 +5763,6 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       normalizedArrowAnchors !== undefined && sameArrowAnchors(normalizedArrowAnchors, rawArrowAnchors)
         ? (rawArrowAnchors as ArrowAnchors)
         : normalizedArrowAnchors;
-    // 装饰对象：文本框 / 容器 / 形状。旧工程缺省为 []；id 去重、尺寸 / 颜色 / 粗细统一清洗。
-    const textBoxes = normalizeTextBoxes(raw.textBoxes);
-    const containers = normalizeContainers(raw.containers);
-    const shapes = normalizeShapes(raw.shapes);
     const sheet: SheetMeta = {
       id,
       name,

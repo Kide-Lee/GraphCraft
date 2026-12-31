@@ -704,6 +704,18 @@ export interface ReferenceWrite {
   preferred: boolean;
 }
 
+/**
+ * 右键拖拽落到卡片虚影后的快速创建结果。
+ * `created` 是新卡片的引用；有多个同级引用写入时通过 `pendingWrites`
+ * 交给画布弹出引用选择菜单，尚未落笔。
+ */
+export interface GhostCreateResult {
+  ok: boolean;
+  error?: string;
+  created?: ElementRef;
+  pendingWrites?: ReferenceWrite[];
+}
+
 /* ── 编辑操作返回值 ───────────────────────────────────────── */
 
 /** 一次结构变更的结果；state 总是返回新的不可变快照。 */

@@ -1143,6 +1143,11 @@ export const es: Record<string, string> = {
   '展开容器': 'Expandir contenedor',
   '宽度': 'Ancho',
   '高度': 'Alto',
+  '起点': 'Inicio',
+  '终点': 'Fin',
+  '收起后的容器': 'Contenedor contraído',
+  '包含的引用': 'Referencias incluidas',
+  '合并的 {count} 条引用': '{count} referencias combinadas',
   '锁定比例': 'Bloquear proporción',
   '解锁比例': 'Desbloquear proporción',
 };
