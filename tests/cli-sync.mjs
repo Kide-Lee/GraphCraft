@@ -314,7 +314,7 @@ await check('本地 UI 端点：runtime 目录 0700 / endpoint 0600 / 无 TCP �
   assert.equal(typeof endpoint.socketPath, 'string');
   assert.ok(endpoint.socketPath.length > 0);
   assert.ok(typeof endpoint.token === 'string' && endpoint.token.length >= 32);
-  assert.equal(endpoint.appVersion, '1.0.2');
+  assert.equal(endpoint.appVersion, '1.0.3');
   assert.ok(!('port' in endpoint), '端点文件不应包含 TCP 端口');
   if (process.platform !== 'win32') {
     assert.equal(fs.statSync(runtimeDir).mode & 0o777, 0o700);
