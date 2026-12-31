@@ -56,20 +56,37 @@ export function projectedNodeKey(endpoint: ProjectedEndpoint): string {
 
 /**
  * 可见元素 → 所属收起容器。
- * 只在 collapsed === true 的容器里选；成员判定复用 containerMembers（中心点落在展开矩形内）。
- * 嵌套 / 重叠的多个收起容器：取展开矩形面积 w*h 最小者；并列取 sheet.containers 中先出现者。
+ * - 只在 collapsed === true 的容器里选；
+ * - 显式成员（members 为数组）：直接按 containerMembers 读出的成员建立映射——显式关系已排他，
+ *   无需再比面积（若损坏数据里同一元素被多个收起容器声明，取 sheet.containers 中先出现者）；
+ * - 旧文档（members 缺省）：containerMembers 回退几何判定，再按展开矩形面积 w*h 最小者、
+ *   面积并列先出现者消解冲突（与迁移规则一致）。
  */
 function memberContainerMap(doc: LoomDoc, sheet: SheetMeta): Map<string, ContainerState> {
   const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
   const assigned = new Map<string, ContainerState>();
+  // 第一遍：显式成员直接归属（已排他）。
+  const explicitAssigned = new Set<string>();
+  for (const container of containers) {
+    if (!container || container.collapsed !== true || !Array.isArray(container.members)) continue;
+    const members = containerMembers(doc, sheet, container.id);
+    for (const ref of members.elements) {
+      const key = elementRefKey(ref);
+      if (explicitAssigned.has(key)) continue;
+      explicitAssigned.add(key);
+      assigned.set(key, container);
+    }
+  }
+  // 第二遍：旧文档容器回退几何判定；已有显式归属的元素不被覆盖，冲突按面积最小、并列先出现。
   const bestArea = new Map<string, number>();
   for (const container of containers) {
-    if (!container || container.collapsed !== true) continue;
+    if (!container || container.collapsed !== true || Array.isArray(container.members)) continue;
     const area =
       (Number.isFinite(container.w) ? container.w : 0) * (Number.isFinite(container.h) ? container.h : 0);
     const members = containerMembers(doc, sheet, container.id);
     for (const ref of members.elements) {
       const key = elementRefKey(ref);
+      if (explicitAssigned.has(key)) continue;
       const previous = bestArea.get(key);
       // 严格小于才替换：面积并列时保留先出现的容器。
       if (previous === undefined || area < previous) {

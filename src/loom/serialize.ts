@@ -60,6 +60,7 @@ import {
   cardSize,
   clampAnchorToRect,
   docReferenceArrowEndpoints,
+  migrateLegacyContainerMembers,
   normalizeArrowAnchors,
   validateArrowAnchorShape,
 } from './geometry';
@@ -277,6 +278,9 @@ function serializeViewport(viewport: Viewport | undefined): Record<string, numbe
 }
 
 function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record<string, unknown> {
+  // 混合 / 旧文档：在代理箭头投影与保留集计算之前先迁移 members（显式 [] 原样不动），
+  // 保证导出的成员数组与代理投影 / 代理锚点保留使用同一份成员归属。
+  const effectiveSheet = migrateLegacyContainerMembers(doc, sheet);
   const visible: Record<string, string[]> = {};
   if (isPlainObject(sheet.visible)) {
     for (const [typeName, names] of Object.entries(sheet.visible)) {
@@ -342,14 +346,14 @@ function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record
     }
   }
   if (rawProxyIds.length > 0) {
-    const retention = collapsedProxyIdsForRetention(doc, sheet);
+    const retention = collapsedProxyIdsForRetention(doc, effectiveSheet);
     for (const id of rawProxyIds) {
       if (retention.has(id)) validArrowIds.add(id);
     }
   }
   const proxyRects = new Map<string, { source: Rect; target: Rect }>();
   if (rawProxyIds.length > 0) {
-    for (const entry of projectCollapsedArrows(doc, sheet)) {
+    for (const entry of projectCollapsedArrows(doc, effectiveSheet)) {
       if (!entry.proxy || !validArrowIds.has(entry.id)) continue;
       proxyRects.set(entry.id, { source: entry.fromRect, target: entry.toRect });
     }
@@ -389,7 +393,9 @@ function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record
       ...(textBox.lockAspect === true ? { lockAspect: true } : {}),
     }));
   }
-  const containers = normalizeContainers((sheet as { containers?: unknown }).containers);
+  // 旧文档容器（members 缺省）按当前几何一次性迁移后再写出，避免导出 / 往返丢失成员归属；
+  // 显式数组（含 []）原样归一化，空数组写出 [] 且读回后不会被迁移。
+  const containers = normalizeContainers(effectiveSheet.containers);
   if (containers.length > 0) {
     sheetOut.containers = containers.map((container) => ({
       id: container.id,
@@ -398,6 +404,13 @@ function serializeSheet(sheet: SheetMeta, view: ViewState, doc: LoomDoc): Record
       y: container.y,
       w: container.w,
       h: container.h,
+      // 显式成员总是写出数组（可为空）：[] 表示显式空，读回后不会再被旧文档迁移。
+      // 未经 reconcile 的旧容器已在上面按旧几何迁移，因此这里总是写出明确数组。
+      members: (Array.isArray(container.members) ? container.members : []).map((member) =>
+        member.kind === 'element'
+          ? { kind: 'element', type: member.type, name: member.name }
+          : { kind: member.kind, id: member.id },
+      ),
       ...(container.collapsed === true ? { collapsed: true } : {}),
       ...(container.lockAspect === true ? { lockAspect: true } : {}),
     }));

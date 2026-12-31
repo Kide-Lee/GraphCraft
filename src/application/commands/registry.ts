@@ -61,6 +61,7 @@ import {
   type ViewState,
 } from '../../loom/types';
 import { projectRev } from './rev';
+import { settleMembershipOnSheet } from './containerMembership';
 import {
   CommandInputError,
   isRecord,
@@ -846,7 +847,11 @@ const commands: CommandDef[] = [
       const ref: ElementRef = { type: String(args.type), name: String(args.name) };
       const result = duplicateElements(snapshot, sheetId, [ref], (_ref, index) => ({ x: 64 + index * 36, y: 64 + index * 36 }));
       const created = result.created ?? [];
-      return { snapshot: result.state, view, data: { sheetId, created }, changed: result.state !== snapshot };
+      // 复制的卡片落在新位置：按落定位置应用 R3（隐藏卡片不参与，见共享辅助）。
+      const state = created.length
+        ? settleMembershipOnSheet(result.state, sheetId, { elements: created })
+        : result.state;
+      return { snapshot: state, view, data: { sheetId, created }, changed: state !== snapshot };
     },
   },
 
@@ -1021,8 +1026,10 @@ const commands: CommandDef[] = [
     run: ({ snapshot, view, args }) => {
       const sheetId = args.sheetId === undefined ? selectedSheetId(view, snapshot) : resolveSheet(snapshot, String(args.sheetId)).id;
       const result = createTable(snapshot, sheetId, String(args.type), args.x === undefined ? 64 : (args.x as number), args.y === undefined ? 64 : (args.y as number));
-      const table = result.state.layout.sheets.find((sheet) => sheet.id === sheetId)?.tables.find((item) => item.id === result.tableId);
-      return { snapshot: result.state, view, data: { sheetId, tableId: result.tableId, enumType: String(args.type), table: table ? clonePlain(table) : null }, changed: result.state !== snapshot };
+      // 新表格落在指定位置：应用 R3。
+      const state = settleMembershipOnSheet(result.state, sheetId, { tableIds: [result.tableId] });
+      const table = state.layout.sheets.find((sheet) => sheet.id === sheetId)?.tables.find((item) => item.id === result.tableId);
+      return { snapshot: state, view, data: { sheetId, tableId: result.tableId, enumType: String(args.type), table: table ? clonePlain(table) : null }, changed: state !== snapshot };
     },
   },
   {
@@ -1038,7 +1045,15 @@ const commands: CommandDef[] = [
     run: ({ snapshot, view, args }) => {
       const patch = requireObjectArg(args.patch, '表格修改 patch');
       const found = resolveTable(snapshot, String(args.table), args.sheetId === undefined ? undefined : String(args.sheetId));
-      const state = updateTable(snapshot, found.sheet.id, found.table.id, patch as TablePatch);
+      const next = updateTable(snapshot, found.sheet.id, found.table.id, patch as TablePatch);
+      // 只有表格实际位置发生变化才应用 R3（同值 / NaN patch 不落定）。
+      const after = next.layout.sheets
+        .find((sheet) => sheet.id === found.sheet.id)
+        ?.tables.find((item) => item.id === found.table.id);
+      const moved = Boolean(after && (after.x !== found.table.x || after.y !== found.table.y));
+      const state = moved
+        ? settleMembershipOnSheet(next, found.sheet.id, { tableIds: [found.table.id] })
+        : next;
       const table = state.layout.sheets.find((sheet) => sheet.id === found.sheet.id)?.tables.find((item) => item.id === found.table.id);
       return { snapshot: state, view, data: { sheetId: found.sheet.id, tableId: found.table.id, table: table ? clonePlain(table) : null }, changed: state !== snapshot };
     },
@@ -1076,8 +1091,13 @@ const commands: CommandDef[] = [
       const visible = args.visible === true;
       const sheetId = args.sheetId === undefined ? selectedSheetId(view, snapshot) : resolveSheet(snapshot, String(args.sheetId)).id;
       if (args.element !== undefined) {
-        const result = setElementVisible(snapshot, sheetId, { type: typeName, name: String(args.element) }, visible);
-        return { snapshot: result.state, view, data: { sheetId, type: typeName, element: String(args.element), visible }, changed: result.state !== snapshot };
+        const ref: ElementRef = { type: typeName, name: String(args.element) };
+        const result = setElementVisible(snapshot, sheetId, ref, visible);
+        // 显示并确定位置属于位置落定（R3）；隐藏或显示无实际变化不改变成员（共享辅助也会剔除不可见 / 隐藏类型卡片）。
+        const state = visible && result.state !== snapshot
+          ? settleMembershipOnSheet(result.state, sheetId, { elements: [ref] })
+          : result.state;
+        return { snapshot: state, view, data: { sheetId, type: typeName, element: String(args.element), visible }, changed: state !== snapshot };
       }
       const result = setTypeVisible(snapshot, sheetId, typeName, visible);
       return { snapshot: result.state, view, data: { sheetId, type: typeName, element: null, visible }, changed: result.state !== snapshot };
@@ -1099,7 +1119,16 @@ const commands: CommandDef[] = [
       const typeName = String(args.type);
       const elementName = String(args.element);
       const sheetId = args.sheetId === undefined ? selectedSheetId(view, snapshot) : resolveSheet(snapshot, String(args.sheetId)).id;
-      const state = moveElements(snapshot, sheetId, [{ type: typeName, name: elementName, x: args.x as number, y: args.y as number }]);
+      const moved = moveElements(snapshot, sheetId, [{ type: typeName, name: elementName, x: args.x as number, y: args.y as number }]);
+      // 只有位置实际变化才应用 R3（同值坐标不落定，避免把位于矩形外的合法显式成员移出）。
+      const beforePos = snapshot.layout.sheets.find((sheet) => sheet.id === sheetId)?.positions?.[typeName]?.[elementName];
+      const afterPos = moved.layout.sheets.find((sheet) => sheet.id === sheetId)?.positions?.[typeName]?.[elementName];
+      const movedPosition = Boolean(
+        afterPos && (!beforePos || afterPos.x !== beforePos.x || afterPos.y !== beforePos.y),
+      );
+      const state = movedPosition
+        ? settleMembershipOnSheet(moved, sheetId, { elements: [{ type: typeName, name: elementName }] })
+        : moved;
       return { snapshot: state, view, data: { sheetId, type: typeName, element: elementName, x: args.x, y: args.y }, changed: state !== snapshot };
     },
   },

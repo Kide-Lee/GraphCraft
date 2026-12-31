@@ -460,7 +460,33 @@ export interface TextBoxState {
   lockAspect?: boolean;
 }
 
-/** 带标题容器；成员关系由几何位置动态判定，不显式存储。 */
+/** 容器显式成员引用。element 用 type+name；其余用 id。 */
+export type ContainerMemberRef =
+  | { kind: 'element'; type: string; name: string }
+  | { kind: 'table'; id: string }
+  | { kind: 'text-box'; id: string }
+  | { kind: 'shape'; id: string };
+
+/** 是否为结构合法的容器成员引用（类型合法、标识字符串非空、无多余字段由清洗负责）。 */
+export function isContainerMemberRef(value: unknown): value is ContainerMemberRef {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const ref = value as Record<string, unknown>;
+  if (ref.kind === 'element') {
+    return typeof ref.type === 'string' && ref.type.length > 0 && typeof ref.name === 'string' && ref.name.length > 0;
+  }
+  if (ref.kind === 'table' || ref.kind === 'text-box' || ref.kind === 'shape') {
+    return typeof ref.id === 'string' && ref.id.length > 0;
+  }
+  return false;
+}
+
+/** 成员引用在容器内的唯一 key（去重 / 查找用）。 */
+export function containerMemberKey(ref: ContainerMemberRef): string {
+  if (ref.kind === 'element') return `element\u0000${ref.type}\u0000${ref.name}`;
+  return `${ref.kind}\u0000${ref.id}`;
+}
+
+/** 带标题容器；成员关系显式保存在 members 中，由事件驱动更新。 */
 export interface ContainerState {
   id: string;
   /** 容器标题；允许空串（空标题不渲染标题栏）。 */
@@ -479,6 +505,13 @@ export interface ContainerState {
    * 仅影响 UI 的尺寸调整行为，不改变 w / h 的存储语义。
    */
   lockAspect?: boolean;
+  /**
+   * 显式成员。
+   * - undefined（字段缺失）：旧文档，加载时按几何迁移为显式成员；
+   * - []：显式空成员，不再迁移；
+   * - 数组：唯一的成员关系来源。
+   */
+  members?: ContainerMemberRef[];
 }
 
 /** 画布预设形状的种类（左上角坐标 + 宽高 + 填充 / 边框）。 */
@@ -585,7 +618,7 @@ export interface SheetMeta {
    */
   textBoxes: TextBoxState[];
   /**
-   * 该页上的容器（有序）。容器成员关系按几何位置动态判定，不显式存储；
+   * 该页上的容器（有序）。容器成员关系显式保存在各容器的 members 中（事件驱动更新）；
    * 旧工程 / 旧存档缺省时由 reconcileEditor 补齐为 []。
    */
   containers: ContainerState[];

@@ -38,7 +38,7 @@ import {
   isTypeVisibleOnSheet,
   sameElementRef,
 } from '../types';
-import { listReferenceWrites } from '../document';
+import { listReferenceWrites, type ContainerMemberTargets } from '../document';
 import { ghostCardLayout, ghostTypesForCard, pickReferenceWrites } from '../quickCreate';
 import { projectCollapsedArrows, type ProjectedEndpoint } from '../containerArrows';
 import {
@@ -97,6 +97,10 @@ export interface CanvasProps {
   /** 无拖动点击已固定的圆点：清除该端自定义锚点，回到自动默认位置。 */
   onResetArrowAnchor?(arrowId: string, end: 'source' | 'target'): void;
   onEndTransient(): void;
+  /** 手势结束、onEndTransient 之前：按落定位置重新确定这些对象的容器归属（R3）。 */
+  onSettleContainerMembership(targets: ContainerMemberTargets): void;
+  /** 容器拖拽缩放结束、onEndTransient 之前：按新数据矩形落定成员（R4）。 */
+  onSettleContainerResize(containerId: string): void;
   onApplyReferenceWrite(write: ReferenceWrite): CommitResult;
   /** 右键拖拽落到卡片虚影：创建该类型卡片并填写引用（位置由 App 计算）。 */
   onQuickCreateFromGhost(source: ElementRef, ghostType: string): GhostCreateResult;
@@ -374,6 +378,8 @@ export function Canvas({
   onMoveArrowAnchor,
   onResetArrowAnchor,
   onEndTransient,
+  onSettleContainerMembership,
+  onSettleContainerResize,
   onApplyReferenceWrite,
   onQuickCreateFromGhost,
   onRequestCreateElement,
@@ -434,6 +440,8 @@ export function Canvas({
     onMoveArrowAnchor,
     onResetArrowAnchor,
     onEndTransient,
+    onSettleContainerMembership,
+    onSettleContainerResize,
     onApplyReferenceWrite,
     onQuickCreateFromGhost,
     onRequestCreateElement,
@@ -472,6 +480,8 @@ export function Canvas({
     onMoveArrowAnchor,
     onResetArrowAnchor,
     onEndTransient,
+    onSettleContainerMembership,
+    onSettleContainerResize,
     onApplyReferenceWrite,
     onQuickCreateFromGhost,
     onRequestCreateElement,
@@ -1365,10 +1375,21 @@ export function Canvas({
       if (activeGestureRef.current === cancel) activeGestureRef.current = null;
       setDraggingCard(false);
     };
+    // 对象位置落定（R3）：本次实际参与的卡片 + 随拖的已选表格；须在 onEndTransient 之前写入快照。
+    const settleDrag = () => {
+      handlersRef.current.onSettleContainerMembership({
+        elements: bases.map((base) => base.ref),
+        tableIds: tableBases.map((table) => table.id),
+      });
+    };
+    const endDrag = () => {
+      settleDrag();
+      handlersRef.current.onEndTransient();
+    };
     const cancel = () => {
       const wasStarted = started;
       cleanup();
-      if (wasStarted) handlersRef.current.onEndTransient();
+      if (wasStarted) endDrag();
     };
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
@@ -1402,7 +1423,7 @@ export function Canvas({
       const wasStarted = started;
       cleanup();
       if (wasStarted) {
-        handlersRef.current.onEndTransient();
+        endDrag();
       } else if (collapseOnClick) {
         // 没有拖动的一次点击：把多选收敛到被点的这张卡（符合单选语义）。
         handlersRef.current.onSelectElements([collapseOnClick], 'replace');
@@ -1412,7 +1433,7 @@ export function Canvas({
       if (ev.pointerId !== pointerId) return;
       const wasStarted = started;
       cleanup();
-      if (wasStarted) handlersRef.current.onEndTransient();
+      if (wasStarted) endDrag();
     };
 
     activeGestureRef.current = cancel;
@@ -1758,7 +1779,11 @@ export function Canvas({
     const cancel = () => {
       const wasStarted = started;
       cleanup();
-      if (wasStarted) handlersRef.current.onEndTransient();
+      // 容器拖拽缩放结束：先按新矩形落定成员（R4），再结束事务。
+      if (wasStarted) {
+        if (ref.kind === 'container') handlersRef.current.onSettleContainerResize(ref.id);
+        handlersRef.current.onEndTransient();
+      }
     };
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
@@ -1844,13 +1869,19 @@ export function Canvas({
       if (ev.pointerId !== pointerId) return;
       const wasStarted = started;
       cleanup();
-      if (wasStarted) handlersRef.current.onEndTransient();
+      if (wasStarted) {
+        if (ref.kind === 'container') handlersRef.current.onSettleContainerResize(ref.id);
+        handlersRef.current.onEndTransient();
+      }
     };
     const onCancel = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
       const wasStarted = started;
       cleanup();
-      if (wasStarted) handlersRef.current.onEndTransient();
+      if (wasStarted) {
+        if (ref.kind === 'container') handlersRef.current.onSettleContainerResize(ref.id);
+        handlersRef.current.onEndTransient();
+      }
     };
 
     activeGestureRef.current = cancel;
@@ -1893,10 +1924,16 @@ export function Canvas({
       if (activeGestureRef.current === cancel) activeGestureRef.current = null;
       setDraggingDecoration(false);
     };
+    // 文本框 / 形状拖动结束：按落定位置应用 R3；容器拖动不带成员落定（R5），沿用逐帧位移。
+    const endDrag = () => {
+      if (ref.kind === 'text-box') handlersRef.current.onSettleContainerMembership({ textBoxIds: [ref.id] });
+      else if (ref.kind === 'shape') handlersRef.current.onSettleContainerMembership({ shapeIds: [ref.id] });
+      handlersRef.current.onEndTransient();
+    };
     const cancel = () => {
       const wasStarted = started;
       cleanup();
-      if (wasStarted) handlersRef.current.onEndTransient();
+      if (wasStarted) endDrag();
     };
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
@@ -1956,13 +1993,13 @@ export function Canvas({
       if (ev.pointerId !== pointerId) return;
       const wasStarted = started;
       cleanup();
-      if (wasStarted) handlersRef.current.onEndTransient();
+      if (wasStarted) endDrag();
     };
     const onCancel = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
       const wasStarted = started;
       cleanup();
-      if (wasStarted) handlersRef.current.onEndTransient();
+      if (wasStarted) endDrag();
     };
 
     activeGestureRef.current = cancel;
@@ -2487,7 +2524,23 @@ export function Canvas({
                   }}
                   onBeginTransient={() => handlersRef.current.onBeginTransient()}
                   onMoveTable={(x: number, y: number) => handleTableMove(table.id, x, y)}
-                  onEndTransient={() => handlersRef.current.onEndTransient()}
+                  onEndTransient={() => {
+                    // 表格拖动结束：落定本次随拖的表格（选中含该表格则全部选中，否则仅该表格）
+                    // 与 handleTableMove 同时移动的当前选中且可见的卡片（R3），再结束事务。
+                    const currentSheet = sheetRef.current;
+                    const selectedTables = selectedTableIdsRef.current;
+                    const tableIds = selectedTables.includes(table.id)
+                      ? selectedTables
+                      : [table.id];
+                    const elements = selectionRef.current.filter(
+                      (ref) =>
+                        Boolean(currentSheet.positions[ref.type]?.[ref.name]) &&
+                        isTypeVisibleOnSheet(currentSheet, ref.type) &&
+                        isElementVisibleOnSheet(currentSheet, ref),
+                    );
+                    handlersRef.current.onSettleContainerMembership({ elements, tableIds });
+                    handlersRef.current.onEndTransient();
+                  }}
                   onChangeTable={(patch: TablePatch) => handlersRef.current.onChangeTable(table.id, patch)}
                   onDeleteTable={() => handlersRef.current.onDeleteTable(table.id)}
                   onChangeValue={(

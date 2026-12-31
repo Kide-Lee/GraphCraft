@@ -8,7 +8,8 @@
  * 覆盖：
  *  - createTextBox / updateTextBox / deleteTextBox 与 createContainer / updateContainer / deleteContainer；
  *  - createShape / updateShape / deleteShape：默认值、颜色校验、边框粗细与尺寸 clamp；
- *  - containerMembers：可见卡片 / 表格 / 文本框 / 形状的动态成员判定、边界含入、拖入拖出；
+ *  - containerMembers：可见卡片 / 表格 / 文本框 / 形状的显式成员读取（settleContainerMembership 落定）、
+ *    边界含入、拖入拖出；缺省 members 的旧容器仍回退几何判定；
  *  - exportProject：editor.sheets[] 携带装饰对象、业务 types 不含装饰对象、非空才写出；
  *  - serializeProject → parseProjectText 往返、旧工程缺省 []、解析脏数据宽容清洗；
  *  - reconcileEditor：缺省 / 非数组 / 重复 id / 越界与非法值的清洗补齐。
@@ -154,6 +155,14 @@ function buildScene() {
   state = addCard(state, sheetId, '物品', '铁', a.x + 100, a.y + 100);
   state = addCard(state, sheetId, '物品', '铜', 3000, 3000);
   state = addCard(state, sheetId, '物品', '银', a.x + 80, a.y + 80);
+  // 创建落定：新容器的成员为空数组，卡片创建后显式 settle 才会加入（银隐藏前落定，随后隐藏仍保留成员记录）。
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    elements: [
+      { type: '物品', name: '铁' },
+      { type: '物品', name: '铜' },
+      { type: '物品', name: '银' },
+    ],
+  });
   state = documentMod.setElementVisible(state, sheetId, { type: '物品', name: '银' }, false).state;
 
   const bTextBox = documentMod.createTextBox(state, sheetId, 1300, 150);
@@ -162,6 +171,10 @@ function buildScene() {
   const bShape = documentMod.createShape(state, sheetId, 'diamond', 1300, 250);
   state = bShape.state;
   const bShapeId = bShape.shapeId;
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    textBoxIds: [bTextBoxId],
+    shapeIds: [bShapeId],
+  });
 
   const outsideTable = documentMod.createTable(state, sheetId, '配方', 3000, 3000);
   state = outsideTable.state;
@@ -174,6 +187,7 @@ function buildScene() {
     typeOf(state, '物品'),
   );
   state = documentMod.moveTable(state, sheetId, insideTableId, cx - insideTableRect.w / 2, cy - insideTableRect.h / 2);
+  state = documentMod.settleContainerMembership(state, sheetId, { tableIds: [insideTableId] });
 
   const insideTextBox = documentMod.createTextBox(state, sheetId, a.x + 60, a.y + 60);
   state = insideTextBox.state;
@@ -185,6 +199,10 @@ function buildScene() {
   const insideShape = documentMod.createShape(state, sheetId, 'ellipse', a.x + 100, a.y + 140);
   state = insideShape.state;
   const insideShapeId = insideShape.shapeId;
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    textBoxIds: [insideTextBoxId],
+    shapeIds: [insideShapeId],
+  });
   const outsideShape = documentMod.createShape(state, sheetId, 'star', 3000, 3000);
   state = outsideShape.state;
   const outsideShapeId = outsideShape.shapeId;
@@ -265,6 +283,7 @@ check('createContainer：指定页指定位置创建，默认尺寸 / 空标题�
     y: 140,
     w: CONTAINER_SIZE.w,
     h: CONTAINER_SIZE.h,
+    members: [],
   });
   assert.equal(sheetById(state, secondId).containers.length, 0, '其它页不应出现新容器');
   assert.equal(sheetById(before, firstId).containers.length, 0, '不得修改传入快照');
@@ -423,6 +442,7 @@ check('updateContainer：改 title / x / y / w / h，标题规整截断，尺寸
     y: 42,
     w: 640,
     h: 520,
+    members: [],
   });
   assert.equal(containerOf(before, sheetId, id).title, '', '不得修改传入快照');
   assert.equal(containerOf(before, sheetId, id).x, 50);
@@ -716,17 +736,27 @@ check('containerMembers：不可见卡片、中心在外的对象、未知类型
   members = geometryMod.containerMembers(state.doc, sheet, scene.containerAId);
   assert.deepEqual(members.elements, [{ type: '物品', name: '铁' }]);
 
-  // 矩形与容器相交 10px，但中心在容器左边界之外 → 不算成员（按中心判定，不是矩形相交）
+  // 矩形与容器相交 10px，但中心在容器左边界之外 → 落定后仍不算成员（按中心判定，不是矩形相交）
   const size = cardSize(typeOf(state, '物品'));
   state = documentMod.moveElements(state, sheetId, [
     { type: '物品', name: '铜', x: a.x - size.w + 10, y: a.y + a.h / 2 - size.h / 2 },
   ]);
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    elements: [{ type: '物品', name: '铜' }],
+  });
   sheet = sheetById(state, sheetId);
   members = geometryMod.containerMembers(state.doc, sheet, scene.containerAId);
   assert.equal(members.elements.some((ref) => ref.name === '铜'), false, '矩形相交但中心在外不算成员');
 
-  // 枚举类型不存在的表格即使中心在容器内也不计入
+  // 枚举类型不存在的表格即使被写进显式成员也不计入（以 doc 中类型存在为准）
   const realTable = sheet.tables.find((table) => table.id === scene.insideTableId);
+  const ghostContainer = {
+    ...containerOf(state, sheetId, scene.containerAId),
+    members: [
+      ...containerOf(state, sheetId, scene.containerAId).members,
+      { kind: 'table', id: 'ghost-table' },
+    ],
+  };
   const ghostSheet = {
     ...sheet,
     tables: [
@@ -743,16 +773,22 @@ check('containerMembers：不可见卡片、中心在外的对象、未知类型
         hiddenRows: [],
       },
     ],
+    containers: sheet.containers.map((item) =>
+      item.id === scene.containerAId ? ghostContainer : item,
+    ),
   };
   members = geometryMod.containerMembers(state.doc, ghostSheet, scene.containerAId);
   assert.equal(members.tableIds.includes('ghost-table'), false, '枚举类型不存在的表格不计入');
   assert.deepEqual(members.tableIds, [scene.insideTableId]);
 
-  // 边界含入：形状中心精确落在容器右边界上 → 计入；再向右 0.5px → 不计
+  // 边界含入（R2 中心判定，落定后写入显式成员）：形状中心精确落在容器右边界上 → 计入；再向右 0.5px → 不计
   const insideShape = shapeOf(state, sheetId, scene.insideShapeId);
   state = documentMod.updateShape(state, sheetId, scene.insideShapeId, {
     x: a.x + a.w - insideShape.w / 2,
     y: a.y + a.h / 2 - insideShape.h / 2,
+  });
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    shapeIds: [scene.insideShapeId],
   });
   sheet = sheetById(state, sheetId);
   members = geometryMod.containerMembers(state.doc, sheet, scene.containerAId);
@@ -761,12 +797,15 @@ check('containerMembers：不可见卡片、中心在外的对象、未知类型
   state = documentMod.updateShape(state, sheetId, scene.insideShapeId, {
     x: a.x + a.w - insideShape.w / 2 + 0.5,
   });
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    shapeIds: [scene.insideShapeId],
+  });
   sheet = sheetById(state, sheetId);
   members = geometryMod.containerMembers(state.doc, sheet, scene.containerAId);
-  assert.equal(members.shapeIds.includes(scene.insideShapeId), false, '中心越过边界 0.5px 即不计入');
+  assert.equal(members.shapeIds.includes(scene.insideShapeId), false, '中心越过边界 0.5px 落定后即移出 A');
 });
 
-check('containerMembers：拖动卡片 / 文本框 / 形状 / 表格进出容器后成员随之变化', () => {
+check('containerMembers：拖动卡片 / 文本框 / 形状 / 表格进出容器并落定后显式成员随之变化', () => {
   const scene = buildScene();
   let state = scene.state;
   const sheetId = scene.sheetId;
@@ -774,7 +813,7 @@ check('containerMembers：拖动卡片 / 文本框 / 形状 / 表格进出容器
   const collect = (current) =>
     geometryMod.containerMembers(current.doc, sheetById(current, sheetId), scene.containerAId);
 
-  // 1) 卡片“铜”从容器外拖入 A（模拟 moveElements 更新位置）
+  // 1) 卡片“铜”从容器外拖入 A（模拟 moveElements 更新位置，再 settleContainerMembership 落定归属）
   const itemSize = cardSize(typeOf(state, '物品'));
   state = documentMod.moveElements(state, sheetId, [
     {
@@ -784,6 +823,9 @@ check('containerMembers：拖动卡片 / 文本框 / 形状 / 表格进出容器
       y: a.y + a.h / 2 - itemSize.h / 2,
     },
   ]);
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    elements: [{ type: '物品', name: '铜' }],
+  });
   let members = collect(state);
   assert.ok(
     members.elements.some((ref) => ref.type === '物品' && ref.name === '铜'),
@@ -792,27 +834,45 @@ check('containerMembers：拖动卡片 / 文本框 / 形状 / 表格进出容器
 
   // 卡片“铁”移出 A → 不再是成员
   state = documentMod.moveElements(state, sheetId, [{ type: '物品', name: '铁', x: 3000, y: 3000 }]);
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    elements: [{ type: '物品', name: '铁' }],
+  });
   members = collect(state);
   assert.equal(members.elements.some((ref) => ref.name === '铁'), false, '卡片移出后不应再是成员');
 
   // 2) 文本框移出 / 移回
   state = documentMod.updateTextBox(state, sheetId, scene.insideTextBoxId, { x: 5000, y: 5000 });
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    textBoxIds: [scene.insideTextBoxId],
+  });
   members = collect(state);
   assert.equal(members.textBoxIds.includes(scene.insideTextBoxId), false, '文本框移出后不应再是成员');
   state = documentMod.updateTextBox(state, sheetId, scene.insideTextBoxId, { x: a.x + 60, y: a.y + 60 });
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    textBoxIds: [scene.insideTextBoxId],
+  });
   members = collect(state);
   assert.ok(members.textBoxIds.includes(scene.insideTextBoxId), '文本框移回后应重新成为成员');
 
   // 3) 形状移出 / 移回
   state = documentMod.updateShape(state, sheetId, scene.insideShapeId, { x: 5000, y: 5000 });
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    shapeIds: [scene.insideShapeId],
+  });
   members = collect(state);
   assert.equal(members.shapeIds.includes(scene.insideShapeId), false, '形状移出后不应再是成员');
   state = documentMod.updateShape(state, sheetId, scene.insideShapeId, { x: a.x + 100, y: a.y + 140 });
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    shapeIds: [scene.insideShapeId],
+  });
   members = collect(state);
   assert.ok(members.shapeIds.includes(scene.insideShapeId), '形状移回后应重新成为成员');
 
   // 4) 表格移出 / 移回（上方移回容器中心）
   state = documentMod.moveTable(state, sheetId, scene.insideTableId, 5000, 5000);
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    tableIds: [scene.insideTableId],
+  });
   members = collect(state);
   assert.equal(members.tableIds.includes(scene.insideTableId), false, '表格移出后不应再是成员');
   const table = sheetById(state, sheetId).tables.find((item) => item.id === scene.insideTableId);
@@ -824,6 +884,9 @@ check('containerMembers：拖动卡片 / 文本框 / 形状 / 表格进出容器
     a.x + a.w / 2 - rect.w / 2,
     a.y + a.h / 2 - rect.h / 2,
   );
+  state = documentMod.settleContainerMembership(state, sheetId, {
+    tableIds: [scene.insideTableId],
+  });
   members = collect(state);
   assert.ok(members.tableIds.includes(scene.insideTableId), '表格移回后应重新成为成员');
 });
@@ -871,7 +934,7 @@ check('serialize：editor.sheets 输出 textBoxes / containers / shapes，业务
 
   // 每类对象的字段集合与约定一致（无多余字段）
   assert.deepEqual(Object.keys(sheetOut.textBoxes[0]).sort(), ['h', 'id', 'markdown', 'w', 'x', 'y']);
-  assert.deepEqual(Object.keys(sheetOut.containers[0]).sort(), ['h', 'id', 'title', 'w', 'x', 'y']);
+  assert.deepEqual(Object.keys(sheetOut.containers[0]).sort(), ['h', 'id', 'members', 'title', 'w', 'x', 'y']);
   assert.deepEqual(Object.keys(sheetOut.shapes[0]).sort(), [
     'fill',
     'h',
@@ -1708,10 +1771,10 @@ check('serialize ↔ parse：svg 与 collapsed 往返保留，旧形态 / 展开
 
   // 仅收起的容器写出 collapsed: true；其余容器不写 collapsed
   assert.equal(containerAOut.collapsed, true);
-  assert.deepEqual(Object.keys(containerAOut), ['id', 'title', 'x', 'y', 'w', 'h', 'collapsed']);
+  assert.deepEqual(Object.keys(containerAOut), ['id', 'title', 'x', 'y', 'w', 'h', 'members', 'collapsed']);
   for (const other of sheetOut.containers.filter((container) => container.id !== scene.containerAId)) {
     assert.equal('collapsed' in other, false, '展开 / 缺省容器不应写出 collapsed');
-    assert.deepEqual(Object.keys(other).sort(), ['h', 'id', 'title', 'w', 'x', 'y']);
+    assert.deepEqual(Object.keys(other).sort(), ['h', 'id', 'members', 'title', 'w', 'x', 'y']);
   }
 
   // 业务 types 仍不含装饰数据
@@ -2355,7 +2418,7 @@ check('lockAspect：serialize ↔ parse 往返保留（写在各自字段末尾�
   assert.equal(ctOut.collapsed, true);
   assert.deepEqual(
     Object.keys(ctOut),
-    ['id', 'title', 'x', 'y', 'w', 'h', 'collapsed', 'lockAspect'],
+    ['id', 'title', 'x', 'y', 'w', 'h', 'members', 'collapsed', 'lockAspect'],
     'lockAspect 追加在容器字段末尾（collapsed 之后）',
   );
   assert.equal(shOut.lockAspect, true);
@@ -2419,7 +2482,7 @@ check('lockAspect：serialize ↔ parse 往返保留（写在各自字段末尾�
   );
   assert.deepEqual(
     Object.keys(sheetOut2.containers.find((item) => item.id === scene.containerAId)),
-    ['id', 'title', 'x', 'y', 'w', 'h', 'collapsed'],
+    ['id', 'title', 'x', 'y', 'w', 'h', 'members', 'collapsed'],
     '取消锁定后容器保留 collapsed、不写 lockAspect',
   );
   assert.deepEqual(

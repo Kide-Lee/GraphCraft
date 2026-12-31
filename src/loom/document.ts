@@ -7,7 +7,9 @@
 
 import {
   LoomError,
+  containerMemberKey,
   elementRefKey,
+  isContainerMemberRef,
   isElementVisibleOnSheet,
   isTypeVisibleOnSheet,
   sameElementRef,
@@ -17,6 +19,7 @@ import {
   type ArrowAnchors,
   type ArraySpec,
   type CardStyle,
+  type ContainerMemberRef,
   type ContainerPatch,
   type ContainerState,
   type DecimalSpec,
@@ -136,10 +139,20 @@ import {
   TEXT_BOX_LIMITS,
   TEXT_BOX_SIZE,
   clampAnchorToRect,
+  centerInsideRect,
+  cleanContainerMembers,
+  containerAssignableMembers,
+  containerMemberAssignableRect,
+  containerMemberExists,
+  containerMemberParticipates,
+  containerMemberRect,
+  containerOwnerForRect,
+  dedupeContainerMembers,
   docReferenceArrowEndpoints,
   elementRect,
   isShapeKind,
   isValidShapeColor,
+  migrateLegacyContainerMembers,
   normalizeArrowAnchors,
   sameArrowAnchors,
   type ReferenceArrowEndpoints,
@@ -866,6 +879,24 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
       }
       return changed ? { ...table, rowOrder, hiddenRows, ...(rowHeights ? { rowHeights } : {}) } : table;
     });
+    // 元素重命名：容器显式成员里的 element 引用同步迁移 name，不能等 reconcile 按不存在清理。
+    let containersChanged = false;
+    const nextContainers = Array.isArray(sheet.containers)
+      ? sheet.containers.map((container) => {
+          if (!container || !Array.isArray(container.members)) return container;
+          let memberChanged = false;
+          const members = container.members.map((member) => {
+            if (member.kind === 'element' && member.type === typeName && member.name === from) {
+              memberChanged = true;
+              return { ...member, name: nextName };
+            }
+            return member;
+          });
+          if (!memberChanged) return container;
+          containersChanged = true;
+          return { ...container, members };
+        })
+      : sheet.containers;
     let nextArrowAnchors = sheet.arrowAnchors;
     if (sheet.arrowAnchors) {
       let mapId = mapArrowId;
@@ -879,6 +910,7 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
               : { ...sheet.visible, [typeName]: nextVisibleNames },
           positions: nextPositions,
           tables: nextTables,
+          containers: nextContainers,
         };
         const proxyMap = collapsedProxyAnchorIdMap(
           state.doc,
@@ -897,6 +929,7 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
       nextVisibleNames === visibleNames &&
       nextPositions === sheet.positions &&
       nextTables === sheet.tables &&
+      !containersChanged &&
       nextArrowAnchors === sheet.arrowAnchors
     ) {
       return sheet;
@@ -906,6 +939,7 @@ export function renameElement(state: EditorSnapshot, typeName: string, from: str
       visible: nextVisibleNames === visibleNames ? sheet.visible : { ...sheet.visible, [typeName]: nextVisibleNames },
       positions: nextPositions,
       tables: nextTables,
+      ...(containersChanged ? { containers: nextContainers } : {}),
       ...(nextArrowAnchors !== sheet.arrowAnchors ? { arrowAnchors: nextArrowAnchors } : {}),
     };
   });
@@ -2534,6 +2568,24 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
         ...(columnWidths ? { columnWidths } : {}),
       };
     });
+    // 类型重命名：容器显式成员的 element.type 同步迁移，不能等 reconcile 按不存在清理。
+    let containersChanged = false;
+    const nextContainers = Array.isArray(sheet.containers)
+      ? sheet.containers.map((container) => {
+          if (!container || !Array.isArray(container.members)) return container;
+          let memberChanged = false;
+          const members = container.members.map((member) => {
+            if (member.kind === 'element' && member.type === typeName && nextName !== typeName) {
+              memberChanged = true;
+              return { ...member, type: nextName };
+            }
+            return member;
+          });
+          if (!memberChanged) return container;
+          containersChanged = true;
+          return { ...container, members };
+        })
+      : sheet.containers;
     let arrowAnchors = sheet.arrowAnchors;
     if (mapTypeArrowId && sheet.arrowAnchors) {
       let mapId = mapTypeArrowId;
@@ -2545,6 +2597,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
           visible,
           positions,
           tables,
+          containers: nextContainers,
         };
         const proxyMap = collapsedProxyAnchorIdMap(
           state.doc,
@@ -2564,6 +2617,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
       visible === sheet.visible &&
       positions === sheet.positions &&
       tables === sheet.tables &&
+      !containersChanged &&
       arrowAnchors === sheet.arrowAnchors
     ) {
       return sheet;
@@ -2574,6 +2628,7 @@ export function updateEnumType(state: EditorSnapshot, typeName: string, meta: En
       visible,
       positions,
       tables,
+      ...(containersChanged ? { containers: nextContainers } : {}),
       ...(arrowAnchors !== sheet.arrowAnchors ? { arrowAnchors } : {}),
     };
   });
@@ -3488,13 +3543,47 @@ export function updateTable(state: EditorSnapshot, sheetId: string, tableId: str
   });
 }
 
+/** 从所有容器的显式成员里移除满足条件的引用；未变化的容器 / 数组复用原引用。 */
+function withoutContainerMembers(
+  containers: ContainerState[],
+  predicate: (member: ContainerMemberRef) => boolean,
+): ContainerState[] {
+  let changed = false;
+  const next = containers.map((container) => {
+    if (!container || !Array.isArray(container.members)) return container;
+    let listChanged = false;
+    const members = container.members.filter((member) => {
+      if (!isContainerMemberRef(member)) return true;
+      if (predicate(member)) {
+        listChanged = true;
+        return false;
+      }
+      return true;
+    });
+    if (!listChanged) return container;
+    changed = true;
+    return { ...container, members };
+  });
+  return changed ? next : containers;
+}
+
 export function deleteTable(state: EditorSnapshot, sheetId: string, tableId: string): EditorSnapshot {
   requireSheet(state, sheetId);
   if (!requireSheet(state, sheetId).tables.some((table) => table.id === tableId)) {
     throw new LoomError('表格不存在');
   }
   return updateSheet(state, sheetId, (sheet) => {
-    return { ...sheet, tables: sheet.tables.filter((table) => table.id !== tableId) };
+    // 成员引用随对象删除一起清理（不能等 reconcile：deleteTable 不触发 reconcile）。
+    const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+    const nextContainers = withoutContainerMembers(
+      containers,
+      (member) => member.kind === 'table' && member.id === tableId,
+    );
+    return {
+      ...sheet,
+      tables: sheet.tables.filter((table) => table.id !== tableId),
+      ...(nextContainers !== containers ? { containers: nextContainers } : {}),
+    };
   });
 }
 
@@ -3573,9 +3662,50 @@ export function normalizeTextBoxes(raw: unknown): TextBoxState[] {
 }
 
 /**
+ * 清洗 members 字段：保留 undefined（旧文档）与 []（显式空）的区别；
+ * 数组只保留合法引用（kind 合法、字符串非空），去重并保持原顺序，去掉多余字段；
+ * 非数组按缺省（undefined）处理。clean 表示原数组无需重建。
+ */
+function normalizeContainerMemberList(raw: unknown): {
+  members: ContainerMemberRef[] | undefined;
+  clean: boolean;
+} {
+  if (raw === undefined) return { members: undefined, clean: true };
+  if (!Array.isArray(raw)) return { members: undefined, clean: false };
+  const out: ContainerMemberRef[] = [];
+  const seen = new Set<string>();
+  let clean = true;
+  for (const entry of raw as unknown[]) {
+    if (!isContainerMemberRef(entry)) {
+      clean = false;
+      continue;
+    }
+    const keys = Object.keys(entry);
+    let member: ContainerMemberRef;
+    if (entry.kind === 'element') {
+      if (keys.length !== 3) clean = false;
+      member = { kind: 'element', type: entry.type, name: entry.name };
+    } else {
+      if (keys.length !== 2) clean = false;
+      member = { kind: entry.kind, id: entry.id };
+    }
+    const key = containerMemberKey(member);
+    if (seen.has(key)) {
+      clean = false;
+      continue;
+    }
+    seen.add(key);
+    out.push(member);
+  }
+  if (out.length !== raw.length) clean = false;
+  return { members: out, clean };
+}
+
+/**
  * 清洗容器列表（规则同 normalizeTextBoxes）：title 经 sanitizeContainerTitle 规整；
  * id 缺失 / 重复 → uid('ct')；collapsed 仅在严格为 true 时保留（false / 缺省 / 非 boolean 视为展开）。
  * lockAspect 同样仅在严格为 true 时保留（false / 缺省 / 非 boolean 视为不锁定并丢弃该字段）。
+ * members：保留 undefined（旧文档，待迁移）与 []（显式空）的区别；结构清洗见 normalizeContainerMemberList。
  */
 export function normalizeContainers(raw: unknown): ContainerState[] {
   if (!Array.isArray(raw)) return [];
@@ -3597,6 +3727,13 @@ export function normalizeContainers(raw: unknown): ContainerState[] {
     const collapsedClean = collapsed ? item.collapsed === true : item.collapsed === undefined;
     const lockAspect = item.lockAspect === true;
     const lockAspectClean = lockAspect || item.lockAspect === undefined;
+    const rawMembers = (item as { members?: unknown }).members;
+    const normalizedMembers = normalizeContainerMemberList(rawMembers);
+    const membersClean = normalizedMembers.clean;
+    let members: ContainerMemberRef[] | undefined;
+    if (normalizedMembers.members !== undefined) {
+      members = membersClean ? (rawMembers as ContainerMemberRef[]) : normalizedMembers.members;
+    }
     if (
       id === item.id &&
       x === item.x &&
@@ -3605,7 +3742,8 @@ export function normalizeContainers(raw: unknown): ContainerState[] {
       h === item.h &&
       title === item.title &&
       collapsedClean &&
-      lockAspectClean
+      lockAspectClean &&
+      membersClean
     ) {
       result.push(item as unknown as ContainerState);
       continue;
@@ -3617,6 +3755,7 @@ export function normalizeContainers(raw: unknown): ContainerState[] {
       y,
       w,
       h,
+      ...(members !== undefined ? { members } : {}),
       ...(collapsed ? { collapsed: true } : {}),
       ...(lockAspect ? { lockAspect: true } : {}),
     });
@@ -3780,11 +3919,20 @@ export function deleteTextBox(state: EditorSnapshot, sheetId: string, textBoxId:
   return updateSheet(state, sheetId, (sheet) => {
     const textBoxes = Array.isArray(sheet.textBoxes) ? sheet.textBoxes : [];
     if (!textBoxes.some((item) => item.id === textBoxId)) return sheet;
-    return { ...sheet, textBoxes: textBoxes.filter((item) => item.id !== textBoxId) };
+    const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+    const nextContainers = withoutContainerMembers(
+      containers,
+      (member) => member.kind === 'text-box' && member.id === textBoxId,
+    );
+    return {
+      ...sheet,
+      textBoxes: textBoxes.filter((item) => item.id !== textBoxId),
+      ...(nextContainers !== containers ? { containers: nextContainers } : {}),
+    };
   });
 }
 
-/** 在指定页指定位置创建容器：默认尺寸、空标题（空标题不渲染标题栏）。 */
+/** 在指定页指定位置创建容器：默认尺寸、空标题（空标题不渲染标题栏）；新容器写显式空成员，不自动吸卡片。 */
 export function createContainer(
   state: EditorSnapshot,
   sheetId: string,
@@ -3799,6 +3947,7 @@ export function createContainer(
     y: finiteNumber(y) ?? 0,
     w: CONTAINER_SIZE.w,
     h: CONTAINER_SIZE.h,
+    members: [],
   };
   const nextState = updateSheet(state, sheetId, (sheet) => {
     const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
@@ -3883,6 +4032,300 @@ export function deleteContainer(state: EditorSnapshot, sheetId: string, containe
     const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
     if (!containers.some((item) => item.id === containerId)) return sheet;
     return { ...sheet, containers: containers.filter((item) => item.id !== containerId) };
+  });
+}
+
+/* ── 容器成员归属（显式 members，事件驱动更新） ───────────── */
+
+/** 本次落定 / 归属判定的对象集合；只影响这里列出的对象。 */
+export interface ContainerMemberTargets {
+  elements?: ElementRef[];
+  tableIds?: string[];
+  textBoxIds?: string[];
+  shapeIds?: string[];
+}
+
+/** 把 targets 规范化为去重后的成员引用列表（顺序：elements → tables → 文本框 → 形状）。 */
+function collectContainerMemberTargets(
+  targets: ContainerMemberTargets | null | undefined,
+): ContainerMemberRef[] {
+  const out: ContainerMemberRef[] = [];
+  const seen = new Set<string>();
+  const push = (member: ContainerMemberRef): void => {
+    if (!isContainerMemberRef(member)) return;
+    const key = containerMemberKey(member);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(member);
+  };
+  const raw: ContainerMemberTargets = targets && typeof targets === 'object' ? targets : {};
+  if (Array.isArray(raw.elements)) {
+    for (const ref of raw.elements) {
+      if (!ref || typeof ref.type !== 'string' || typeof ref.name !== 'string') continue;
+      push({ kind: 'element', type: ref.type, name: ref.name });
+    }
+  }
+  if (Array.isArray(raw.tableIds)) {
+    for (const id of raw.tableIds) {
+      if (typeof id === 'string' && id.length > 0) push({ kind: 'table', id });
+    }
+  }
+  if (Array.isArray(raw.textBoxIds)) {
+    for (const id of raw.textBoxIds) {
+      if (typeof id === 'string' && id.length > 0) push({ kind: 'text-box', id });
+    }
+  }
+  if (Array.isArray(raw.shapeIds)) {
+    for (const id of raw.shapeIds) {
+      if (typeof id === 'string' && id.length > 0) push({ kind: 'shape', id });
+    }
+  }
+  return out;
+}
+
+/**
+ * 把一个成员引用重新归属到 ownerId（null = 无主）：从其它容器移除，加入 owner（已存在则保持原位置）。
+ * 只重建发生变化的容器对象；没有任何变化时返回原 containers 数组引用。
+ */
+function reassignContainerMember(
+  containers: ContainerState[],
+  member: ContainerMemberRef,
+  ownerId: string | null,
+): ContainerState[] {
+  const key = containerMemberKey(member);
+  let changed = false;
+  const next = containers.map((container) => {
+    if (!container) return container;
+    const current = Array.isArray(container.members) ? container.members : [];
+    const has = current.some((item) => isContainerMemberRef(item) && containerMemberKey(item) === key);
+    if (container.id === ownerId) {
+      if (has) return container;
+      changed = true;
+      return { ...container, members: [...current, member] };
+    }
+    if (!has) return container;
+    changed = true;
+    return {
+      ...container,
+      members: current.filter((item) => !(isContainerMemberRef(item) && containerMemberKey(item) === key)),
+    };
+  });
+  return changed ? next : containers;
+}
+
+/**
+ * R3：对象位置落定（拖动结束 / 创建 / 粘贴）→ 对 targets 重新确定归属（排他，R2）。
+ * 旧容器移除、新容器加入、无归属只移除；不影响其它对象的成员关系。
+ * 旧文档容器（members 缺省）先按 R2 一次性迁移为显式成员。
+ * 无任何实际变化时返回原 state 引用；targets 为空时直接返回原 state。
+ */
+export function settleContainerMembership(
+  state: EditorSnapshot,
+  sheetId: string,
+  targets: ContainerMemberTargets,
+): EditorSnapshot {
+  requireSheet(state, sheetId);
+  const members = collectContainerMemberTargets(targets);
+  if (members.length === 0) return state;
+  return updateSheet(state, sheetId, (rawSheet) => {
+    const sheet = migrateLegacyContainerMembers(state.doc, rawSheet);
+    let containers = sheet.containers;
+    for (const member of members) {
+      const rect = containerMemberAssignableRect(state.doc, sheet, member);
+      const owner = rect ? containerOwnerForRect(sheet, rect) : null;
+      containers = reassignContainerMember(containers, member, owner ? owner.id : null);
+    }
+    if (containers === sheet.containers) return sheet;
+    return { ...sheet, containers };
+  });
+}
+
+/**
+ * R4：容器尺寸变化落定 → 退出 + 纳入无主（不夺取）。
+ * - 退出：该容器 members 中「可参与判定（当前页可见 / 类型存在）」且中心不再落入新数据矩形的
+ *   对象移除，再按 R2 重新判定归属；隐藏 / 不可见的成员即使中心落出缩小后的新矩形也保留成员资格
+ *   （成员资格不随收起、隐藏、几何位置自动变化）；
+ * - 纳入：当前没有任何容器归属、中心落入新矩形的可见对象加入该容器；
+ * - 已有归属其它容器的对象不动；成员仍在新矩形内则保持。
+ * 旧文档容器先迁移为显式成员。无任何实际变化时返回原 state 引用。
+ */
+export function settleContainerResize(
+  state: EditorSnapshot,
+  sheetId: string,
+  containerId: string,
+): EditorSnapshot {
+  requireSheet(state, sheetId);
+  return updateSheet(state, sheetId, (rawSheet) => {
+    const rawContainers = Array.isArray(rawSheet.containers) ? rawSheet.containers : [];
+    if (!rawContainers.some((container) => container && container.id === containerId)) return rawSheet;
+    const sheet = migrateLegacyContainerMembers(state.doc, rawSheet);
+    let containers = sheet.containers;
+    const targetIndex = containers.findIndex((container) => container && container.id === containerId);
+    if (targetIndex < 0) return rawSheet;
+    const target = containers[targetIndex];
+    const area: Rect = { x: target.x, y: target.y, w: target.w, h: target.h };
+    const currentMembers = Array.isArray(target.members) ? target.members : [];
+    const kept: ContainerMemberRef[] = [];
+    const exits: ContainerMemberRef[] = [];
+    for (const member of currentMembers) {
+      if (!isContainerMemberRef(member)) continue;
+      // 不可参与判定分两种：隐藏 / 暂不可见的成员保留成员资格（重新可见后仍是成员）；
+      // 对象 / 类型已不存在的失效引用移除（未经 reconcile 的损坏快照也在此清理，不保留）。
+      if (!containerMemberParticipates(state.doc, sheet, member)) {
+        if (!containerMemberExists(state.doc, sheet, member)) continue;
+        kept.push(member);
+        continue;
+      }
+      const rect = containerMemberRect(state.doc, sheet, member);
+      // 可参与但没有坐标时无法证明中心在外：同样保留，不因缺乏坐标被误删。
+      if (!rect || centerInsideRect(rect, area)) kept.push(member);
+      else exits.push(member);
+    }
+    if (kept.length !== currentMembers.length) {
+      const updated = containers.slice();
+      updated[targetIndex] = { ...target, members: kept };
+      containers = updated;
+    }
+    for (const member of exits) {
+      const rect = containerMemberAssignableRect(state.doc, sheet, member);
+      const owner = rect ? containerOwnerForRect(sheet, rect) : null;
+      containers = reassignContainerMember(
+        containers,
+        member,
+        owner && owner.id !== target.id ? owner.id : null,
+      );
+    }
+    const owned = new Set<string>();
+    for (const container of containers) {
+      if (!container || !Array.isArray(container.members)) continue;
+      for (const member of container.members) {
+        if (isContainerMemberRef(member)) owned.add(containerMemberKey(member));
+      }
+    }
+    for (const member of containerAssignableMembers(state.doc, sheet)) {
+      const key = containerMemberKey(member);
+      if (owned.has(key)) continue;
+      const rect = containerMemberAssignableRect(state.doc, sheet, member);
+      if (!rect || !centerInsideRect(rect, area)) continue;
+      const updated = containers.slice();
+      const current = updated[targetIndex];
+      updated[targetIndex] = {
+        ...current,
+        members: [...(Array.isArray(current.members) ? current.members : []), member],
+      };
+      containers = updated;
+      owned.add(key);
+    }
+    if (containers === sheet.containers) return sheet;
+    return { ...sheet, containers };
+  });
+}
+
+/**
+ * R5：容器位置变化 → 容器与它的显式成员整体平移 (dx, dy)，不重新判定归属（不吸沿途对象）。
+ * 右栏检查器改 x/y、容器拖动落定均可调用；未知容器 / dx、dy 非有限 / 位移为 0 时返回原 state。
+ * 旧文档容器先迁移为显式成员（有实际位移时）。
+ */
+export function moveContainerWithMembers(
+  state: EditorSnapshot,
+  sheetId: string,
+  containerId: string,
+  dx: number,
+  dy: number,
+): EditorSnapshot {
+  requireSheet(state, sheetId);
+  const deltaX = finiteNumber(dx);
+  const deltaY = finiteNumber(dy);
+  if (deltaX === undefined || deltaY === undefined || (deltaX === 0 && deltaY === 0)) return state;
+  return updateSheet(state, sheetId, (rawSheet) => {
+    const rawContainers = Array.isArray(rawSheet.containers) ? rawSheet.containers : [];
+    if (!rawContainers.some((container) => container && container.id === containerId)) return rawSheet;
+    const sheet = migrateLegacyContainerMembers(state.doc, rawSheet);
+    const containers = sheet.containers.slice();
+    const index = containers.findIndex((container) => container && container.id === containerId);
+    if (index < 0) return rawSheet;
+    const container = containers[index];
+    containers[index] = { ...container, x: container.x + deltaX, y: container.y + deltaY };
+
+    let positions = sheet.positions;
+    let positionsChanged = false;
+    let tables = sheet.tables;
+    let tablesChanged = false;
+    let textBoxes = sheet.textBoxes;
+    let textBoxesChanged = false;
+    let shapes = sheet.shapes;
+    let shapesChanged = false;
+    const seen = new Set<string>();
+    for (const member of Array.isArray(container.members) ? container.members : []) {
+      if (!isContainerMemberRef(member)) continue;
+      const key = containerMemberKey(member);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (member.kind === 'element') {
+        const type = getType(state.doc, member.type);
+        if (!type || !hasOwnKey(type.elements, member.name)) continue;
+        const byName = positions[member.type];
+        if (!byName || !hasOwnKey(byName, member.name)) continue;
+        const point = byName[member.name];
+        if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+        if (!positionsChanged) {
+          positions = { ...positions };
+          positionsChanged = true;
+        }
+        positions[member.type] = {
+          ...positions[member.type],
+          [member.name]: { x: point.x + deltaX, y: point.y + deltaY },
+        };
+        continue;
+      }
+      if (member.kind === 'table') {
+        const tableIndex = (Array.isArray(tables) ? tables : []).findIndex(
+          (item) => item && item.id === member.id,
+        );
+        if (tableIndex < 0) continue;
+        const table = tables[tableIndex];
+        if (!Number.isFinite(table.x) || !Number.isFinite(table.y)) continue;
+        if (!tablesChanged) {
+          tables = tables.slice();
+          tablesChanged = true;
+        }
+        tables[tableIndex] = { ...table, x: table.x + deltaX, y: table.y + deltaY };
+        continue;
+      }
+      if (member.kind === 'text-box') {
+        const boxIndex = (Array.isArray(textBoxes) ? textBoxes : []).findIndex(
+          (item) => item && item.id === member.id,
+        );
+        if (boxIndex < 0) continue;
+        const textBox = textBoxes[boxIndex];
+        if (!Number.isFinite(textBox.x) || !Number.isFinite(textBox.y)) continue;
+        if (!textBoxesChanged) {
+          textBoxes = textBoxes.slice();
+          textBoxesChanged = true;
+        }
+        textBoxes[boxIndex] = { ...textBox, x: textBox.x + deltaX, y: textBox.y + deltaY };
+        continue;
+      }
+      const shapeIndex = (Array.isArray(shapes) ? shapes : []).findIndex(
+        (item) => item && item.id === member.id,
+      );
+      if (shapeIndex < 0) continue;
+      const shape = shapes[shapeIndex];
+      if (!Number.isFinite(shape.x) || !Number.isFinite(shape.y)) continue;
+      if (!shapesChanged) {
+        shapes = shapes.slice();
+        shapesChanged = true;
+      }
+      shapes[shapeIndex] = { ...shape, x: shape.x + deltaX, y: shape.y + deltaY };
+    }
+    return {
+      ...sheet,
+      containers,
+      ...(positionsChanged ? { positions } : {}),
+      ...(tablesChanged ? { tables } : {}),
+      ...(textBoxesChanged ? { textBoxes } : {}),
+      ...(shapesChanged ? { shapes } : {}),
+    };
   });
 }
 
@@ -4044,7 +4487,16 @@ export function deleteShape(state: EditorSnapshot, sheetId: string, shapeId: str
   return updateSheet(state, sheetId, (sheet) => {
     const shapes = Array.isArray(sheet.shapes) ? sheet.shapes : [];
     if (!shapes.some((item) => item.id === shapeId)) return sheet;
-    return { ...sheet, shapes: shapes.filter((item) => item.id !== shapeId) };
+    const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+    const nextContainers = withoutContainerMembers(
+      containers,
+      (member) => member.kind === 'shape' && member.id === shapeId,
+    );
+    return {
+      ...sheet,
+      shapes: shapes.filter((item) => item.id !== shapeId),
+      ...(nextContainers !== containers ? { containers: nextContainers } : {}),
+    };
   });
 }
 
@@ -5697,10 +6149,10 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
     // 装饰对象先归一化：临时 sheet 供代理箭头投影（收起容器端点矩形）与锚点夹紧共用，
     // 最终 sheet 复用同一批归一化结果。
     const textBoxes = normalizeTextBoxes(raw.textBoxes);
-    const containers = normalizeContainers(raw.containers);
+    const normalizedContainers = normalizeContainers(raw.containers);
     const shapes = normalizeShapes(raw.shapes);
     // 临时 sheet 仅用于按当前位置夹紧锚点与代理箭头投影。
-    const provisionalSheet: SheetMeta = {
+    let provisionalSheet: SheetMeta = {
       id,
       name,
       hiddenTypes,
@@ -5708,9 +6160,21 @@ export function reconcileEditor(state: EditorSnapshot): EditorSnapshot {
       positions,
       tables,
       textBoxes,
-      containers,
+      containers: normalizedContainers,
       shapes,
     };
+    // 容器显式成员迁移（旧文档 members 缺省）、失效引用清洗与跨容器排他去重必须发生在
+    // 代理箭头投影 / 保留集计算之前：它们都通过 containerMembers 读取成员。
+    const migratedContainers = migrateLegacyContainerMembers(doc, provisionalSheet).containers;
+    const cleanedSheet: SheetMeta = { ...provisionalSheet, containers: migratedContainers };
+    const cleanedContainers = cleanContainerMembers(doc, cleanedSheet);
+    // 损坏数据防御：同一对象被多个显式容器声明时按 R2 归面积最小者（并列先出现者）。
+    const dedupedContainers = dedupeContainerMembers({ ...cleanedSheet, containers: cleanedContainers });
+    const containers =
+      dedupedContainers === cleanedContainers ? cleanedContainers : dedupedContainers;
+    if (containers !== normalizedContainers) {
+      provisionalSheet = { ...provisionalSheet, containers };
+    }
     const rawArrowAnchors = (raw as { arrowAnchors?: unknown }).arrowAnchors;
     // 代理箭头 id 带固定前缀；即使当前展开 / 尚未投影也保留形状合法的代理锚点，
     // 避免展开期间或重开工程后丢失自定义出入点。

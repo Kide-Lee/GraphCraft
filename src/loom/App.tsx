@@ -62,6 +62,7 @@ import {
   duplicateElements,
   isVisibleOnSheet,
   listReferenceWrites,
+  moveContainerWithMembers,
   moveArrowAnchor,
   moveElements,
   moveTable,
@@ -78,12 +79,14 @@ import {
   setElementLabelValue,
   setFieldValue,
   setTypeVisible,
+  settleContainerResize,
   updateLocalization,
   updateEnumType,
   updateContainer,
   updateShape,
   updateTable,
   updateTextBox,
+  type ContainerMemberTargets,
 } from './document';
 import { createBlankProject, parseProjectText, serializeProject } from './serialize';
 import { commitInspectorFieldValue } from './inspectorWrite';
@@ -112,6 +115,7 @@ import { dirnamePath, normalizePath } from './paths';
 import { desktopGateway, optionalDesktopGateway } from '../application/ports/desktopGateway';
 import { createCliHost } from '../application/cliHost';
 import { validateSnapshot } from '../application/commands';
+import { settleMembershipOnSheet } from '../application/commands/containerMembership';
 import { projectRev } from '../application/commands/rev';
 import {
   RESOURCE_NONE_KEY,
@@ -541,6 +545,42 @@ export default function App({
     editor.setTransient(next);
   }
 
+  /* ── 容器成员落定（R3 / R4） ─────────────────────────────── */
+  /**
+   * 在给定快照上做 R3 归属落定。只保留当前页可参与判定的卡片目标：
+   * 隐藏卡片 / 隐藏类型的卡片不进入 targets（隐藏不改变成员关系，成员引用保留）。
+   */
+  function settleMembershipIn(
+    snap: EditorSnapshot,
+    sheetId: string,
+    targets: ContainerMemberTargets,
+  ): EditorSnapshot {
+    // 共享辅助与命令层使用同一过滤语义（隐藏卡片 / 隐藏类型的卡片不参与落定）。
+    return settleMembershipOnSheet(snap, sheetFor(snap, sheetId).id, targets);
+  }
+
+  /** 拖拽落定（Canvas 手势结束、onEndTransient 之前）：瞬态写入，由随后 endTransient 合并为一次撤销。 */
+  function handleSettleContainerMembership(targets: ContainerMemberTargets): void {
+    const prev = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      setSnapshotTransient(settleMembershipIn(prev, activeId, targets));
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
+  /** 容器拖拽缩放落定（R4；Canvas onEndTransient 之前）：瞬态写入，随 endTransient 合并为一次撤销。 */
+  function handleSettleContainerResize(containerId: string): void {
+    const prev = snapshotRef.current;
+    const activeId = currentActiveSheetId();
+    try {
+      setSnapshotTransient(settleContainerResize(prev, activeId, containerId));
+    } catch (error) {
+      showToast(errorMessage(error), { tone: 'error' });
+    }
+  }
+
   function undo(): void {
       runtime.ctx.graphcraftHistory.undo();
   }
@@ -646,6 +686,7 @@ export default function App({
       ? { x: nearRect.x + nearRect.w + 40, y: nearRect.y + 16 }
       : activeAreaCenterWorld(working, sheetId, rightPanelOpenNow());
     const occupied = occupiedRects(working.doc, sheetFor(working, sheetId));
+    const shown: ElementRef[] = [];
     for (const ref of refs) {
       const type = getType(working.doc, ref.type);
       if (!type) continue;
@@ -655,8 +696,10 @@ export default function App({
       const pos = findFreePosition(occupied, desiredBase, size.w, size.h);
       working = setElementVisible(working, sheetId, ref, true, pos).state;
       occupied.push({ ...pos, w: size.w, h: size.h });
+      shown.push(ref);
     }
-    return working;
+    // 显示并确定位置属于对象位置落定（R3），与本次显示合并进同一次提交。
+    return shown.length ? settleMembershipIn(working, sheetId, { elements: shown }) : working;
   }
 
   /* ── 通用变异执行器 ──────────────────────────────────────── */
@@ -1645,7 +1688,11 @@ export default function App({
     );
     // 行级眼睛只切换元素自身的显示标记；类型仍隐藏时延迟到类型显示后生效
     // （Sidebar 在类型隐藏时用专门的 tooltip/aria 说明，不误报当前已可见）。
-    runMutation((prev) => setElementVisible(prev, activeId, ref, true, position).state);
+    runMutation((prev) => {
+      const shown = setElementVisible(prev, activeId, ref, true, position).state;
+      // 显示并确定位置：按落定位置重新确定归属（R3），与显示同一次提交。
+      return settleMembershipIn(shown, activeId, { elements: [ref] });
+    });
   }
 
   /**
@@ -1702,7 +1749,11 @@ export default function App({
         return;
       }
     }
-    if (working !== snap) commitSnapshot(working);
+    if (working !== snap) {
+      // 显示并确定位置属于位置落定（R3）。
+      working = settleMembershipIn(working, activeId, { elements: [ref] });
+      commitSnapshot(working);
+    }
     selectAndCenterElement(ref, working);
   }
 
@@ -1762,6 +1813,7 @@ export default function App({
     let working = snapshotRef.current;
     const activeId = currentActiveSheetId();
     let changed = false;
+    const revealed: ElementRef[] = [];
     for (const target of targets) {
       const type = getType(working.doc, target.type);
       if (!type || !Object.prototype.hasOwnProperty.call(type.elements, target.name)) continue;
@@ -1776,9 +1828,14 @@ export default function App({
         );
         working = setElementVisible(working, activeId, target, true, position).state;
         changed = true;
+        revealed.push(target);
       }
     }
-    if (changed) commitSnapshot(working);
+    if (changed) {
+      // 批量显示并确定位置：这些卡片按新位置落定归属（R3）。
+      working = settleMembershipIn(working, activeId, { elements: revealed });
+      commitSnapshot(working);
+    }
   }
 
   /** 选中连线后按 Delete：只移除这条连线对应的字段引用值，不删除卡片。 */
@@ -1966,8 +2023,12 @@ export default function App({
     };
     try {
       const result = duplicateElements(snap, activeId, valid, place);
-      commitSnapshot(result.state);
       const created = result.created ?? [];
+      // 粘贴的新卡片按落定位置应用 R3，与创建合并进同一次提交。
+      const next = created.length
+        ? settleMembershipIn(result.state, activeId, { elements: created })
+        : result.state;
+      commitSnapshot(next);
       if (created.length) replaceSelection(created, []);
       return created.length > 0;
     } catch (error) {
@@ -2035,7 +2096,14 @@ export default function App({
 
   function handleChangeTable(tableId: string, patch: TablePatch): void {
     const activeId = currentActiveSheetId();
-    runMutation((prev) => updateTable(prev, activeId, tableId, patch), {
+    runMutation((prev) => {
+      const next = updateTable(prev, activeId, tableId, patch);
+      // 只有表格实际位置发生变化才落定归属（R3）；同值 / NaN patch 与纯列序、行序、列宽改动不触发。
+      const before = sheetFor(prev, activeId).tables.find((table) => table.id === tableId);
+      const after = sheetFor(next, activeId).tables.find((table) => table.id === tableId);
+      const moved = Boolean(before && after && (after.x !== before.x || after.y !== before.y));
+      return moved ? settleMembershipIn(next, activeId, { tableIds: [tableId] }) : next;
+    }, {
       historyKey: `table:${tableId}`,
     });
   }
@@ -2072,7 +2140,8 @@ export default function App({
         x: Math.round(world.x),
         y: Math.round(world.y),
       }).state;
-      commitSnapshot(next);
+      // 新卡片按落定位置应用 R3，与创建合并进同一次提交。
+      commitSnapshot(settleMembershipIn(next, activeId, { elements: [ref] }));
       replaceSelection([ref], []);
     } catch (error) {
       showToast(errorMessage(error), { tone: 'error' });
@@ -2119,6 +2188,8 @@ export default function App({
       let next = setElementVisible(created.state, activeId, ref, true, pos).state;
       const picked = pickReferenceWrites(listReferenceWrites(next.doc, source, ref));
       if (picked.auto) next = applyReferenceWrite(next, picked.auto).state;
+      // 新卡片按落定位置应用 R3，与创建 / 引用写入合并进同一次提交。
+      next = settleMembershipIn(next, activeId, { elements: [ref] });
       commitSnapshot(next);
       replaceSelection([ref], []);
       return picked.options.length > 0 && !picked.auto
@@ -2153,7 +2224,8 @@ export default function App({
       const x = maxX >= minX ? Math.min(Math.max(world.x, minX), maxX) : minX;
       const y = maxY >= minY ? Math.min(Math.max(world.y, minY), maxY) : minY;
       const result = createTable(snap, activeId, typeName, Math.round(x), Math.round(y));
-      commitSnapshot(result.state);
+      // 新表格按落定位置应用 R3，与创建合并进同一次提交。
+      commitSnapshot(settleMembershipIn(result.state, activeId, { tableIds: [result.tableId] }));
       replaceSelection([], [result.tableId]);
     } catch (error) {
       showToast(errorMessage(error), { tone: 'error' });
@@ -2193,7 +2265,8 @@ export default function App({
     try {
       const pos = clampDecorationTopLeft(snap, activeId, world, TEXT_BOX_SIZE);
       const result = createTextBox(snap, activeId, pos.x, pos.y);
-      commitSnapshot(result.state);
+      // 新文本框按落定位置应用 R3，与创建合并进同一次提交。
+      commitSnapshot(settleMembershipIn(result.state, activeId, { textBoxIds: [result.textBoxId] }));
       replaceSelection([], [], { kind: 'text-box', id: result.textBoxId });
     } catch (error) {
       showToast(errorMessage(error), { tone: 'error' });
@@ -2206,6 +2279,7 @@ export default function App({
     try {
       const pos = clampDecorationTopLeft(snap, activeId, world, CONTAINER_SIZE);
       const result = createContainer(snap, activeId, pos.x, pos.y);
+      // 新容器保持显式空成员（members: []），不自动吸纳卡片；R4 只针对容器尺寸变化。
       commitSnapshot(result.state);
       replaceSelection([], [], { kind: 'container', id: result.containerId });
     } catch (error) {
@@ -2219,7 +2293,8 @@ export default function App({
     try {
       const pos = clampDecorationTopLeft(snap, activeId, world, SHAPE_SIZE);
       const result = createShape(snap, activeId, kind, pos.x, pos.y);
-      commitSnapshot(result.state);
+      // 新形状按落定位置应用 R3，与创建合并进同一次提交。
+      commitSnapshot(settleMembershipIn(result.state, activeId, { shapeIds: [result.shapeId] }));
       replaceSelection([], [], { kind: 'shape', id: result.shapeId });
     } catch (error) {
       showToast(errorMessage(error), { tone: 'error' });
@@ -2262,19 +2337,55 @@ export default function App({
 
   function handleChangeTextBox(id: string, patch: TextBoxPatch): void {
     const activeId = currentActiveSheetId();
-    runMutation((prev) => updateTextBox(prev, activeId, id, patch), { historyKey: `textbox:${id}` });
+    runMutation((prev) => {
+      const next = updateTextBox(prev, activeId, id, patch);
+      // 只有实际位置发生变化才落定归属（R3）；同值 / NaN patch 与纯文本、样式改动不触发。
+      const before = sheetFor(prev, activeId).textBoxes.find((textBox) => textBox.id === id);
+      const after = sheetFor(next, activeId).textBoxes.find((textBox) => textBox.id === id);
+      const moved = Boolean(before && after && (after.x !== before.x || after.y !== before.y));
+      return moved ? settleMembershipIn(next, activeId, { textBoxIds: [id] }) : next;
+    }, { historyKey: `textbox:${id}` });
   }
 
   function handleChangeContainer(id: string, patch: ContainerPatch): void {
     const activeId = currentActiveSheetId();
-    runMutation((prev) => updateContainer(prev, activeId, id, patch), {
+    runMutation((prev) => {
+      const before = sheetFor(prev, activeId).containers.find((container) => container.id === id);
+      let working = prev;
+      if (before) {
+        // R5：x/y 变化按整体位移带动当前显式成员（moveContainerWithMembers 同时平移容器本身）。
+        const rawX = patch.x !== undefined && Number.isFinite(patch.x) ? patch.x : before.x;
+        const rawY = patch.y !== undefined && Number.isFinite(patch.y) ? patch.y : before.y;
+        const dx = rawX - before.x;
+        const dy = rawY - before.y;
+        if (dx !== 0 || dy !== 0) {
+          working = moveContainerWithMembers(working, activeId, id, dx, dy);
+        }
+      }
+      // 其余字段照常提交；x/y 已由平移写入，避免二次叠加。
+      const { x: _x, y: _y, ...rest } = patch;
+      if (Object.keys(rest).length > 0) {
+        working = updateContainer(working, activeId, id, rest);
+      }
+      // R4：尺寸实际发生变化时落定（退出 + 纳入无主，不夺取）；在平移之后。
+      const after = sheetFor(working, activeId).containers.find((container) => container.id === id);
+      const resized = Boolean(before && after && (after.w !== before.w || after.h !== before.h));
+      return resized ? settleContainerResize(working, activeId, id) : working;
+    }, {
       historyKey: `container:${id}`,
     });
   }
 
   function handleChangeShape(id: string, patch: ShapePatch): void {
     const activeId = currentActiveSheetId();
-    runMutation((prev) => updateShape(prev, activeId, id, patch), { historyKey: `shape:${id}` });
+    runMutation((prev) => {
+      const next = updateShape(prev, activeId, id, patch);
+      // 只有实际位置发生变化才落定归属（R3）；同值 / NaN patch 与纯样式改动不触发。
+      const before = sheetFor(prev, activeId).shapes.find((shape) => shape.id === id);
+      const after = sheetFor(next, activeId).shapes.find((shape) => shape.id === id);
+      const moved = Boolean(before && after && (after.x !== before.x || after.y !== before.y));
+      return moved ? settleMembershipIn(next, activeId, { shapeIds: [id] }) : next;
+    }, { historyKey: `shape:${id}` });
   }
 
   /** 收起 / 展开容器：走合并撤销；收起时清掉可能被隐藏的内部元素选择并选中容器。 */
@@ -2380,7 +2491,7 @@ export default function App({
     for (const [typeName, map] of entries) {
       merged[typeName] = { ...(merged[typeName] ?? {}), ...map };
     }
-    const next: EditorSnapshot = {
+    let next: EditorSnapshot = {
       ...snap,
       layout: {
         ...snap.layout,
@@ -2389,6 +2500,12 @@ export default function App({
         ),
       },
     };
+    // 自动布局改变了可见卡片的位置：这些卡片按新位置落定归属（R3）。
+    const movedRefs: ElementRef[] = [];
+    for (const [typeName, map] of entries) {
+      for (const name of Object.keys(map)) movedRefs.push({ type: typeName, name });
+    }
+    next = settleMembershipIn(next, activeId, { elements: movedRefs });
     commitSnapshot(next);
     fitActiveSheet(next, rightPanelOpenNow());
   }
@@ -3033,6 +3150,8 @@ export default function App({
         onMoveArrowAnchor={handleMoveArrowAnchor}
         onResetArrowAnchor={handleResetArrowAnchor}
         onEndTransient={handleEndTransient}
+        onSettleContainerMembership={handleSettleContainerMembership}
+        onSettleContainerResize={handleSettleContainerResize}
         onApplyReferenceWrite={handleApplyReferenceWrite}
         onQuickCreateFromGhost={handleQuickCreateFromGhost}
         onRequestCreateElement={handleRequestCreateElement}

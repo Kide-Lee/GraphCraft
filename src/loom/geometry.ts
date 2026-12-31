@@ -11,6 +11,7 @@ import type {
   ArrowAnchorPair,
   ArrowAnchors,
   ArrowSide,
+  ContainerMemberRef,
   ContainerState,
   ElementRef,
   EnumSpec,
@@ -29,7 +30,13 @@ import type {
   TableState,
   Viewport,
 } from './types';
-import { elementRefKey, isElementVisibleOnSheet, isTypeVisibleOnSheet } from './types';
+import {
+  containerMemberKey,
+  elementRefKey,
+  isContainerMemberRef,
+  isElementVisibleOnSheet,
+  isTypeVisibleOnSheet,
+} from './types';
 import {
   dictValueSpec,
   fieldLanguageCodes,
@@ -461,7 +468,7 @@ export interface ContainerMembers {
  * 中心点是否落在矩形内（含边界）。任一坐标非有限时视为不在内部。
  * 中心点 = (x + w / 2, y + h / 2)，与容器采用同一世界坐标。
  */
-function centerInsideRect(rect: Rect, area: Rect): boolean {
+export function centerInsideRect(rect: Rect, area: Rect): boolean {
   if (
     !Number.isFinite(rect.x) ||
     !Number.isFinite(rect.y) ||
@@ -480,9 +487,306 @@ function centerInsideRect(rect: Rect, area: Rect): boolean {
 }
 
 /**
+ * 对象按中心点应当归属的容器（R2）：只看容器数据矩形 x/y/w/h（与是否收起无关），
+ * 命中多个取展开矩形面积 w*h 最小者，面积并列取 sheet.containers 中先出现者。
+ * 没有命中 / 矩形含非有限坐标时返回 null。
+ */
+export function containerOwnerForRect(sheet: SheetMeta, rect: Rect): ContainerState | null {
+  const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+  let owner: ContainerState | null = null;
+  let bestArea = Infinity;
+  for (const container of containers) {
+    if (!container) continue;
+    const area: Rect = { x: container.x, y: container.y, w: container.w, h: container.h };
+    if (!centerInsideRect(rect, area)) continue;
+    const size = container.w * container.h;
+    if (!Number.isFinite(size)) continue;
+    // 严格小于才替换：面积并列时保留先出现的容器。
+    if (size < bestArea) {
+      bestArea = size;
+      owner = container;
+    }
+  }
+  return owner;
+}
+
+function typeByNameIn(doc: LoomDoc, typeName: string): EnumType | undefined {
+  for (const type of doc.types) if (type.name === typeName) return type;
+  return undefined;
+}
+
+/**
+ * 显式成员在 doc / sheet 中对应的对象是否存在（不看卡片当前页可见性，也不要求卡片有坐标）。
+ * - 卡片：类型与元素存在；
+ * - 表格：表格存在且 enumType 类型仍存在；
+ * - 文本框 / 形状：id 存在于对应数组。
+ */
+export function containerMemberExists(doc: LoomDoc, sheet: SheetMeta, member: ContainerMemberRef): boolean {
+  if (!isContainerMemberRef(member)) return false;
+  if (member.kind === 'element') {
+    const type = typeByNameIn(doc, member.type);
+    return Boolean(type && hasOwn(type.elements, member.name));
+  }
+  if (member.kind === 'table') {
+    const table = (Array.isArray(sheet.tables) ? sheet.tables : []).find(
+      (item) => item && item.id === member.id,
+    );
+    return Boolean(table && typeByNameIn(doc, table.enumType));
+  }
+  if (member.kind === 'text-box') {
+    return (Array.isArray(sheet.textBoxes) ? sheet.textBoxes : []).some(
+      (item) => item && item.id === member.id,
+    );
+  }
+  return (Array.isArray(sheet.shapes) ? sheet.shapes : []).some((item) => item && item.id === member.id);
+}
+
+/**
+ * 显式成员对象当前的数据矩形（存在即可，不看卡片可见性）。
+ * 卡片没有坐标时返回 null；表格按 tableRect；文本框 / 形状用自身 x/y/w/h。
+ * 用于 R4「成员中心是否仍在新容器矩形内」等判断。
+ */
+export function containerMemberRect(doc: LoomDoc, sheet: SheetMeta, member: ContainerMemberRef): Rect | null {
+  if (!isContainerMemberRef(member)) return null;
+  if (member.kind === 'element') {
+    const type = typeByNameIn(doc, member.type);
+    if (!type || !hasOwn(type.elements, member.name)) return null;
+    return elementRect(sheet, type, member.name);
+  }
+  if (member.kind === 'table') {
+    const table = (Array.isArray(sheet.tables) ? sheet.tables : []).find(
+      (item) => item && item.id === member.id,
+    );
+    if (!table) return null;
+    const type = typeByNameIn(doc, table.enumType);
+    if (!type) return null;
+    return tableRect(table, type);
+  }
+  if (member.kind === 'text-box') {
+    const textBox = (Array.isArray(sheet.textBoxes) ? sheet.textBoxes : []).find(
+      (item) => item && item.id === member.id,
+    );
+    if (!textBox) return null;
+    return { x: textBox.x, y: textBox.y, w: textBox.w, h: textBox.h };
+  }
+  const shape = (Array.isArray(sheet.shapes) ? sheet.shapes : []).find(
+    (item) => item && item.id === member.id,
+  );
+  if (!shape) return null;
+  return { x: shape.x, y: shape.y, w: shape.w, h: shape.h };
+}
+
+/**
+ * 显式成员是否「可参与判定」：
+ * - 卡片：类型与元素存在、类型在本页显示、元素在本页可见；
+ * - 表格：表格存在且 enumType 类型仍存在（不要求该类型在本页显示卡片）；
+ * - 文本框 / 形状：存在即可。
+ * 注意：不看对象当前坐标；隐藏成员不可参与几何再造，但仍保留成员资格。
+ */
+export function containerMemberParticipates(
+  doc: LoomDoc,
+  sheet: SheetMeta,
+  member: ContainerMemberRef,
+): boolean {
+  if (!isContainerMemberRef(member)) return false;
+  if (member.kind === 'element') {
+    const type = typeByNameIn(doc, member.type);
+    if (!type || !hasOwn(type.elements, member.name)) return false;
+    if (!isTypeVisibleOnSheet(sheet, type.name)) return false;
+    return isElementVisibleOnSheet(sheet, { type: member.type, name: member.name });
+  }
+  return containerMemberExists(doc, sheet, member);
+}
+
+/**
+ * 参与 R2 归属判定的对象矩形：要求「可参与判定」（见 containerMemberParticipates）且有坐标；
+ * 不满足参与条件 / 没有坐标的对象返回 null（R3 / R4 的 R2 重归属视为无主，不会落入容器）。
+ */
+export function containerMemberAssignableRect(
+  doc: LoomDoc,
+  sheet: SheetMeta,
+  member: ContainerMemberRef,
+): Rect | null {
+  if (!containerMemberParticipates(doc, sheet, member)) return null;
+  return containerMemberRect(doc, sheet, member);
+}
+
+/**
+ * 当前页所有参与 R2 归属判定的对象（顺序：可见卡片 → 表格 → 文本框 → 形状，去重）。
+ */
+export function containerAssignableMembers(doc: LoomDoc, sheet: SheetMeta): ContainerMemberRef[] {
+  const result: ContainerMemberRef[] = [];
+  const seen = new Set<string>();
+  const push = (member: ContainerMemberRef): void => {
+    const key = containerMemberKey(member);
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(member);
+  };
+  for (const ref of visibleElementRefs(doc, sheet)) {
+    push({ kind: 'element', type: ref.type, name: ref.name });
+  }
+  for (const table of Array.isArray(sheet.tables) ? sheet.tables : []) {
+    if (!table || typeof table.id !== 'string' || !table.id) continue;
+    if (!typeByNameIn(doc, table.enumType)) continue;
+    push({ kind: 'table', id: table.id });
+  }
+  for (const textBox of Array.isArray(sheet.textBoxes) ? sheet.textBoxes : []) {
+    if (!textBox || typeof textBox.id !== 'string' || !textBox.id) continue;
+    push({ kind: 'text-box', id: textBox.id });
+  }
+  for (const shape of Array.isArray(sheet.shapes) ? sheet.shapes : []) {
+    if (!shape || typeof shape.id !== 'string' || !shape.id) continue;
+    push({ kind: 'shape', id: shape.id });
+  }
+  return result;
+}
+
+/**
+ * 旧文档迁移：对所有 members === undefined 的容器，按旧几何规则一次性写入显式成员。
+ * - 仅当前页可见 / 存在的对象参与（R2 的参与条件）；
+ * - 排他：已由任一显式容器（members 为数组）拥有的对象不会被迁移到旧容器；
+ * - 归属按 R2：所有容器参与，面积最小、并列先出现；最小者仍是旧容器时才写入；
+ * - 已存在 members 的容器原样保留。没有旧容器时返回原 sheet 引用。
+ */
+export function migrateLegacyContainerMembers(doc: LoomDoc, sheet: SheetMeta): SheetMeta {
+  const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+  if (!containers.some((container) => container && container.members === undefined)) return sheet;
+  const explicitOwned = new Set<string>();
+  for (const container of containers) {
+    if (!container || !Array.isArray(container.members)) continue;
+    for (const member of container.members) {
+      if (isContainerMemberRef(member)) explicitOwned.add(containerMemberKey(member));
+    }
+  }
+  const additions: ContainerMemberRef[][] = containers.map(() => []);
+  for (const member of containerAssignableMembers(doc, sheet)) {
+    const key = containerMemberKey(member);
+    if (explicitOwned.has(key)) continue;
+    const rect = containerMemberAssignableRect(doc, sheet, member);
+    if (!rect) continue;
+    const owner = containerOwnerForRect(sheet, rect);
+    if (!owner) continue;
+    const index = containers.indexOf(owner);
+    if (index < 0) continue;
+    // 显式容器（members 为数组）不接收迁移对象：数组是它唯一的成员来源。
+    if (Array.isArray(owner.members)) continue;
+    additions[index].push(member);
+  }
+  let changed = false;
+  const next = containers.map((container, index) => {
+    if (!container || container.members !== undefined) return container;
+    changed = true;
+    return { ...container, members: additions[index] };
+  });
+  return changed ? { ...sheet, containers: next } : sheet;
+}
+
+/**
+ * 清洗已有显式成员：移除对象 / 类型不存在的引用（以 doc 中对象存在为准，不按当前页可见性清理）
+ * 与重复项，保持顺序；未变化的容器复用原对象引用。无变化时返回原 containers 数组引用。
+ */
+export function cleanContainerMembers(doc: LoomDoc, sheet: SheetMeta): ContainerState[] {
+  const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+  let changed = false;
+  const next = containers.map((container) => {
+    if (!container || !Array.isArray(container.members)) return container;
+    const seen = new Set<string>();
+    let membersChanged = false;
+    const kept: ContainerMemberRef[] = [];
+    for (const member of container.members) {
+      if (!isContainerMemberRef(member)) {
+        membersChanged = true;
+        continue;
+      }
+      const key = containerMemberKey(member);
+      if (seen.has(key)) {
+        membersChanged = true;
+        continue;
+      }
+      seen.add(key);
+      if (!containerMemberExists(doc, sheet, member)) {
+        membersChanged = true;
+        continue;
+      }
+      kept.push(member);
+    }
+    if (!membersChanged) return container;
+    changed = true;
+    return { ...container, members: kept };
+  });
+  return changed ? next : containers;
+}
+
+/**
+ * 损坏数据防御：同一对象被多个显式容器同时声明时，按 R2 规则归「声明它的容器」中
+ * 展开矩形面积 w*h 最小者，面积并列取 sheet.containers 中先出现者；其它容器移除该引用。
+ * - 只在声明者之间裁决（未声明该对象的容器不会因几何包含而夺取，保留显式成员可落在矩形外的语义）；
+ * - 获胜容器的成员保留原顺序；未变化的容器 / 数组复用原引用；无重复时返回原 containers 数组引用。
+ */
+export function dedupeContainerMembers(sheet: SheetMeta): ContainerState[] {
+  const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
+  if (containers.length < 2) return containers;
+  const declaringIndexes = new Map<string, number[]>();
+  containers.forEach((container, index) => {
+    if (!container || !Array.isArray(container.members)) return;
+    const seenInContainer = new Set<string>();
+    for (const member of container.members) {
+      if (!isContainerMemberRef(member)) continue;
+      const key = containerMemberKey(member);
+      if (seenInContainer.has(key)) continue; // 单容器内重复由 cleanContainerMembers 负责
+      seenInContainer.add(key);
+      const list = declaringIndexes.get(key);
+      if (list) list.push(index);
+      else declaringIndexes.set(key, [index]);
+    }
+  });
+  const winnerByKey = new Map<string, number>();
+  for (const [key, indexes] of declaringIndexes) {
+    if (indexes.length < 2) continue;
+    let winner = indexes[0];
+    let bestArea = Infinity;
+    for (const index of indexes) {
+      const container = containers[index];
+      const area = Number.isFinite(container.w) && Number.isFinite(container.h)
+        ? container.w * container.h
+        : Infinity;
+      // 严格小于才替换：面积并列时保留 sheet.containers 中先出现者（indexes 已按顺序）。
+      if (area < bestArea) {
+        bestArea = area;
+        winner = index;
+      }
+    }
+    winnerByKey.set(key, winner);
+  }
+  if (winnerByKey.size === 0) return containers;
+  let changed = false;
+  const next = containers.map((container, index) => {
+    if (!container || !Array.isArray(container.members)) return container;
+    let listChanged = false;
+    const kept = container.members.filter((member) => {
+      if (!isContainerMemberRef(member)) return true;
+      const winner = winnerByKey.get(containerMemberKey(member));
+      if (winner === undefined || winner === index) return true;
+      listChanged = true;
+      return false;
+    });
+    if (!listChanged) return container;
+    changed = true;
+    return { ...container, members: kept };
+  });
+  return changed ? next : containers;
+}
+
+/**
  * 中心点落在指定容器矩形内的画布对象：仅可见卡片、表格、文本框与形状；
- * 不含容器自身和其他容器。成员关系不落盘，每次按当前几何位置动态判定，
- * 因此拖动卡片 / 表格 / 文本框 / 形状进出容器后结果立即随之变化。
+ * 不含容器自身和其他容器。
+ *
+ * 成员来源：
+ * - members 存在（显式，含 []）：读取显式成员并做可见性 / 存在性过滤，
+ *   **不再按当前位置过滤**（显式成员即使落在容器矩形外也算成员）；
+ * - members 缺省（未经 reconcile 的旧数据 / 构造 / 测试）：回退旧几何判定，
+ *   每次按当前几何位置动态判定。
  *
  * - 卡片：elementRect(sheet, type, name)，需类型与元素均在本页可见；
  * - 表格：tableRect(table, type)，仅枚举类型仍存在时计入；
@@ -499,6 +803,30 @@ export function containerMembers(
   const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
   const container = containers.find((item) => item && item.id === containerId);
   if (!container) return members;
+  if (Array.isArray(container.members)) {
+    const seen = new Set<string>();
+    for (const member of container.members) {
+      if (!isContainerMemberRef(member)) continue;
+      const key = containerMemberKey(member);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (member.kind === 'element') {
+        // 显式成员只按可见性 / 存在性过滤，不要求当前坐标（与「不再按当前位置过滤」一致）。
+        if (!containerMemberParticipates(doc, sheet, member)) continue;
+        members.elements.push({ type: member.type, name: member.name });
+      } else if (member.kind === 'table') {
+        if (!containerMemberExists(doc, sheet, member)) continue;
+        members.tableIds.push(member.id);
+      } else if (member.kind === 'text-box') {
+        if (!containerMemberExists(doc, sheet, member)) continue;
+        members.textBoxIds.push(member.id);
+      } else {
+        if (!containerMemberExists(doc, sheet, member)) continue;
+        members.shapeIds.push(member.id);
+      }
+    }
+    return members;
+  }
   const area: Rect = { x: container.x, y: container.y, w: container.w, h: container.h };
 
   const typeByName = new Map<string, EnumType>();
