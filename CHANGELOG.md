@@ -6,6 +6,39 @@
 - 版本发布：<https://github.com/Kide-Lee/GraphCraft/releases>
 - v1.0.0 发布说明（下载、安装与校验信息）：[docs/release-notes-v1.0.0.md](docs/release-notes-v1.0.0.md)
 
+## [1.0.5] - 2027-01-02
+
+本次更新将 CLI 命令更名为 `graft`（与 GUI 可执行文件 `graphcraft` 区分），默认输出人读文本、显式 `--format json` / `--json` 保留机器可读契约，补齐命令分组帮助与 GNU 风格选项；同时为 Windows 与 Linux 安装包加入默认勾选的 `graft` 命令 PATH 注册，并同步版本号至 1.0.5。
+
+### 新增
+
+#### CLI 人读文本输出与 GNU 风格选项
+
+- **默认文本、显式 JSON**：新增 `src/cli/text.ts`，为全部 36 条命令（34 条注册命令 + `init` + `apply` 批量）提供人读文本渲染；CLI 默认输出由 JSON 改为按行文本（写入命令末尾给出 `rev: <rev>`）；`--format json`、`--format=json` 与 `--json` 三者在任意位置等价进入机器模式，保留原 JSON 契约（成功 stdout 单个 JSON，失败 stderr 单个 JSON）；`--pretty` 仅影响 JSON 缩进，文本模式忽略。
+- **帮助与自描述默认文本**：`--help` / `-h`、`--version` / `-V`、`guide`、`commands`、`help <command>` 与错误信息默认都是文本；`graft --version` 输出 `graft <版本>`；显式 `--format json` 时保留原 `__help__` / `__command_help__` / `__version__` / `__guide__` / `__commands__` 结构。`--help` 不执行命令、不读 stdin、不写文件。
+- **分组帮助**：新增 `graft <分组> --help`（如 `graft type --help`）、`graft help <分组>` 与全局帮助文本，列出命令清单、命令分组、输出约定与退出码；分组帮助列出该组全部子命令、参数与等价简写（如 `project` 组列出 `summary` / `validate` / `normalize`）。
+- **GNU 风格选项**：新增短选项 `-f`（等价 `--force`，用于 `init`）；`-p`（`--project`）、`-h`、`-V` 保持可用；`--` 终止选项解析，其后 token 一律作为位置参数（可传以 `-` / `--` 开头的名称），全局选项在 `--` 之后不再被识别。
+- **文本错误格式**：失败时 stderr 输出 `graft: <消息>`（stdout 为空），用法错误（`USAGE_ERROR`）额外追加一行 `Try 'graft --help' for more information.`，校验失败列出 `details.errors`；退出码沿用 0 / 2 / 3 / 4 / 5 / 6。解析早期失败（如未知 `--format` 值）同样按是否显式请求 JSON 选择文本或 JSON 错误。
+
+#### 安装期 graft PATH 注册
+
+- **Windows（NSIS）**：新增 `build/installer.nsh`，在安装向导中加入「将 graft 命令添加到 PATH」复选框（默认勾选）；勾选时把 `<安装目录>\resources\cli` 追加进 `Path`（当前用户安装写 `HKCU\Environment`，所有用户安装写 `HKLM` 系统 `Path`，去重后追加并广播 `WM_SETTINGCHANGE`）；选择记入安装注册表 `AddToPath`，静默安装与升级按此前选择保持（此前明确取消则保持取消，升级不重复显示该页）；卸载时仅移除这一项（升级时旧卸载器跳过移除，由新安装器按选择接手）；`Path` 本身或追加后的最终长度达到 NSIS 变量上限时跳过写回（绝不截断，避免丢弃用户的长 `Path`）。
+- **Linux（deb）**：新增 debconf 问题 `graphcraft/add-to-path`（boolean，默认 `true`，`high` 优先级）；`build/linux/after-install.tpl` 在答案为是且启动器存在时创建 `/usr/bin/graft` → `/opt/GraphCraft/resources/cli/graft` 符号链接（仅当目标不存在或已是指向该启动器的链接；若已存在外来文件 / 链接则跳过不覆盖并输出警告，创建或刷新失败不使 postinst 失败），选否时只删除自己拥有的旧链接；`build/linux/after-remove.tpl` 卸载时仅删除指向该启动器的 `/usr/bin/graft`，不改动 GUI 的 `/usr/bin/graphcraft` 链接；非交互安装默认加入，之后可用 `sudo dpkg-reconfigure graphcraft` 更改；`electron-builder.yml` 的 deb 依赖新增 `debconf | debconf-2.0`，并通过 fpm 打入 debconf 模板与 config 脚本。
+- **随包启动器**：新增 `build/cli/graft` 与 `build/cli/graft.cmd`，设置 `ELECTRON_RUN_AS_NODE=1` 后由应用自带的 Electron 运行时执行同目录的 `graphcraft.mjs`，不需要系统 Node.js；`electron-builder.yml` 通过 `extraResources` 把两个启动器与 `dist-cli/graphcraft.mjs` 放进 `resources/cli/`，并配置 `nsis.include`、`deb.afterInstall` / `deb.afterRemove`。AppImage 与 macOS 没有安装步骤、不会自动注册，文档给出 AppImage 解包后软链启动器与 macOS 手写包装脚本的方式。
+
+### 变更
+
+- **CLI 命令名更名 `graphcraft` → `graft`**：`package.json` 的 `bin` 改为 `graft`（仍指向 `dist-cli/graphcraft.mjs`），命令用法、帮助、`guide`、`skills/graphcraft-cli/SKILL.md`、README 与 `docs/agent-cli.md` 同步更名，与安装后的 GUI 可执行文件 `graphcraft` 及 `/usr/bin/graphcraft` 区分，避免撞名；`GRAPHCRAFT_PROJECT` 环境变量、`dist-cli/graphcraft.mjs` 产物名与锁文件等非命令名保持不变。
+- **Agent 示例显式机器模式**：`graft guide` 与 `SKILL.md` 正文保持同步，Agent 示例统一显式加 `--format json`；`docs/agent-cli.md` 更新安装（安装包自带启动器、Windows 复选框、debconf 询问、AppImage / macOS 手动方式）与基本用法（默认文本、显式 JSON、短选项、`--`、错误格式）；README 同步 `graft` 用法与输出说明。
+- **版本升至 1.0.5**：`package.json` / `package-lock.json`、CLI 版本（`src/cli/guide.ts`）、`electron/cliBridge.cjs` 的 `appVersion` 兜底默认值、`tests/cli-sync.mjs` 断言与 `docs/agent-cli.md` 的 AppImage 示例文件名同步更新；更新日志新增 1.0.5 条目，1.0.4 及更早条目保持发布时内容。
+
+### 测试与开发
+
+- 新增 `tests/cli-text.mjs`（**15 项**，新增 `test:cli-text` 并纳入 `test:cli`）：默认帮助 / 分组帮助 / 单命令帮助 / 版本 / 指南 / 命令目录为文本、`--help` 不执行命令且不读 stdin 不写文件、默认 `init` / `summary` / 校验 / 读写命令文本输出、`apply` 批量文本逐条结果与总 `rev`、`--format json` / `--format=json` / `--json` 等价且保留原 JSON 契约、`--pretty` 仅影响 JSON、`-f` 等价 `--force`、`--` 终止选项解析、文本错误与机器错误（含解析早期失败与校验失败详情）。
+- 新增 `tests/installer-path.mjs`（**16 项**，新增 `test:installer-path`）：electron-builder 的 NSIS include / deb 脚本 / extraResources 与 debconf 配置、NSIS 自定义页默认勾选与更新/静默状态、当前用户/所有用户 PATH 写入与卸载仅移除该目录项、追加前按最终长度（含 target 与分隔符）判断且超限跳过写回、升级时旧卸载器跳过 PATH 移除、变量作用域编译守卫、Windows 与 Linux 启动器行为、debconf 模板默认 `true` 与 config 询问、postinst 仅刷新自己的链接且不覆盖外来文件 / 链接（失败不致 postinst 失败）、postrm 只清理自己的链接、文档说明与测试脚本。
+- 机器契约用例改用显式 JSON 模式：`tests/cli-safety.mjs`、`tests/cli-sync.mjs`（及 `tests/cli-file.mjs` 的 `withJsonFormat` 包装）在默认文本后仍以 `--format json` / `--json` 覆盖原契约；`tests/agent-commands.mjs` 更新为 `graft` 命令名与 `bin.graft`、`package-lock.json` 根 `bin` 断言；`tests/cli-file.mjs` 增补全局帮助 text、分组帮助（`type --help` / `element -h` / `help type` / `project --help`）、`type list --help`、`guide --help` 与未知命令 `--help` 断言。
+- 验证摘要：Linux deb / AppImage 与 Windows NSIS 安装包均已完成实际构建校验（`release/GraphCraft-1.0.5-win-x64.exe` 内含内嵌卸载器与 `resources/cli/{graft,graft.cmd,graphcraft.mjs}`）；Windows 运行时（安装向导勾选、PATH 注册、卸载清理）尚未在真机验证。
+
 ## [1.0.4] - 2027-01-01
 
 本次更新修复卡片落在收起容器附近被容器吞掉的问题，并在左上角「…」菜单新增「关于」对话框，同步版本号至 1.0.4。
@@ -254,6 +287,7 @@ GraphCraft 的首个正式版本，也是本文件记录的第一个版本。v1.
 - **资源分类改为字段内联选项**：资源库小类不再是独立的选择类型或元素，不产生分类卡片，也不会在画布上形成引用；分类只作为大类「类型」字段的选项保存。
 - **预置类型与自建类型统一**：预置的「物品 / 配方 / 建筑」不再有内置 / 自建的权限差异，可改名、调整或删除字段；新建空白工程仍以它们作为起点。
 
+[1.0.5]: https://github.com/Kide-Lee/GraphCraft/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/Kide-Lee/GraphCraft/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/Kide-Lee/GraphCraft/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/Kide-Lee/GraphCraft/compare/v1.0.1...v1.0.2

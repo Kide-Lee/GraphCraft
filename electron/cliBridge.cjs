@@ -51,7 +51,7 @@ function createCliBridge(options) {
   const getBoundProjectPath = options.getBoundProjectPath;
   const forwardToRenderer = options.forwardToRenderer;
   const allowedCommands = new Set(options.allowedCommands || []);
-  const appVersion = options.appVersion || '1.0.4';
+  const appVersion = options.appVersion || '1.0.5';
 
   let server = null;
   let socketPath = '';

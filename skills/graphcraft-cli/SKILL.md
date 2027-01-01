@@ -1,33 +1,37 @@
 ---
 name: graphcraft-cli
-description: 在任意工作区用全局 graphcraft CLI 读写 GraphCraft 工程 JSON：发现命令、读取 rev、带 --if-rev 原子修改、处理并发冲突与桌面应用同步。
+description: 在任意工作区用全局 graft CLI 读写 GraphCraft 工程 JSON：发现命令、读取 rev、带 --if-rev 原子修改、处理并发冲突与桌面应用同步。
 ---
 
 # GraphCraft CLI Agent 指南
 
-GraphCraft 工程是一个 JSON 文件（format: "recipe-loom", version: 3）。用全局命令 `graphcraft` 读写它；不要直接编辑 JSON 绕过校验，也不要依赖 MCP 或网络服务（CLI 完全本地运行）。
+GraphCraft 工程是一个 JSON 文件（format: "recipe-loom", version: 3）。用全局命令 `graft` 读写它；不要直接编辑 JSON 绕过校验，也不要依赖 MCP 或网络服务（CLI 完全本地运行）。
+
+默认输出是供人阅读的文本；Agent / 脚本调用时必须显式加 `--format json`（或 `--json`）才会得到机器可读的 JSON。下面的 Agent 示例均带 `--format json`。`graft --help`、`graft --version`、`graft guide`、`graft commands` 默认输出人读文本，需要 JSON 时同样加 `--format json`。
 
 ## 1. 先确认版本与命令面
 
-- `graphcraft --version`：版本信息（JSON）。
-- `graphcraft guide`：本指南。
-- `graphcraft commands`：机器可读命令目录（id、usage、mutates、params）。
-- `graphcraft help <command>`：某条命令的用法与参数。
+- `graft --version --format json`：版本信息（JSON）。
+- `graft guide`：本指南（人读文本）。
+- `graft commands --format json`：机器可读命令目录（id、usage、mutates、params）。
+- `graft help <command> --format json`：某条命令的用法与参数。
+- `graft <分组> --help --format json`（或 `graft help <分组> --format json`）：查看该分组下全部子命令；例如 `graft type --help --format json`。
 
 ## 2. 定位工程文件
 
 - 向用户确认工程 JSON 的路径，不要猜路径。之后用 `--project <path>`（或环境变量 `GRAPHCRAFT_PROJECT`）传给每条命令；可写相对路径或绝对路径。
-- `graphcraft init <path>` 新建空白工程（默认不覆盖已有文件；`--force` 才允许覆盖）。
+- `graft init <path> --format json` 新建空白工程（默认不覆盖已有文件；`--force` 或 `-f` 才允许覆盖）。
+- 位置参数以 `-` 开头时放在 `--` 之后（例如 `graft element add 物品 --format json -- --奇怪名`）；`--` 之后的 token 一律视为位置参数，不再解析为全局选项。
 
 ## 3. 标准流程（带并发保护）
 
-1. 读取当前修订：`graphcraft summary --project <path>` → 取 `rev`。
-2. 读取要改的目标：`type get`、`element get`、`field add` 前先看现有字段定义。
+1. 读取当前修订：`graft summary --project <path> --format json` → 取 `rev`。
+2. 读取要改的目标：`graft type get <type> --project <path> --format json`、`graft element get <type> <name> --project <path> --format json`；`field add` 前先看现有字段定义。
 3. 写入时带上刚才的 rev：
-   `graphcraft value set 物品 铁矿石 数量 5 --project <path> --if-rev <rev>`
+   `graft value set 物品 铁矿石 数量 5 --project <path> --if-rev <rev> --format json`
    多条修改用一次原子批量提交：
    ```bash
-   graphcraft apply --project <path> --if-rev <rev> <<'JSON'
+   graft apply --project <path> --if-rev <rev> --format json <<'JSON'
    [
      { "command": "type.create", "args": { "name": "科技", "meta": { "fields": [ { "name": "等级", "type": "integer", "default": 1, "min": 0, "max": 10, "step": 1 } ] } } },
      { "command": "element.add", "args": { "type": "科技", "name": "基础科技" } },
@@ -42,12 +46,13 @@ GraphCraft 工程是一个 JSON 文件（format: "recipe-loom", version: 3）。
 
 ## 4. 输出与退出码
 
-- 成功：stdout 输出单个 JSON 对象，含 `ok: true`、`rev`、`data`（末尾可加 `--pretty` 以两空格缩进）。
-- 失败：stderr 输出 `{"ok":false,"error":{"code":"...","message":"...","details":...}}`，stdout 为空。
+- 默认输出人读文本：成功时 stdout 为按行文本（写入命令以 `rev: <rev>` 结尾）；失败时 stderr 为 `graft: <消息>`，用法错误追加一行 `Try 'graft --help' for more information.`，stdout 为空。
+- 显式机器模式（`--format json`、`--format=json` 或 `--json`，三者等价）：成功时 stdout 输出单个 JSON 对象，含 `ok: true`、`rev`、`data`；失败时 stderr 输出 `{"ok":false,"error":{"code":"...","message":"...","details":...}}`，stdout 为空。`--pretty` 仅影响 JSON 输出（两空格缩进），文本模式忽略。
+- `--help` / `--version` / `guide` / `commands` 默认也是人读文本；需要 JSON 时加 `--format json`，得到原来的 `__help__` / `__command_help__` / `__version__` / `__guide__` / `__commands__` 结构。
 - 退出码：0 成功；2 用法错误；3 校验 / 业务错误；4 并发冲突（rev 不匹配）；5 文件 / 锁 / IO 错误；6 应用忙 / 暂不可用（可重试）。
 - 常见错误码：`USAGE_ERROR`、`VALIDATION_ERROR`、`CONFLICT`、`LOCKED`、`NOT_FOUND`、`BUSY`、`TIMEOUT`、`FILE_IN_USE`、`IO_ERROR`。`BUSY` 会自动有限重试；`TIMEOUT` 不会自动重试（避免已提交写操作被重复提交）。
 
-## 5. 命令分组（完整参数以 `graphcraft commands` 为准）
+## 5. 命令分组（完整参数以 `graft commands --format json` 为准）
 
 - 工程：`summary`、`validate`、`normalize`、`init <path>`
 - 类型：`type list|get|create|update|delete`
@@ -59,8 +64,8 @@ GraphCraft 工程是一个 JSON 文件（format: "recipe-loom", version: 3）。
 - 页面：`sheet list|create|rename|delete|reorder`
 - 表格：`table list|create|update|delete`
 - 布局：`layout visibility <type> <true|false> [--element <name>] [--sheet <id>]`、`layout position <type> <element> <x> <y>`
-- 原子批量：`graphcraft apply ...`（从 stdin 或位置参数读 JSON 数组）
-- 自描述：`graphcraft help init` / `graphcraft help apply`；`init --help` / `apply --help` 只输出帮助，不执行命令、不读 stdin。
+- 原子批量：`graft apply ...`（从 stdin 或位置参数读 JSON 数组）
+- 自描述：`graft help init` / `graft help apply`；`init --help` / `apply --help` 只输出帮助，不执行命令、不读 stdin。
 - `validate` 面向原始 JSON 严格校验（缺 source / multiple、非法 options 等损坏内容返回退出码 3，不会修复后谎称 valid）。
 
 ## 6. 与桌面应用同时编辑

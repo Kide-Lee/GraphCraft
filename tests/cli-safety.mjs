@@ -34,7 +34,8 @@ env.GRAPHCRAFT_USER_DATA_DIR = userDataDir;
 env.GRAPHCRAFT_HEADLESS = '1';
 
 function cliRun(args) {
-  const result = spawnSync(process.execPath, [cli, ...args], { cwd: tempRoot, env, encoding: 'utf8' });
+  // CLI 默认输出已改为人读文本；机器契约用例显式进入 JSON 模式。
+  const result = spawnSync(process.execPath, [cli, ...args, '--format', 'json'], { cwd: tempRoot, env, encoding: 'utf8' });
   if (result.status !== 0) throw new Error(`CLI ${args.join(' ')} failed: ${result.stderr}`);
   return JSON.parse(result.stdout);
 }

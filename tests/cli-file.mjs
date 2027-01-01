@@ -58,8 +58,14 @@ function parseJson(text) {
   return JSON.parse(trimmed);
 }
 
+/** 机器契约用例统一显式进入 JSON 模式（CLI 默认输出已改为人读文本）。 */
+function withJsonFormat(args) {
+  if (args.includes('--json') || args.some((arg) => arg === '--format' || arg.startsWith('--format='))) return args;
+  return [...args, '--format', 'json'];
+}
+
 function run(args, { env = {}, input, cwd = standaloneDir, expectExit = 0 } = {}) {
-  const result = spawnSync(process.execPath, [cli, ...args], {
+  const result = spawnSync(process.execPath, [cli, ...withJsonFormat(args)], {
     cwd,
     env: baseEnv(env),
     encoding: 'utf8',
@@ -86,7 +92,7 @@ function run(args, { env = {}, input, cwd = standaloneDir, expectExit = 0 } = {}
 
 function runAsync(args, { env = {}, cwd = standaloneDir } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, ...args], { cwd, env: baseEnv(env) });
+    const child = spawn(process.execPath, [cli, ...withJsonFormat(args)], { cwd, env: baseEnv(env) });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -151,9 +157,9 @@ ok('type list / get 与只读校验', () => {
 
 ok('--version / --pretty / --format text / guide / commands / help', () => {
   const version = run(['--version']);
-  assert.equal(version.data.name, 'graphcraft');
+  assert.equal(version.data.name, 'graft');
   assert.match(version.data.version, /^\d+\.\d+\.\d+$/);
-  const pretty = spawnSync(process.execPath, [cli, 'summary', '--project', project, '--pretty'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8' });
+  const pretty = spawnSync(process.execPath, [cli, 'summary', '--project', project, '--json', '--pretty'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8' });
   assert.equal(pretty.status, 0);
   assert.ok(pretty.stdout.includes('\n  "ok": true'), '--pretty 应缩进输出');
   const guide = run(['guide']);
@@ -169,11 +175,11 @@ ok('--version / --pretty / --format text / guide / commands / help', () => {
   assert.equal(helpInit.data.id, 'init');
   const helpApply = run(['help', 'apply']);
   assert.equal(helpApply.data.id, 'apply');
-  const initHelp = spawnSync(process.execPath, [cli, 'init', '--help'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8' });
+  const initHelp = spawnSync(process.execPath, [cli, 'init', '--help', '--json'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8' });
   assert.equal(initHelp.status, 0);
   assert.equal(parseJson(initHelp.stdout).data.id, 'init');
   assert.ok(!fs.existsSync(path.join(standaloneDir, 'should-not-exist.json')));
-  const applyHelp = spawnSync(process.execPath, [cli, 'apply', '--help'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8', input: '' });
+  const applyHelp = spawnSync(process.execPath, [cli, 'apply', '--help', '--json'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8', input: '' });
   assert.equal(applyHelp.status, 0);
   assert.equal(parseJson(applyHelp.stdout).data.id, 'apply');
   const help = run(['help', 'type', 'create']);
@@ -181,6 +187,44 @@ ok('--version / --pretty / --format text / guide / commands / help', () => {
   assert.ok(help.data.params.some((param) => param.name === 'name'));
   const helpDot = run(['help', 'field.add']);
   assert.equal(helpDot.data.id, 'field.add');
+  // 帮助面：全局 --help 带可读 text；<分组> --help / help <分组> 列出该组全部子命令；--help 绝不执行命令。
+  const globalHelp = run(['--help']);
+  assert.equal(globalHelp.command, '__help__');
+  assert.equal(globalHelp.data.name, 'graft');
+  assert.ok(globalHelp.data.usage.startsWith('graft '), '全局 usage 应以 graft 开头');
+  assert.equal(typeof globalHelp.data.text, 'string');
+  assert.ok(globalHelp.data.text.includes('graft <command>'), '全局帮助文本应包含用法');
+  assert.ok(globalHelp.data.text.includes('graft type list'), '全局帮助文本应列出子命令用法');
+  const globalHelpText = spawnSync(process.execPath, [cli, '--help', '--format', 'text'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8', input: '' });
+  assert.equal(globalHelpText.status, 0);
+  assert.ok(globalHelpText.stdout.startsWith('graft <command>'), '--help --format text 应输出可读文本');
+  const typeHelp = run(['type', '--help']);
+  assert.equal(typeHelp.command, '__command_help__');
+  assert.equal(typeHelp.data.id, 'type');
+  const typeIds = typeHelp.data.commands.map((item) => item.id);
+  for (const id of ['type.list', 'type.get', 'type.create', 'type.update', 'type.delete']) {
+    assert.ok(typeIds.includes(id), `type --help 缺少 ${id}`);
+  }
+  assert.ok(typeHelp.data.text.includes('graft type list'), '分组帮助文本应包含子命令用法');
+  const elementH = spawnSync(process.execPath, [cli, 'element', '-h', '--json'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8', input: '' });
+  assert.equal(elementH.status, 0, `element -h 应退出 0：${elementH.stderr}`);
+  const elementHelp = parseJson(elementH.stdout);
+  assert.equal(elementHelp.data.id, 'element');
+  assert.ok(elementHelp.data.commands.some((item) => item.id === 'element.add'));
+  const helpType = run(['help', 'type']);
+  assert.equal(helpType.data.id, 'type');
+  assert.deepEqual(helpType.data.commands.map((item) => item.id), typeIds, 'help type 与 type --help 应列出一致的子命令');
+  const projectHelp = run(['project', '--help']);
+  assert.equal(projectHelp.data.id, 'project');
+  assert.ok(projectHelp.data.aliases.includes('summary'), 'project 组帮助应列出简写');
+  const subHelp = run(['type', 'list', '--help']);
+  assert.equal(subHelp.data.id, 'type.list');
+  const guideHelp = run(['guide', '--help']);
+  assert.equal(guideHelp.command, '__help__', 'guide --help 应输出帮助而不是执行 guide');
+  const unknownHelp = spawnSync(process.execPath, [cli, 'no', 'such', '--help', '--json'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8', input: '' });
+  assert.equal(unknownHelp.status, 2);
+  assert.equal(parseJson(unknownHelp.stderr).error.code, 'USAGE_ERROR');
+  assert.equal(String(unknownHelp.stdout).trim(), '');
   const text = spawnSync(process.execPath, [cli, 'type', 'list', '--project', project, '--format', 'text'], { cwd: standaloneDir, env: baseEnv(), encoding: 'utf8' });
   assert.equal(text.status, 0);
   assert.ok(text.stdout.includes('物品'));

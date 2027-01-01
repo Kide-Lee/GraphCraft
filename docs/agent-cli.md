@@ -1,8 +1,37 @@
 # GraphCraft Agent CLI
 
-`graphcraft` 是一个**自包含、纯本地**的命令行工具：让任意工作区里的 AI 或脚本直接读写 GraphCraft 工程 JSON，并在桌面应用打开同一工程时与 GUI 用户协同编辑（同一权威会话 + 撤销历史）。不做 MCP，不开 TCP 端口，不联网。
+`graft` 是一个**自包含、纯本地**的命令行工具：让任意工作区里的 AI 或脚本直接读写 GraphCraft 工程 JSON，并在桌面应用打开同一工程时与 GUI 用户协同编辑（同一权威会话 + 撤销历史）。不做 MCP，不开 TCP 端口，不联网。
 
 ## 安装
+
+### 从安装包安装
+
+安装包已自带自包含 CLI（`resources/cli/graphcraft.mjs`）与 `graft` 启动器：启动器用 GraphCraft 自身的 Electron 运行时以 `ELECTRON_RUN_AS_NODE=1` 执行 CLI，**不需要系统 Node.js**。
+
+- **Windows**：安装向导中有「将 graft 命令添加到 PATH」复选框，**默认勾选**。勾选时安装程序把 `<安装目录>\resources\cli` 追加进 `Path`（当前用户安装写入用户 `Path`，所有用户安装写入系统 `Path`）；取消勾选时会移除安装器此前加入的该条目（不动其它条目）。静默安装与升级按此前选择保持（此前明确取消过则保持取消）。卸载时只移除这一项（升级时由新安装器接手，不先删旧条目）。若 `Path` 本身或追加后的最终长度达到 NSIS 变量上限，会跳过写回以免截断长 `Path`（此时需手动把该目录加入 `Path`）。
+- **Linux（deb）**：安装时 debconf 询问是否把 `graft` 加入 PATH（默认 `Yes`），之后可用 `sudo dpkg-reconfigure 'graphcraft'` 更改。选是则创建 `/usr/bin/graft` 符号链接指向 `/opt/GraphCraft/resources/cli/graft`（即上面的启动器）；若 `/usr/bin/graft` 已存在且不是 GraphCraft 的链接（如其它包或手写文件），则跳过不覆盖并在安装输出中警告，需自行处理（移除它或改用 `resources/cli/graft` 的完整路径）；选否则删除之前可能创建的同类链接。非交互安装默认加入。卸载时只删除指向该启动器的 `/usr/bin/graft` 链接，`/usr/bin/graphcraft` 不受影响。
+- **AppImage / macOS（dmg）**：没有安装步骤，不会自动注册，可手动把启动器放入 PATH（同样不需要系统 Node.js）。
+
+  macOS：
+
+  ```bash
+  sudo tee /usr/local/bin/graft >/dev/null <<'EOF'
+  #!/bin/sh
+  ELECTRON_RUN_AS_NODE=1 exec "/Applications/GraphCraft.app/Contents/MacOS/GraphCraft" \
+    "/Applications/GraphCraft.app/Contents/Resources/cli/graphcraft.mjs" "$@"
+  EOF
+  sudo chmod +x /usr/local/bin/graft
+  ```
+
+  AppImage：解包一次后，直接链接包内自带的 `resources/cli/graft`（启动器会按自身位置找到应用可执行文件与 `graphcraft.mjs`）：
+
+  ```bash
+  ~/Applications/GraphCraft-1.0.5-linux-x86_64.AppImage --appimage-extract
+  mv squashfs-root ~/Applications/GraphCraft
+  sudo ln -s ~/Applications/GraphCraft/resources/cli/graft /usr/local/bin/graft
+  ```
+
+### 从源码使用
 
 需要 Node.js ≥ 22.12。
 
@@ -10,46 +39,53 @@
 # 在 GraphCraft 仓库根目录
 npm install
 npm run build          # 含类型检查、Vite 构建与 dist-cli/graphcraft.mjs
-npm link               # 把 package.json 的 bin.graphcraft 链接到全局 PATH
+npm link               # 把 package.json 的 bin.graft 链接到全局 PATH
 # 或：npm install -g .
 # 或：仅复制自包含产物即可分发
-cp dist-cli/graphcraft.mjs /somewhere/on/PATH/graphcraft
-chmod +x /somewhere/on/PATH/graphcraft
+cp dist-cli/graphcraft.mjs /somewhere/on/PATH/graft
+chmod +x /somewhere/on/PATH/graft
 ```
 
 `dist-cli/graphcraft.mjs` 是单文件 ESM（带 `#!/usr/bin/env node`），运行时只依赖 Node 内置模块，不依赖 GraphCraft 仓库、`node_modules`、TypeScript 或 jiti；拷到任意有 Node 的机器 / 目录都能运行。
 
-> Electron 打包分发：`electron-builder.yml` 默认不把 CLI 放进渲染包；如需随安装包分发，可将 `dist-cli/graphcraft.mjs` 作为 `extraResources` 放到应用资源目录（本仓库示例配置见 `electron-builder.yml` 的 `extraResources`），或直接把单文件产物独立分发。
+> Electron 打包分发：`electron-builder.yml` 通过 `extraResources` 把 `dist-cli/graphcraft.mjs` 与 `build/cli/` 下的启动器放进安装包的 `resources/cli/`；安装期 PATH 注册见上文「从安装包安装」。
 
 ## 让任意工作区的 AI 使用
 
 在任意工作区的 `AGENTS.md` 加一句话即可：
 
 ```markdown
-- 修改 GraphCraft 工程 JSON 时使用全局 graphcraft CLI：先运行 graphcraft guide；修改前读取 rev，并用 --if-rev 防止覆盖并发改动。
+- 修改 GraphCraft 工程 JSON 时使用全局 graft CLI：先运行 graft guide；Agent / 脚本调用一律加 --format json 读取机器可读 JSON；修改前读取 rev，并用 --if-rev 防止覆盖并发改动。
 ```
 
 也可以把 [`skills/graphcraft-cli/SKILL.md`](../skills/graphcraft-cli/SKILL.md) 安装为 Agent skill（内容自包含，不引用 GraphCraft 仓库路径）。
 
-CLI 自身可自描述：`graphcraft --version`、`graphcraft --help`、`graphcraft guide`、`graphcraft commands`（机器可读命令目录）、`graphcraft help <command>`。
+CLI 默认输出人读文本；Agent / 脚本请显式加 `--format json`（或 `--json`）获得机器可读 JSON。CLI 自身可自描述：`graft --version`、`graft --help`、`graft guide`、`graft commands`（命令目录）、`graft help <command>` 默认都是文本；需要 JSON 形式（原 `__version__` / `__help__` / `__command_help__` / `__guide__` / `__commands__` 结构）时同样加 `--format json`。
 
 ## 基本用法
 
 ```bash
-graphcraft init ./my-project.json
-graphcraft summary --project ./my-project.json   # 取 rev
-graphcraft type list --project ./my-project.json
-graphcraft element add 物品 铁矿石 --project ./my-project.json --if-rev <rev>
-graphcraft value set 物品 铁矿石 数量 3 --project ./my-project.json --if-rev <new-rev>
-graphcraft validate --project ./my-project.json
+graft init ./my-project.json
+graft summary --project ./my-project.json   # 人读文本，首行给出 rev: ...
+graft type list --project ./my-project.json
+graft element add 物品 铁矿石 --project ./my-project.json --if-rev <rev>
+graft value set 物品 铁矿石 数量 3 --project ./my-project.json --if-rev <new-rev>
+graft validate --project ./my-project.json
+
+# Agent / 脚本：显式机器可读 JSON（与旧的默认输出契约一致）
+graft summary --project ./my-project.json --format json
+graft element add 物品 铁矿石 --project ./my-project.json --if-rev <rev> --json
 ```
 
-- 工程路径：`--project <path>` 或环境变量 `GRAPHCRAFT_PROJECT`（`init <path>` 用位置参数）。
-- 公共参数：`--if-rev <rev>`（乐观并发，不匹配退出 4 且不写入）、`--format json|text`（默认 JSON）、`--pretty`、`--help`、`--version`。
-- 成功：stdout 单个 JSON（`ok: true`、`rev`、`data`）；失败：stderr 单个 JSON（`ok:false,error:{code,message,details}`），stdout 为空。
+- 工程路径：`--project <path>`（`-p`）或环境变量 `GRAPHCRAFT_PROJECT`（`init <path>` 用位置参数）。
+- 公共参数：`--if-rev <rev>`（乐观并发，不匹配退出 4 且不写入）、`--format json|text`（默认 `text`；`--format json`、`--format=json`、`--json` 均进入机器模式）、`--pretty`（仅影响 JSON，文本模式忽略）、`--help` / `-h`、`--version` / `-V`。
+- `init` 的 `--force` 可简写为 `-f`；`--` 之后的 token 一律视为位置参数（例如 `graft element add 物品 --format json -- --奇怪名`），全局选项在 `--` 之后不再被识别。
+- 默认文本输出：成功时 stdout 为人读按行文本（写入命令以 `rev: <rev>` 结尾）；失败时 stderr 为 `graft: <消息>`，用法错误追加一行 `Try 'graft --help' for more information.`，stdout 为空。
+- 机器模式（`--format json` / `--json`）：成功时 stdout 为单个 JSON 对象（`ok: true`、`rev`、`data`）；失败时 stderr 为单个 JSON（`ok:false,error:{code,message,details}`），stdout 为空。错误文本 / JSON 与退出码同样适用于解析早期失败（如未知 `--format` 值）。
+- 帮助 / 版本 / 指南：默认都是人读文本（`graft --version` 输出 `graft <版本>`）；显式 `--format json` 时保留原 `__help__` / `__command_help__` / `__version__` / `__guide__` / `__commands__` JSON 结构。
 - 退出码：`0` 成功；`2` 用法 / 参数错误；`3` 校验 / 业务错误；`4` 并发冲突；`5` 文件 / 锁 / IO 错误；`6` 应用忙 / 暂不可用（可重试）。`BUSY` 自动有限重试；`TIMEOUT` 不自动重试（避免重复提交）。桥请求上限 24 MB（覆盖 8 MB 工程 JSON 转义），CLI 超时 45 s > 主进程渲染响应 25 s。
-- 批量原子提交：`graphcraft apply [ops.json|-]`，或 `--if-rev` 配合 stdin；命令数组元素为 `{ "command": "element.add", "args": { ... } }`，全部成功才提交，任一失败全部不生效。
-- 自描述：`graphcraft commands` 同时列出 `init` / `apply`；`graphcraft help init`、`graphcraft help apply` 可用，`init --help` / `apply --help` 只显示帮助不执行。
+- 批量原子提交：`graft apply [ops.json|-]`，或 `--if-rev` 配合 stdin；命令数组元素为 `{ "command": "element.add", "args": { ... } }`，全部成功才提交，任一失败全部不生效。
+- 自描述：`graft commands` 同时列出 `init` / `apply`；`graft help init`、`graft help apply` 可用，`init --help` / `apply --help` 只显示帮助不执行（不执行命令、不读 stdin、不写文件）；`graft <分组> --help`（如 `graft type --help`、`graft element -h`）与 `graft help <分组>` 列出该分组下全部子命令；以上加 `--format json` 得到 JSON 结构。
 - `validate` 对原始 JSON 做结构校验：字段配置（缺失 `source` / `multiple`、非法 `options` 等）、元素对象与字段值、`editor.sheets` / `order` / `localization` / `ui` 结构，并与模型规范化结果比对；发现会被容错修复的损坏内容返回退出码 3（附 `details.errors`），不改写文件。它面向 GraphCraft 导出格式，不承诺接受任意手写/非规范 JSON。
 
 ## 与桌面应用同时编辑

@@ -3,7 +3,7 @@
  * 构建自包含 CLI：src/cli/main.ts + 共享命令层 + 纯模型 → dist-cli/graphcraft.mjs。
  *
  * 产物只 import Node 内置模块（node:*），不依赖仓库、node_modules、TypeScript 运行时；
- * 可直接拷到任意目录 / 任意工作区运行（package.json bin.graphcraft 指向该文件）。
+ * 可直接拷到任意目录 / 任意工作区运行（package.json bin.graft 指向该文件）。
  */
 import fs from 'node:fs';
 import path from 'node:path';

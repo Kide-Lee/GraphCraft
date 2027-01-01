@@ -1,5 +1,9 @@
 * text=auto
 # Skill 的 YAML frontmatter 需要以 LF 开头，避免 Windows 检出为 CRLF 后不被识别。
 skills/**/SKILL.md text eol=lf
+# 随包 CLI 启动器与 Linux deb 脚本必须保持各自平台的固定换行。
+build/cli/graft text eol=lf
+build/cli/graft.cmd text eol=crlf
+build/linux/* text eol=lf
 *.png binary
 *.ico binary

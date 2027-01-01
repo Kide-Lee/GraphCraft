@@ -20,18 +20,25 @@ npm run test:e2e       # 真实 Electron 端到端套件
 npm run electron:build # 打包当前平台安装包到 release/
 ```
 
-## graphcraft CLI 与并发协同编辑
+## graft CLI 与并发协同编辑
 
 仓库提供自包含、纯本地的全局CLI。
 
 ```bash
 npm run build
-npm link                 # 链接全局 graphcraft（或 npm install -g .）
-graphcraft init ./demo.graft
-graphcraft summary --project ./demo.graft
-graphcraft element add 物品 铁矿石 --project ./demo.graft --if-rev <rev>
-graphcraft validate --project ./demo.graft
+npm link                 # 链接全局 graft（或 npm install -g .）
+graft init ./demo.graft
+graft summary --project ./demo.graft         # 默认输出人读文本（含 rev: ...）
+graft element add 物品 铁矿石 --project ./demo.graft --if-rev <rev>
+graft validate --project ./demo.graft
+
+# Agent / 脚本：显式机器可读 JSON
+graft summary --project ./demo.graft --format json
 ```
+
+`graft` 默认输出人读文本（`--help`、`--version`、`guide`、`commands` 也是）；加 `--format json`（或 `--json`）才输出机器可读 JSON，`--pretty` 仅美化 JSON。用法、错误格式与 Agent 标准流程见 [docs/agent-cli.md](docs/agent-cli.md#基本用法)。
+
+桌面安装包自带 `graft` 启动器（由应用自带的 Electron 运行时执行，不需要系统 Node.js）：Windows 安装向导有默认勾选的「将 graft 命令添加到 PATH」；Linux deb 安装时 debconf 询问（默认加入）；AppImage 与 macOS 可在解包/安装后手动链接启动器。详见 [docs/agent-cli.md](docs/agent-cli.md#安装)。
 
 
 ## 画布

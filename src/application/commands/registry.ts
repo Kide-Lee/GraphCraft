@@ -421,7 +421,7 @@ const commands: CommandDef[] = [
   {
     id: 'project.summary',
     summary: '读取工程摘要：名称、rev、类型 / 元素 / 字段 / 页面 / 表格数量',
-    usage: 'graphcraft summary',
+    usage: 'graft summary',
     mutates: false,
     params: [],
     run: ({ snapshot, view }) => {
@@ -445,7 +445,7 @@ const commands: CommandDef[] = [
   {
     id: 'project.validate',
     summary: '校验当前工程（类型 / 字段配置 / 元素名称与引用不变量）',
-    usage: 'graphcraft validate',
+    usage: 'graft validate',
     mutates: false,
     params: [],
     run: ({ snapshot, view }) => {
@@ -461,7 +461,7 @@ const commands: CommandDef[] = [
   {
     id: 'project.normalize',
     summary: '把当前工程按规范化格式写回文件（内容不变时也刷盘）',
-    usage: 'graphcraft normalize',
+    usage: 'graft normalize',
     mutates: true,
     params: [],
     run: ({ snapshot, view }) => {
@@ -474,7 +474,7 @@ const commands: CommandDef[] = [
   {
     id: 'type.list',
     summary: '列出所有选择类型（名称、标记、字段数、元素数）',
-    usage: 'graphcraft type list',
+    usage: 'graft type list',
     mutates: false,
     params: [],
     run: ({ snapshot, view }) => makeResult(snapshot, view, {
@@ -491,7 +491,7 @@ const commands: CommandDef[] = [
   {
     id: 'type.get',
     summary: '读取一个选择类型的完整字段定义与元素名称列表',
-    usage: 'graphcraft type get <type>',
+    usage: 'graft type get <type>',
     mutates: false,
     params: [P.str('type', '选择类型名', P.pos)],
     run: ({ snapshot, view, args }) => {
@@ -512,7 +512,7 @@ const commands: CommandDef[] = [
   {
     id: 'type.create',
     summary: '新建选择类型（可带 meta-json：primary / fields / cardFields / icon / cardStyle）',
-    usage: 'graphcraft type create <name> [meta-json]',
+    usage: 'graft type create <name> [meta-json]',
     mutates: true,
     params: [
       P.str('name', '新选择类型名', P.pos),
@@ -549,7 +549,7 @@ const commands: CommandDef[] = [
   {
     id: 'type.update',
     summary: '修改选择类型（patch-json 可含 name / primary / cardFields / fields / icon / cardStyle / fieldRenames / optionRenames）',
-    usage: 'graphcraft type update <type> <patch-json>',
+    usage: 'graft type update <type> <patch-json>',
     mutates: true,
     params: [
       P.str('type', '要修改的选择类型名', P.pos),
@@ -582,7 +582,7 @@ const commands: CommandDef[] = [
   {
     id: 'type.delete',
     summary: '删除一个未被字段引用的选择类型',
-    usage: 'graphcraft type delete <type>',
+    usage: 'graft type delete <type>',
     mutates: true,
     params: [P.str('type', '选择类型名', P.pos)],
     run: ({ snapshot, view, args }) => {
@@ -596,7 +596,7 @@ const commands: CommandDef[] = [
   {
     id: 'field.add',
     summary: '给选择类型新增字段（field-json 至少含 name / type，其余配置可覆盖默认值）',
-    usage: 'graphcraft field add <type> <field-json>',
+    usage: 'graft field add <type> <field-json>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -618,7 +618,7 @@ const commands: CommandDef[] = [
   {
     id: 'field.update',
     summary: '修改字段配置（patch-json 可用 name 改名，用 type 换类型；其余键覆盖字段配置）',
-    usage: 'graphcraft field update <type> <field> <patch-json>',
+    usage: 'graft field update <type> <field> <patch-json>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -651,7 +651,7 @@ const commands: CommandDef[] = [
   {
     id: 'field.remove',
     summary: '从选择类型移除字段（元素上的该字段值一并移除）',
-    usage: 'graphcraft field remove <type> <field>',
+    usage: 'graft field remove <type> <field>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -677,7 +677,7 @@ const commands: CommandDef[] = [
   {
     id: 'option.add',
     summary: '给顶层内联选择字段新增选项（index 省略则追加）',
-    usage: 'graphcraft option add <type> <field> <option> [--index N]',
+    usage: 'graft option add <type> <field> <option> [--index N]',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -694,7 +694,7 @@ const commands: CommandDef[] = [
   {
     id: 'option.rename',
     summary: '重命名顶层内联选择字段的选项（迁移该字段已有元素值 / 默认值）',
-    usage: 'graphcraft option rename <type> <field> <from> <to>',
+    usage: 'graft option rename <type> <field> <from> <to>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -710,7 +710,7 @@ const commands: CommandDef[] = [
   {
     id: 'option.remove',
     summary: '删除顶层内联选择字段的未使用选项（仍被使用时拒绝）',
-    usage: 'graphcraft option remove <type> <field> <option>',
+    usage: 'graft option remove <type> <field> <option>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -725,7 +725,7 @@ const commands: CommandDef[] = [
   {
     id: 'option.reorder',
     summary: '重排内联选择字段选项（options-json 必须是当前全部选项的完整排列）',
-    usage: 'graphcraft option reorder <type> <field> <options-json>',
+    usage: 'graft option reorder <type> <field> <options-json>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -743,7 +743,7 @@ const commands: CommandDef[] = [
   {
     id: 'element.list',
     summary: '列出某选择类型的所有元素及其字段值',
-    usage: 'graphcraft element list <type>',
+    usage: 'graft element list <type>',
     mutates: false,
     params: [P.str('type', '选择类型名', P.pos)],
     run: ({ snapshot, view, args }) => {
@@ -766,7 +766,7 @@ const commands: CommandDef[] = [
   {
     id: 'element.get',
     summary: '读取指定元素的全部字段值',
-    usage: 'graphcraft element get <type> <name>',
+    usage: 'graft element get <type> <name>',
     mutates: false,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -790,7 +790,7 @@ const commands: CommandDef[] = [
   {
     id: 'element.add',
     summary: '新增元素（name 省略时自动生成不重名的默认名称）',
-    usage: 'graphcraft element add <type> [name]',
+    usage: 'graft element add <type> [name]',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -806,7 +806,7 @@ const commands: CommandDef[] = [
   {
     id: 'element.rename',
     summary: '重命名元素并迁移所有引用（字段值 / 默认值 / 布局 / 表格）',
-    usage: 'graphcraft element rename <type> <from> <to>',
+    usage: 'graft element rename <type> <from> <to>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -821,7 +821,7 @@ const commands: CommandDef[] = [
   {
     id: 'element.delete',
     summary: '删除元素（仍被引用时拒绝）',
-    usage: 'graphcraft element delete <type> <name>',
+    usage: 'graft element delete <type> <name>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -835,7 +835,7 @@ const commands: CommandDef[] = [
   {
     id: 'element.duplicate',
     summary: '复制元素（含有引用重连与副本重命名；可选指定页面）',
-    usage: 'graphcraft element duplicate <type> <name> [--sheet <id>]',
+    usage: 'graft element duplicate <type> <name> [--sheet <id>]',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -859,7 +859,7 @@ const commands: CommandDef[] = [
   {
     id: 'value.set',
     summary: '设置元素字段值（value-json 按字段类型：数字 / 文本 / 布尔 / 选项数组 / 多语言映射 / 向量 / 字典等）',
-    usage: 'graphcraft value set <type> <element> <field> <value-json>',
+    usage: 'graft value set <type> <element> <field> <value-json>',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -889,7 +889,7 @@ const commands: CommandDef[] = [
   {
     id: 'reference.apply',
     summary: '应用一次引用写入（holder 的字段指向 referenced；field 省略且只有一个候选时自动选择）',
-    usage: 'graphcraft reference apply <holder-type> <holder-name> <referenced-type> <referenced-name> [field]',
+    usage: 'graft reference apply <holder-type> <holder-name> <referenced-type> <referenced-name> [field]',
     mutates: true,
     params: [
       P.str('holderType', '持有者选择类型名', P.pos),
@@ -937,7 +937,7 @@ const commands: CommandDef[] = [
   {
     id: 'sheet.list',
     summary: '列出所有标签页（含可见性、位置、表格与当前激活页）',
-    usage: 'graphcraft sheet list',
+    usage: 'graft sheet list',
     mutates: false,
     params: [],
     run: ({ snapshot, view }) => makeResult(snapshot, view, {
@@ -948,7 +948,7 @@ const commands: CommandDef[] = [
   {
     id: 'sheet.create',
     summary: '新建标签页（可指定名称）',
-    usage: 'graphcraft sheet create [name]',
+    usage: 'graft sheet create [name]',
     mutates: true,
     params: [P.str('name', '新标签页名称（可选）', { ...P.pos, required: false })],
     run: ({ snapshot, view, args }) => {
@@ -962,7 +962,7 @@ const commands: CommandDef[] = [
   {
     id: 'sheet.rename',
     summary: '重命名标签页（sheet 可为 id 或当前名称）',
-    usage: 'graphcraft sheet rename <sheet> <name>',
+    usage: 'graft sheet rename <sheet> <name>',
     mutates: true,
     params: [
       P.str('sheet', '标签页 id 或名称', P.pos),
@@ -977,7 +977,7 @@ const commands: CommandDef[] = [
   {
     id: 'sheet.delete',
     summary: '删除标签页（至少保留一个）',
-    usage: 'graphcraft sheet delete <sheet>',
+    usage: 'graft sheet delete <sheet>',
     mutates: true,
     params: [P.str('sheet', '标签页 id 或名称', P.pos)],
     run: ({ snapshot, view, args }) => {
@@ -989,7 +989,7 @@ const commands: CommandDef[] = [
   {
     id: 'sheet.reorder',
     summary: '重排标签页（ids-json 为完整 id 顺序数组）',
-    usage: 'graphcraft sheet reorder <ids-json>',
+    usage: 'graft sheet reorder <ids-json>',
     mutates: true,
     params: [P.jsonArray('ids', '标签页 id 顺序 JSON 数组', P.pos)],
     run: ({ snapshot, view, args }) => {
@@ -1001,7 +1001,7 @@ const commands: CommandDef[] = [
   {
     id: 'table.list',
     summary: '列出表格视图（可按标签页过滤）',
-    usage: 'graphcraft table list [sheet]',
+    usage: 'graft table list [sheet]',
     mutates: false,
     params: [P.str('sheetId', '标签页 id 或名称（可选）', { ...P.pos, required: false })],
     run: ({ snapshot, view, args }) => {
@@ -1015,7 +1015,7 @@ const commands: CommandDef[] = [
   {
     id: 'table.create',
     summary: '在标签页上创建某选择类型的表格视图',
-    usage: 'graphcraft table create <type> [--sheet <id>] [--x N] [--y N]',
+    usage: 'graft table create <type> [--sheet <id>] [--x N] [--y N]',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -1035,7 +1035,7 @@ const commands: CommandDef[] = [
   {
     id: 'table.update',
     summary: '修改表格（patch-json 可含 x / y / columnOrder / hiddenColumns / rowOrder / hiddenRows / columnWidths / rowHeights / firstColWidth）',
-    usage: 'graphcraft table update <tableId> <patch-json> [--sheet <id>]',
+    usage: 'graft table update <tableId> <patch-json> [--sheet <id>]',
     mutates: true,
     params: [
       P.str('table', '表格 id', P.pos),
@@ -1061,7 +1061,7 @@ const commands: CommandDef[] = [
   {
     id: 'table.delete',
     summary: '删除某张表格视图',
-    usage: 'graphcraft table delete <tableId> [--sheet <id>]',
+    usage: 'graft table delete <tableId> [--sheet <id>]',
     mutates: true,
     params: [
       P.str('table', '表格 id', P.pos),
@@ -1078,7 +1078,7 @@ const commands: CommandDef[] = [
   {
     id: 'layout.visibility',
     summary: '设置元素或类型在当前页的显隐（element 省略时为类型级显隐）',
-    usage: 'graphcraft layout visibility <type> <visible> [--element <name>] [--sheet <id>]',
+    usage: 'graft layout visibility <type> <visible> [--element <name>] [--sheet <id>]',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -1106,7 +1106,7 @@ const commands: CommandDef[] = [
   {
     id: 'layout.position',
     summary: '设置元素在某标签页上的卡片位置',
-    usage: 'graphcraft layout position <type> <element> <x> <y> [--sheet <id>]',
+    usage: 'graft layout position <type> <element> <x> <y> [--sheet <id>]',
     mutates: true,
     params: [
       P.str('type', '选择类型名', P.pos),
@@ -1144,7 +1144,7 @@ export function getCommandDef(id: string): CommandDef | undefined {
   return commandMap.get(id);
 }
 
-/** 机器可读命令目录（`graphcraft commands` 使用）。 */
+/** 机器可读命令目录（`graft commands` 使用）。 */
 export function describeCommands(): Array<Record<string, unknown>> {
   return commands.map((command) => ({
     id: command.id,

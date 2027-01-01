@@ -1,0 +1,31 @@
+#!/bin/sh
+# graft — 随 GraphCraft 分发的 CLI 启动器。
+# 由 GraphCraft 自带的 Electron 运行时以 Node 模式执行自包含的 CLI，无需系统 Node.js。
+set -eu
+
+self=$0
+if command -v readlink >/dev/null 2>&1; then
+  resolved=$(readlink -f "$self" 2>/dev/null || true)
+  if [ -n "$resolved" ]; then
+    self=$resolved
+  fi
+fi
+
+dir=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
+app="$dir/../../graphcraft"
+# Windows 包同样带有本启动器（Git Bash 等 POSIX shell 会优先命中它）：回退到安装根的 .exe。
+if [ ! -x "$app" ] && [ -x "$dir/../../GraphCraft.exe" ]; then
+  app="$dir/../../GraphCraft.exe"
+fi
+cli="$dir/graphcraft.mjs"
+
+if [ ! -x "$app" ]; then
+  printf 'graft: cannot find the GraphCraft executable at %s\n' "$app" >&2
+  exit 127
+fi
+if [ ! -f "$cli" ]; then
+  printf 'graft: cannot find the bundled CLI at %s\n' "$cli" >&2
+  exit 127
+fi
+
+ELECTRON_RUN_AS_NODE=1 exec "$app" "$cli" "$@"

@@ -58,7 +58,7 @@ check('projectRev = 规范化 serializeProject(pretty=false) 的 sha256 前 16 �
   assert.equal(revMod.projectRev(again.snapshot, again.view), sampleRev, '示例工程往返 rev 稳定');
 });
 
-check('命令目录：id 唯一、用法以 graphcraft 开头、必填参数标记合理', () => {
+check('命令目录：id 唯一、用法以 graft 开头、必填参数标记合理', () => {
   const defs = commands.listCommandDefs();
   assert.ok(defs.length >= 34, `命令数量 ${defs.length}`);
   const ids = defs.map((def) => def.id);
@@ -66,7 +66,7 @@ check('命令目录：id 唯一、用法以 graphcraft 开头、必填参数标�
   for (const def of defs) {
     assert.match(def.id, /^[a-z]+\.[a-z]+$/);
     assert.ok(def.summary.length > 4);
-    assert.ok(def.usage.startsWith('graphcraft '), def.id);
+    assert.ok(def.usage.startsWith('graft '), def.id);
     if (def.mutates) assert.ok(['project.normalize'].includes(def.id) || def.params.length >= 0);
   }
   const described = commands.describeCommands();
@@ -173,12 +173,21 @@ check('skill 与 CLI guide 文本同步；AGENTS 一句话与安装文档存在'
   const guide = skill.replace(/^---\n[\s\S]*?\n---\n\n/, '');
   const guideText = fs.readFileSync(path.join(root, 'src', 'cli', 'guide.ts'), 'utf8');
   assert.ok(guideText.includes('## 6. 与桌面应用同时编辑'));
-  assert.equal(guide.trim(), guideMod.GUIDE_TEXT.trim(), 'SKILL.md 正文应与 graphcraft guide 文本一致');
+  assert.equal(guide.trim(), guideMod.GUIDE_TEXT.trim(), 'SKILL.md 正文应与 graft guide 文本一致');
+  // 命令名已改为 graft：指南、安装文档、README 中不得再出现旧命令名（保留 GRAPHCRAFT_PROJECT / .graphcraft.lock / 产物文件名）。
+  const legacyCommand = /(?<![A-Za-z0-9_.\-/])graphcraft(?=[\s`])/;
+  assert.ok(!legacyCommand.test(guideMod.GUIDE_TEXT), 'guide 文本中的命令名应为 graft');
   const docs = fs.readFileSync(path.join(root, 'docs', 'agent-cli.md'), 'utf8');
-  assert.ok(docs.includes('先运行 graphcraft guide；修改前读取 rev，并用 --if-rev 防止覆盖并发改动。'));
+  assert.ok(guideMod.GUIDE_TEXT.includes('--format json'), 'guide 应说明 Agent 调用必须显式加 --format json');
+  assert.ok(docs.includes('先运行 graft guide；Agent / 脚本调用一律加 --format json 读取机器可读 JSON；修改前读取 rev，并用 --if-rev 防止覆盖并发改动。'));
+  assert.ok(docs.includes('--format json'), 'agent-cli.md 应说明 --format json 机器模式');
+  assert.ok(!legacyCommand.test(docs.replace(/dist-cli\/graphcraft\.mjs/g, '')), 'agent-cli.md 中的命令名应为 graft');
   assert.ok(docs.includes('npm link'));
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-  assert.ok(readme.includes('graphcraft'), 'README 应包含 CLI 章节');
+  assert.ok(readme.includes('## graft CLI'), 'README 应包含 graft CLI 章节');
+  assert.ok(readme.includes('graft init '), 'README 应给出 graft 命令示例');
+  assert.ok(readme.includes('--format json'), 'README 应说明 --format json 机器模式');
+  assert.ok(!legacyCommand.test(readme), 'README 中的命令名应为 graft');
 });
 
 check('原工程 JSON 严格校验：合法工程通过，缺 source/multiple、非法 options 等损坏不会谎称 valid', () => {
@@ -316,9 +325,11 @@ check('文件模式原子写 CAS：磁盘内容与读取时不一致时拒绝覆
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-check('package.json 暴露 bin.graphcraft / rolldown 显式构建依赖 / prepare+prepack，npmignore 允许分发 dist-cli', () => {
+check('package.json 暴露 bin.graft / rolldown 显式构建依赖 / prepare+prepack，npmignore 允许分发 dist-cli', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.equal(pkg.bin.graphcraft, 'dist-cli/graphcraft.mjs');
+  assert.equal(pkg.bin.graft, 'dist-cli/graphcraft.mjs');
+  assert.equal(pkg.bin.graphcraft, undefined, '旧命令名 graphcraft 不应再作为 bin 暴露');
+  assert.equal(pkg.name, 'graphcraft', 'package 的 name 不变');
   for (const script of ['build', 'build:cli', 'test:cli', 'test:cli-sync', 'test:agent-commands', 'test:cli-host', 'prepare', 'prepack']) {
     assert.equal(typeof pkg.scripts[script], 'string', `缺少 scripts.${script}`);
   }
@@ -326,6 +337,8 @@ check('package.json 暴露 bin.graphcraft / rolldown 显式构建依赖 / prepar
   const npmignore = fs.readFileSync(path.join(root, '.npmignore'), 'utf8');
   assert.ok(!/^dist-cli\/?$/m.test(npmignore), '.npmignore 不应排除 dist-cli');
   assert.ok(!/^dist-cli\/$/m.test(npmignore), '.npmignore 不应排除 dist-cli');
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  assert.equal(lock.packages[''].bin.graft, 'dist-cli/graphcraft.mjs', 'package-lock 根 bin 应同步为 graft');
 });
 
 const failed = results.filter((item) => !item.ok);

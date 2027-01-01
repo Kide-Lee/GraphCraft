@@ -5,13 +5,14 @@
  */
 import fs from 'node:fs';
 import process from 'node:process';
-import { describeCommands, getCommandDef, type CommandDef, type ParamDef } from '../application/commands';
+import { describeCommands, getCommandDef, listCommandDefs, type CommandDef, type ParamDef } from '../application/commands';
 import { validateRawProjectText } from '../application/commands/rawValidate';
 import type { CommandRequest } from '../application/commands/types';
 import { GUIDE_TEXT, EXIT_CODES, CLI_VERSION } from './guide';
 import { CliError, cliErrorFromUnknown } from './errors';
 import { executeInFileMode, initProjectFile, resolveProjectPath } from './fileMode';
 import { probeProjectOwner, runViaBridge } from './bridge';
+import { renderBatchText, renderCommandText } from './text';
 
 interface GlobalOptions {
   project?: string;
@@ -47,13 +48,32 @@ function valueOfFlag(argv: string[], index: number, name: string): { value: stri
   return { value: next, next: index + 2 };
 }
 
-/** 先剥离全局参数与 --help/--version，其余交给具体命令解析。 */
+/**
+ * 是否显式请求了机器可读 JSON 输出（用于解析早期失败时的错误格式判断）。
+ * 与 parseGlobals 一致：`--` 之后的 token 不再当作选项。
+ */
+function detectJsonRequest(argv: string[]): boolean {
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === '--') break;
+    if (token === '--json') return true;
+    if (token === '--format' && argv[index + 1] === 'json') return true;
+    if (token.startsWith('--format=') && token.slice('--format='.length) === 'json') return true;
+  }
+  return false;
+}
+
+/**
+ * 先剥离全局参数与 --help/--version，其余交给具体命令解析。
+ * `--` 终止选项解析：标记本身保留在 rest 中（后续 token 全部按位置参数处理）。
+ */
 function parseGlobals(argv: string[]): GlobalOptions {
-  const options: GlobalOptions = { format: 'json', pretty: false, help: false, version: false, force: false, rest: [] };
+  const options: GlobalOptions = { format: 'text', pretty: false, help: false, version: false, force: false, rest: [] };
   for (let index = 0; index < argv.length; ) {
     const token = argv[index];
     if (token === '--') {
-      options.rest.push(...argv.slice(index + 1));
+      // 保留终止标记，供子命令参数解析把其后 token 全部当作位置参数。
+      options.rest.push(...argv.slice(index));
       break;
     }
     if (token === '--project' || token.startsWith('--project=') || token === '-p') {
@@ -78,25 +98,89 @@ function parseGlobals(argv: string[]): GlobalOptions {
       index = parsed.next;
       continue;
     }
+    if (token === '--json') { options.format = 'json'; index += 1; continue; }
     if (token === '--pretty') { options.pretty = true; index += 1; continue; }
     if (token === '--help' || token === '-h') { options.help = true; index += 1; continue; }
     if (token === '--version' || token === '-V') { options.version = true; index += 1; continue; }
-    if (token === '--force') { options.force = true; index += 1; continue; }
+    if (token === '--force' || token === '-f') { options.force = true; index += 1; continue; }
     options.rest.push(token);
     index += 1;
   }
   return options;
 }
 
+const GLOBAL_USAGE = 'graft <command> [args...] [--project <path>] [--if-rev <rev>] [--format json|text] [--json] [--pretty]';
+const GLOBAL_OPTIONS_LINE = '全局参数: --project <path> (-p)  --if-rev <rev>  --format json|text  --json  --pretty';
+const OUTPUT_NOTE = '输出: 默认人读文本；--format json 或 --json 输出机器可读 JSON（--pretty 仅影响 JSON 缩进）。';
+
+function globalHelpText(): string {
+  const items = allCommandCatalog();
+  const lines = [
+    GLOBAL_USAGE,
+    '',
+    `GraphCraft CLI ${CLI_VERSION} — 本地读写 GraphCraft 工程 JSON（共 ${items.length} 条命令）`,
+    '',
+    '命令：',
+  ];
+  for (const item of items) lines.push(`  ${String(item.usage)}`);
+  lines.push(
+    '',
+    `命令分组：${[...NOUNS].join(' / ')}`,
+    '  graft <分组> --help        查看该组所有子命令（等价：graft help <分组>）',
+    '  graft <命令> --help        查看单条命令（等价：graft help <命令>）',
+    '  graft guide                查看 Agent 标准流程（Agent / 脚本配合 --format json）',
+    '  graft commands             命令目录（--format json 输出完整参数定义）',
+    '',
+    '输出：默认人读文本；加 --format json（或 --json）才输出机器可读 JSON。帮助、版本、指南默认也是文本。',
+    '--project <path>（-p）或环境变量 GRAPHCRAFT_PROJECT；init 用位置参数 <path>',
+    '--force（-f）仅用于 init：允许覆盖已有文件；-- 之后的 token 一律视为位置参数。',
+    `退出码：${Object.entries(EXIT_CODES).map(([code, label]) => `${code} ${label}`).join('；')}`,
+  );
+  return lines.join('\n');
+}
+
 function globalHelpData(): Record<string, unknown> {
   return {
-    name: 'graphcraft',
+    name: 'graft',
     version: CLI_VERSION,
-    usage: 'graphcraft <command> [args...] [--project <path>] [--if-rev <rev>] [--format json|text] [--pretty]',
+    usage: GLOBAL_USAGE,
     project: '--project <path> 或环境变量 GRAPHCRAFT_PROJECT；init 用位置参数 <path>',
     commands: allCommandCatalog().map((item) => ({ id: item.id, summary: item.summary, usage: item.usage, mutates: item.mutates })),
     exitCodes: EXIT_CODES,
-    more: '运行 graphcraft guide 查看 Agent 标准流程；graphcraft commands 获取全部参数定义；graphcraft help <command> 查看单条命令。',
+    more: '运行 graft guide 查看 Agent 标准流程；graft commands 获取全部命令目录；graft help <command> 查看单条命令。默认输出人读文本，Agent / 脚本请显式加 --format json（或 --json）。',
+    text: globalHelpText(),
+  };
+}
+
+/** `graft <分组> --help` / `graft help <分组>`：列出该分组下全部子命令的帮助。 */
+function commandGroupHelpData(noun: string): Record<string, unknown> | null {
+  const defs = listCommandDefs().filter((def) => def.id.startsWith(`${noun}.`));
+  if (defs.length === 0) return null;
+  const aliases = Object.entries(SHORTHAND)
+    .filter(([, id]) => id.startsWith(`${noun}.`))
+    .map(([alias]) => alias);
+  const usage = `graft ${noun} <command> [args...]`;
+  const lines = [usage, '', `「${noun}」命令组（共 ${defs.length} 条子命令）：`, ''];
+  for (const def of defs) lines.push(helpTextForCommand(def), '');
+  if (aliases.length > 0) {
+    lines.push(`等价简写：${aliases.map((alias) => `graft ${alias}`).join(' / ')}`);
+  }
+  lines.push(`用 graft ${noun} <command> --help 或 graft help ${noun} <command> 查看单条命令的参数。`);
+  return {
+    id: noun,
+    noun,
+    summary: `「${noun}」命令组（共 ${defs.length} 条子命令）`,
+    usage,
+    ...(aliases.length > 0 ? { aliases } : {}),
+    commands: defs.map((def) => ({
+      id: def.id,
+      summary: def.summary,
+      usage: def.usage,
+      mutates: def.mutates,
+      params: def.params,
+    })),
+    exitCodes: EXIT_CODES,
+    text: lines.join('\n'),
   };
 }
 
@@ -166,6 +250,11 @@ function parseCommandArgs(def: CommandDef, tokens: string[]): { args: Record<str
   const positionals: string[] = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
+    if (token === '--') {
+      // 终止选项解析：其后 token 全部作为位置参数（即使以 -- 或 - 开头）。
+      positionals.push(...tokens.slice(index + 1));
+      break;
+    }
     if (token.startsWith('--')) {
       const eq = token.indexOf('=');
       const name = token.slice(2, eq >= 0 ? eq : undefined);
@@ -262,22 +351,31 @@ function parseApplyOps(tokens: string[]): CommandRequest[] {
   });
 }
 
-function formatSuccess(payload: Record<string, unknown>, options: GlobalOptions): string {
-  if (options.format === 'text') {
-    const data = payload.data;
-    if (payload.command === '__guide__' && typeof data === 'object' && data && 'guide' in data) {
-      return String((data as { guide: unknown }).guide);
-    }
-    if (payload.command === '__version__' && typeof data === 'object' && data && 'version' in data) {
-      return String((data as { version: unknown }).version);
-    }
-    if (payload.command === '__help__' || payload.command === '__commands__' || payload.command === '__command_help__') {
-      return typeof (data as { text?: unknown })?.text === 'string' ? String((data as { text: string }).text) : JSON.stringify(data, null, 2);
-    }
-    const rev = typeof payload.rev === 'string' ? `rev: ${payload.rev}\n` : '';
-    return rev + JSON.stringify(data, null, 2);
+interface SuccessContext {
+  /** 普通命令 / init / apply 的命令 id（文本渲染用）。 */
+  command?: string;
+  /** apply 批量内各条命令的 id（与 data 数组一一对应）。 */
+  batchCommands?: string[];
+}
+
+function formatSuccess(payload: Record<string, unknown>, options: GlobalOptions, context: SuccessContext = {}): string {
+  if (options.format === 'json') return JSON.stringify(payload, null, options.pretty ? 2 : 0);
+  const data = payload.data;
+  const command = context.command ?? (typeof payload.command === 'string' ? payload.command : '');
+  if (command === '__guide__' && typeof data === 'object' && data && 'guide' in data) {
+    return String((data as { guide: unknown }).guide);
   }
-  return JSON.stringify(payload, null, options.pretty ? 2 : 0);
+  if (command === '__version__' && typeof data === 'object' && data && 'version' in data) {
+    const record = data as { name?: unknown; version?: unknown };
+    const name = typeof record.name === 'string' && record.name ? record.name : 'graft';
+    return `${name} ${String(record.version)}`.trim();
+  }
+  if (command === '__help__' || command === '__commands__' || command === '__command_help__') {
+    return typeof (data as { text?: unknown })?.text === 'string' ? String((data as { text: string }).text) : '';
+  }
+  const rev = typeof payload.rev === 'string' ? payload.rev : undefined;
+  if (command === 'apply') return renderBatchText(context.batchCommands ?? [], data, { rev });
+  return renderCommandText(command, data, { rev });
 }
 
 function helpTextForCommand(def: CommandDef): string {
@@ -289,20 +387,20 @@ function helpTextForCommand(def: CommandDef): string {
       lines.push(`  ${param.name} (${param.type}${param.required ? ', 必填' : ', 可选'}) ${kind}：${param.description}`);
     }
   }
-  lines.push('', '全局参数: --project <path>  --if-rev <rev>  --format json|text  --pretty');
+  lines.push('', GLOBAL_OPTIONS_LINE, OUTPUT_NOTE);
   return lines.join('\n');
 }
 
 const INIT_HELP = {
   id: 'init',
-  summary: '新建空白 GraphCraft 工程文件（默认不覆盖已有文件；--force 原子覆盖，应用正在打开该文件时会拒绝）',
-  description: '新建空白 GraphCraft 工程文件（默认不覆盖已有文件；--force 原子覆盖，应用正在打开该文件时会拒绝）',
-  usage: 'graphcraft init <path> [--force]',
+  summary: '新建空白 GraphCraft 工程文件（默认不覆盖已有文件；--force / -f 原子覆盖，应用正在打开该文件时会拒绝）',
+  description: '新建空白 GraphCraft 工程文件（默认不覆盖已有文件；--force / -f 原子覆盖，应用正在打开该文件时会拒绝）',
+  usage: 'graft init <path> [--force|-f]',
   mutates: true,
   access: 'write',
   params: [
     { name: 'path', type: 'string', required: true, positional: true, description: '新建工程 JSON 的路径（可相对当前目录）' },
-    { name: 'force', type: 'boolean', required: false, positional: false, flag: 'force', description: '允许覆盖已有文件（应用正在打开该文件时拒绝）' },
+    { name: 'force', type: 'boolean', required: false, positional: false, flag: 'force', description: '允许覆盖已有文件（-f 等价；应用正在打开该文件时拒绝）' },
   ],
 };
 
@@ -310,7 +408,7 @@ const APPLY_HELP = {
   id: 'apply',
   summary: '原子执行一组命令 JSON 数组（全部成功才提交；任一失败全部不生效），省略输入或传 - 时从 stdin 读取',
   description: '原子执行一组命令 JSON 数组（全部成功才提交；任一失败全部不生效），省略输入或传 - 时从 stdin 读取',
-  usage: 'graphcraft apply [ops.json|-] [--if-rev <rev>] [--project <path>]',
+  usage: 'graft apply [ops.json|-] [--if-rev <rev>] [--project <path>]',
   mutates: true,
   access: 'write',
   params: [
@@ -321,7 +419,7 @@ const APPLY_HELP = {
 
 function specialHelpData(id: 'init' | 'apply'): Record<string, unknown> {
   const base = id === 'init' ? INIT_HELP : APPLY_HELP;
-  return { ...base, exitCodes: EXIT_CODES, text: `${base.usage}\n\n${base.summary}\n\n全局参数: --project <path>  --if-rev <rev>  --format json|text  --pretty` };
+  return { ...base, exitCodes: EXIT_CODES, text: `${base.usage}\n\n${base.summary}\n\n${GLOBAL_OPTIONS_LINE}\n${OUTPUT_NOTE}` };
 }
 
 function allCommandCatalog(): Array<Record<string, unknown>> {
@@ -340,45 +438,83 @@ function commandHelpData(def: CommandDef): Record<string, unknown> {
   };
 }
 
-function emitError(error: unknown, pretty: boolean): never {
+function emitError(error: unknown, options: { pretty: boolean; json: boolean }): never {
   const cliError = error instanceof CliError ? error : cliErrorFromUnknown(error);
-  const body = {
-    ok: false,
-    error: {
-      code: cliError.code,
-      message: cliError.message,
-      ...(cliError.details !== undefined ? { details: cliError.details } : {}),
-    },
-  };
-  process.stderr.write(JSON.stringify(body, null, pretty ? 2 : 0) + '\n');
+  if (options.json) {
+    const body = {
+      ok: false,
+      error: {
+        code: cliError.code,
+        message: cliError.message,
+        ...(cliError.details !== undefined ? { details: cliError.details } : {}),
+      },
+    };
+    process.stderr.write(JSON.stringify(body, null, options.pretty ? 2 : 0) + '\n');
+  } else {
+    const lines = [`graft: ${cliError.message}`];
+    const details = cliError.details;
+    if (details && typeof details === 'object' && Array.isArray((details as { errors?: unknown }).errors)) {
+      for (const item of (details as { errors: unknown[] }).errors) lines.push(`  - ${String(item)}`);
+    }
+    if (cliError.code === 'USAGE_ERROR' || cliError.exitCode === 2) {
+      lines.push("Try 'graft --help' for more information.");
+    }
+    process.stderr.write(lines.join('\n') + '\n');
+  }
   process.exit(cliError.exitCode);
+}
+
+/** 解析失败时的输出格式判断：显式请求了 JSON（--json / --format json / --format=json）才用 JSON 错误。 */
+function errorOptions(argv: string[]): { pretty: boolean; json: boolean } {
+  try {
+    const parsed = parseGlobals(argv);
+    return { pretty: parsed.pretty, json: parsed.format === 'json' };
+  } catch {
+    return { pretty: false, json: detectJsonRequest(argv) };
+  }
+}
+
+/** 按第一个 `--`（parseGlobals 保留的终止标记）切分保留 token。 */
+function splitTerminator(tokens: string[]): { head: string[]; tail: string[] } {
+  const marker = tokens.indexOf('--');
+  if (marker < 0) return { head: tokens, tail: [] };
+  return { head: tokens.slice(0, marker), tail: tokens.slice(marker + 1) };
 }
 
 async function run(argv: string[]): Promise<void> {
   const options = parseGlobals(argv);
-  const tokens = options.rest;
+  const { head, tail } = splitTerminator(options.rest);
+  // tail 是 `--` 之后的位置参数；head 是 `--` 之前的命令与参数 token。
 
-  const emit = (payload: Record<string, unknown>): void => {
-    process.stdout.write(formatSuccess(payload, options) + '\n');
+  const emit = (payload: Record<string, unknown>, context: SuccessContext = {}): void => {
+    process.stdout.write(formatSuccess(payload, options, context) + '\n');
   };
 
   if (options.version) {
-    emit({ ok: true, command: '__version__', data: { name: 'graphcraft', version: CLI_VERSION, node: process.version } });
+    emit({ ok: true, command: '__version__', data: { name: 'graft', version: CLI_VERSION, node: process.version } });
     return;
   }
 
   // help / guide / commands（不需要工程）
-  if (tokens[0] === 'guide') {
-    if (tokens.length > 1) throw new CliError('USAGE_ERROR', 'guide 不接受额外参数', 2);
+  if (head[0] === 'guide') {
+    if (options.help) {
+      emit({ ok: true, command: '__help__', data: globalHelpData() });
+      return;
+    }
+    if (head.length > 1 || tail.length > 0) throw new CliError('USAGE_ERROR', 'guide 不接受额外参数', 2);
     emit({ ok: true, command: '__guide__', data: { guide: GUIDE_TEXT, version: CLI_VERSION } });
     return;
   }
-  if (tokens[0] === 'commands') {
-    if (tokens.length > 1) throw new CliError('USAGE_ERROR', 'commands 不接受额外参数', 2);
+  if (head[0] === 'commands') {
+    if (options.help) {
+      emit({ ok: true, command: '__help__', data: globalHelpData() });
+      return;
+    }
+    if (head.length > 1 || tail.length > 0) throw new CliError('USAGE_ERROR', 'commands 不接受额外参数', 2);
     const data = {
-      name: 'graphcraft',
+      name: 'graft',
       version: CLI_VERSION,
-      usage: 'graphcraft <command> [args...] [--project <path>] [--if-rev <rev>] [--format json|text] [--pretty]',
+      usage: GLOBAL_USAGE,
       commands: allCommandCatalog(),
       exitCodes: EXIT_CODES,
       text: allCommandCatalog().map((item) => `${String(item.usage)}`).join('\n'),
@@ -386,8 +522,8 @@ async function run(argv: string[]): Promise<void> {
     emit({ ok: true, command: '__commands__', data });
     return;
   }
-  if (tokens[0] === 'help') {
-    const rest = tokens.slice(1);
+  if (head[0] === 'help') {
+    const rest = [...head.slice(1), ...tail];
     if (rest.length === 0) {
       emit({ ok: true, command: '__help__', data: globalHelpData() });
       return;
@@ -396,6 +532,13 @@ async function run(argv: string[]): Promise<void> {
     if (rest.length === 1 && (rest[0] === 'init' || rest[0] === 'apply')) {
       emit({ ok: true, command: '__command_help__', data: specialHelpData(rest[0]) });
       return;
+    }
+    if (rest.length === 1 && NOUNS.has(rest[0])) {
+      const group = commandGroupHelpData(rest[0]);
+      if (group) {
+        emit({ ok: true, command: '__command_help__', data: group });
+        return;
+      }
     }
     let def: CommandDef | undefined;
     if (rest.length === 1) {
@@ -411,21 +554,25 @@ async function run(argv: string[]): Promise<void> {
 
   // --help 绝不能执行命令（尤其 apply 不能读 stdin / init 不能写文件）。
   if (options.help) {
-    if (tokens[0] === 'init' || tokens[0] === 'apply') {
-      emit({ ok: true, command: '__command_help__', data: specialHelpData(tokens[0]) });
+    if (head[0] === 'init' || head[0] === 'apply') {
+      emit({ ok: true, command: '__command_help__', data: specialHelpData(head[0]) });
       return;
     }
-    if (tokens.length === 0 || tokens[0] === 'guide' || tokens[0] === 'commands' || tokens[0] === 'help') {
-      emit({ ok: true, command: '__help__', data: globalHelpData() });
-      return;
+    if (head.length === 1 && NOUNS.has(head[0])) {
+      const group = commandGroupHelpData(head[0]);
+      if (group) {
+        emit({ ok: true, command: '__command_help__', data: group });
+        return;
+      }
     }
   }
 
   // init（不要求 --project，位置参数 path 优先）
-  if (tokens[0] === 'init') {
-    if (tokens.length > 2) throw new CliError('USAGE_ERROR', 'init 只接受一个路径参数', 2);
-    const rawPath = tokens[1] ?? options.project ?? process.env.GRAPHCRAFT_PROJECT;
-    if (!rawPath) throw new CliError('USAGE_ERROR', '用法：graphcraft init <path>', 2);
+  if (head[0] === 'init') {
+    const positionals = [...head.slice(1), ...tail];
+    if (positionals.length > 1) throw new CliError('USAGE_ERROR', 'init 只接受一个路径参数', 2);
+    const rawPath = positionals[0] ?? options.project ?? process.env.GRAPHCRAFT_PROJECT;
+    if (!rawPath) throw new CliError('USAGE_ERROR', '用法：graft init <path>', 2);
     const projectPath = resolveProjectPath(rawPath);
     if (options.force && fs.existsSync(projectPath)) {
       const ownerState = await probeProjectOwner(projectPath);
@@ -443,37 +590,40 @@ async function run(argv: string[]): Promise<void> {
       ok: true,
       rev: result.rev,
       data: { path: projectPath, name: result.name, created: true, overwritten: options.force === true },
-    });
+    }, { command: 'init' });
     return;
   }
 
   // apply（批量原子）
-  if (tokens[0] === 'apply') {
-    const rawOps = parseApplyOps(tokens.slice(1));
+  if (head[0] === 'apply') {
+    const rawOps = parseApplyOps([...head.slice(1), ...tail]);
+    const batchCommands = rawOps.map((op) => op.command);
     const projectPath = resolveProjectPath(options.project ?? process.env.GRAPHCRAFT_PROJECT ?? '');
     const mutates = rawOps.some((op) => getCommandDef(op.command)?.mutates === true);
     // 先在临时空白快照上校验命令参数（不触碰工程），让用法错误尽早返回。
     // 参数语义校验仍交给正式执行（读取工程后）；这里仅通过 normalizeRequest 校验结构。
     const bridged = await runViaBridge(projectPath, rawOps, { ifRev: options.ifRev, mode: 'batch' });
     if (bridged) {
-      emit({ ok: true, rev: bridged.rev, data: bridged.data });
+      emit({ ok: true, rev: bridged.rev, data: bridged.data }, { command: 'apply', batchCommands });
       return;
     }
     const result = executeInFileMode(projectPath, rawOps, { ifRev: options.ifRev, mode: 'batch', mutates });
-    emit({ ok: true, rev: result.rev, data: result.data });
+    emit({ ok: true, rev: result.rev, data: result.data }, { command: 'apply', batchCommands });
     return;
   }
 
-  const resolved = resolveCommand(tokens);
+  const resolved = resolveCommand(head);
   if (!resolved) {
-    if (tokens.length === 0) {
+    if (head.length === 0 && tail.length === 0) {
       emit({ ok: true, command: '__help__', data: globalHelpData() });
       return;
     }
-    throw new CliError('USAGE_ERROR', `未知命令：${tokens.slice(0, 2).join(' ')}；运行 graphcraft guide 或 graphcraft commands 查看可用命令`, 2);
+    const shown = (head.length > 0 ? head : tail).slice(0, 2).join(' ');
+    throw new CliError('USAGE_ERROR', `未知命令：${shown}；运行 graft guide 或 graft commands 查看可用命令`, 2);
   }
   const { def, consumed } = resolved;
-  const remaining = tokens.slice(consumed);
+  const after = head.slice(consumed);
+  const remaining = tail.length > 0 ? [...after, '--', ...tail] : after;
   if (options.help) {
     emit({ ok: true, command: '__command_help__', data: commandHelpData(def) });
     return;
@@ -490,24 +640,11 @@ async function run(argv: string[]): Promise<void> {
   }
   const bridged = await runViaBridge(projectPath, [op], { ifRev: options.ifRev, mode: 'single' });
   if (bridged) {
-    emit({ ok: true, rev: bridged.rev, data: bridged.data });
+    emit({ ok: true, rev: bridged.rev, data: bridged.data }, { command: def.id });
     return;
   }
   const result = executeInFileMode(projectPath, [op], { ifRev: options.ifRev, mode: 'single', mutates: def.mutates });
-  emit({ ok: true, rev: result.rev, data: result.data });
+  emit({ ok: true, rev: result.rev, data: result.data }, { command: def.id });
 }
 
-const optionsForError = (() => {
-  try {
-    return parseGlobals(process.argv.slice(2)).pretty;
-  } catch {
-    return false;
-  }
-})();
-
-run(process.argv.slice(2)).catch((error) => {
-  let pretty = optionsForError;
-  try { pretty = parseGlobals(process.argv.slice(2)).pretty; } catch { /* ignore */ }
-  emitError(error, pretty);
-});
-
+run(process.argv.slice(2)).catch((error) => emitError(error, errorOptions(process.argv.slice(2))));

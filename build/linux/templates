@@ -1,0 +1,10 @@
+Template: graphcraft/add-to-path
+Type: boolean
+Default: true
+Description: Add the graft command to PATH?
+ The graft command lets scripts and AI agents edit GraphCraft project
+ files from a terminal. It runs through GraphCraft's bundled runtime and
+ does not need a separate Node.js installation.
+ .
+ Enabling this creates /usr/bin/graft, a link to the launcher bundled
+ with GraphCraft. Reconfigure later with: dpkg-reconfigure graphcraft

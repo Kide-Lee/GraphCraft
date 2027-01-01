@@ -2,7 +2,7 @@
   "name": "graphcraft",
   "productName": "GraphCraft",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "type": "module",
   "main": "electron/main.cjs",
   "author": "Kide-Lee",
@@ -71,13 +71,15 @@
     "test:v3": "npm run build && node tests/loom-v3.mjs",
     "build:cli": "node scripts/build-cli.mjs",
     "test:agent-commands": "node tests/agent-commands.mjs",
-    "test:cli": "node scripts/build-cli.mjs && node tests/cli-file.mjs",
+    "test:cli": "node scripts/build-cli.mjs && node tests/cli-file.mjs && node tests/cli-text.mjs",
+    "test:cli-text": "node scripts/build-cli.mjs && node tests/cli-text.mjs",
     "test:cli-sync": "npm run build && node tests/cli-sync.mjs",
     "prepare": "node scripts/build-cli.mjs",
     "prepack": "node scripts/build-cli.mjs",
     "test:cli-host": "node tests/cli-host.mjs",
     "test:cli-safety": "npm run build && node tests/cli-safety.mjs",
-    "test:project-file": "node tests/project-file.mjs"
+    "test:project-file": "node tests/project-file.mjs",
+    "test:installer-path": "node tests/installer-path.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
@@ -112,6 +114,6 @@
     "vite": "^8.0.0"
   },
   "bin": {
-    "graphcraft": "dist-cli/graphcraft.mjs"
+    "graft": "dist-cli/graphcraft.mjs"
   }
 }

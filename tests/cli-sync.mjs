@@ -92,7 +92,8 @@ function baseEnv(extra = {}) {
 }
 
 function runCli(args, { expectExit = 0, env = {}, timeout = 30000, input } = {}) {
-  const result = spawnSync(process.execPath, [cli, ...args], {
+  // CLI 默认输出已改为人读文本；机器契约用例显式进入 JSON 模式。
+  const result = spawnSync(process.execPath, [cli, ...args, '--format', 'json'], {
     cwd: tempRoot,
     env: baseEnv(env),
     encoding: 'utf8',
@@ -118,7 +119,7 @@ function runCli(args, { expectExit = 0, env = {}, timeout = 30000, input } = {})
 }
 
 function spawnCli(args, { env = [] } = {}) {
-  const child = spawn(process.execPath, [cli, ...args], {
+  const child = spawn(process.execPath, [cli, ...args, '--format', 'json'], {
     cwd: tempRoot,
     env: baseEnv(Object.fromEntries(env)),
   });
@@ -314,7 +315,7 @@ await check('本地 UI 端点：runtime 目录 0700 / endpoint 0600 / 无 TCP �
   assert.equal(typeof endpoint.socketPath, 'string');
   assert.ok(endpoint.socketPath.length > 0);
   assert.ok(typeof endpoint.token === 'string' && endpoint.token.length >= 32);
-  assert.equal(endpoint.appVersion, '1.0.4');
+  assert.equal(endpoint.appVersion, '1.0.5');
   assert.ok(!('port' in endpoint), '端点文件不应包含 TCP 端口');
   if (process.platform !== 'win32') {
     assert.equal(fs.statSync(runtimeDir).mode & 0o777, 0o700);
@@ -456,13 +457,13 @@ await check('CLI 写入进入 EditorController 撤销历史：Ctrl+Z 回退 CLI 
 await check('并发保护：--if-rev 过期返回退出码 4，不丢已有改动；校验失败不写文件', async () => {
   const before = readProject();
   const staleRev = '0000000000000000';
-  const add = spawnSync(process.execPath, [cli, 'element', 'add', '物品', '冲突元素', '--project', projectPath, '--if-rev', staleRev], {
+  const add = spawnSync(process.execPath, [cli, 'element', 'add', '物品', '冲突元素', '--project', projectPath, '--if-rev', staleRev, '--json'], {
     cwd: tempRoot, env: baseEnv(), encoding: 'utf8',
   });
   assert.equal(add.status, 4, `stale if-rev 应退出 4，实际 ${add.status} stderr=${add.stderr}`);
   assert.ok(!JSON.parse(fs.readFileSync(projectPath, 'utf8')).types['物品']['冲突元素']);
   assert.deepEqual(readProject(), before);
-  const bad = spawnSync(process.execPath, [cli, 'value', 'set', '物品', '铁矿石', '数量', '"bad"', '--project', projectPath], {
+  const bad = spawnSync(process.execPath, [cli, 'value', 'set', '物品', '铁矿石', '数量', '"bad"', '--project', projectPath, '--json'], {
     cwd: tempRoot, env: baseEnv(), encoding: 'utf8',
   });
   assert.equal(bad.status, 3, `校验失败应退出 3，实际 ${bad.status}`);
@@ -601,7 +602,7 @@ await check('应用关闭后 CLI 文件模式修改 → 重启应用优先加载
 
 await check('B7：应用绑定文件时 init --force 被拒绝（FILE_IN_USE），文件不被覆盖', async () => {
   const before = fs.readFileSync(projectPath, 'utf8');
-  const forced = spawnSync(process.execPath, [cli, 'init', projectPath, '--force'], {
+  const forced = spawnSync(process.execPath, [cli, 'init', projectPath, '--force', '--json'], {
     cwd: tempRoot, env: baseEnv(), encoding: 'utf8',
   });
   assert.equal(forced.status, 5, `init --force 应退出 5，实际 ${forced.status} stderr=${forced.stderr}`);
@@ -636,7 +637,7 @@ await check('桥白名单与命令参数校验：非白名单命令 / 未知参�
   }) + '\n'));
   assert.equal(badToken.error.code, 'UNAUTHORIZED');
   // CLI 侧未知命令也退出 2
-  const cliBad = spawnSync(process.execPath, [cli, 'no-such', '--project', projectPath], { cwd: tempRoot, env: baseEnv(), encoding: 'utf8' });
+  const cliBad = spawnSync(process.execPath, [cli, 'no-such', '--project', projectPath, '--json'], { cwd: tempRoot, env: baseEnv(), encoding: 'utf8' });
   assert.equal(cliBad.status, 2);
   return '白名单/参数/鉴权拒绝';
 });
