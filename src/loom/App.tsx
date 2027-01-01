@@ -162,6 +162,9 @@ const EnumSettingsPanel = lazy(() =>
 const HelpDialog = lazy(() =>
   import('./components/HelpDialog').then((module) => ({ default: module.HelpDialog })),
 );
+const AboutDialog = lazy(() =>
+  import('./components/AboutDialog').then((module) => ({ default: module.AboutDialog })),
+);
 const PluginsDialog = lazy(() =>
   import('./components/PluginsDialog').then((module) => ({ default: module.PluginsDialog })),
 );
@@ -368,6 +371,7 @@ export default function App({
   /** 双栏被两侧关闭按钮退出后为 true；重新选择任一栏语言时复位以再次进入对照。 */
   const [comparisonDismissed, setComparisonDismissed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [toast, setToast] = useState<ToastData | null>(null);
   // 旧回调的只读适配：每次读取都取控制器最新值，不保存第二份快照。
@@ -2585,7 +2589,7 @@ export default function App({
         setSettingsState(null);
         return;
       }
-      if (helpOpen) return;
+      if (helpOpen || aboutOpen) return;
       if (selectedArrowRef.current !== null) {
         event.preventDefault();
         clearSelectedArrow();
@@ -2607,7 +2611,7 @@ export default function App({
       }
       return;
     }
-    if (settingsRef.current || helpOpen) return;
+    if (settingsRef.current || helpOpen || aboutOpen) return;
     if (modifier && event.key.toLowerCase() === 's') {
       event.preventDefault();
       saveNow(true);
@@ -3124,6 +3128,7 @@ export default function App({
         onNewBlank={handleNewBlank}
         onLoadSample={handleLoadSample}
         onOpenHelp={() => setHelpOpen(true)}
+        onOpenAbout={() => setAboutOpen(true)}
         onOpenPlugins={() => setPluginsOpen(true)}
         onOpenLanguageSettings={() => setLanguageSettingsOpen(true)}
         onToggleDevTools={() => desktopGateway().toggleDevTools()}
@@ -3420,6 +3425,12 @@ export default function App({
       {helpOpen && (
         <Suspense fallback={null}>
           <HelpDialog onClose={() => setHelpOpen(false)} />
+        </Suspense>
+      )}
+
+      {aboutOpen && (
+        <Suspense fallback={null}>
+          <AboutDialog onClose={() => setAboutOpen(false)} />
         </Suspense>
       )}
 

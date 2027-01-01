@@ -1150,4 +1150,8 @@ export const es: Record<string, string> = {
   '合并的 {count} 条引用': '{count} referencias combinadas',
   '锁定比例': 'Bloquear proporción',
   '解锁比例': 'Desbloquear proporción',
+  '关于': 'Acerca de',
+  '版本': 'Versión',
+  '作者': 'Autor',
+  '版权声明': 'Derechos de autor',
 };

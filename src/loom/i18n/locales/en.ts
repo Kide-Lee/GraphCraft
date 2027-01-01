@@ -1155,4 +1155,8 @@ export const en: Record<string, string> = {
   '合并的 {count} 条引用#one': '{count} reference merged',
   '锁定比例': 'Lock ratio',
   '解锁比例': 'Unlock ratio',
+  '关于': 'About',
+  '版本': 'Version',
+  '作者': 'Author',
+  '版权声明': 'Copyright',
 };

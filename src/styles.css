@@ -1725,6 +1725,61 @@ html[data-theme='light'] .multi-action-bar {
   width: min(680px, 100%);
 }
 
+.about-dialog {
+  width: min(420px, 100%);
+}
+
+.about-body {
+  display: grid;
+  gap: 14px;
+  padding: 0 24px 20px;
+}
+
+.about-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.about-logo {
+  display: block;
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+
+.about-rows {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+}
+
+.about-row {
+  display: grid;
+  grid-template-columns: minmax(72px, max-content) 1fr;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.about-row dt {
+  color: var(--text-3);
+  font-size: var(--gc-font-body);
+}
+
+.about-row dd {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--gc-font-body);
+  overflow-wrap: anywhere;
+}
+
+.about-version {
+  color: var(--accent);
+  font-family: var(--gc-font-mono);
+  font-weight: 600;
+}
+
 .plugins-dialog {
   width: min(720px, calc(100vw - 32px));
   max-height: min(720px, calc(100vh - 32px));

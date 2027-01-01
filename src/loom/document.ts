@@ -147,6 +147,7 @@ import {
   containerMemberParticipates,
   containerMemberRect,
   containerOwnerForRect,
+  containerVisualRect,
   dedupeContainerMembers,
   docReferenceArrowEndpoints,
   elementRect,
@@ -4115,6 +4116,8 @@ function reassignContainerMember(
 
 /**
  * R3：对象位置落定（拖动结束 / 创建 / 粘贴）→ 对 targets 重新确定归属（排他，R2）。
+ * 归属按容器视觉矩形判定（收起容器用收起盒、展开容器用数据矩形），避免卡片落在
+ * 收起盒旁却被不可见的展开数据矩形吞掉。
  * 旧容器移除、新容器加入、无归属只移除；不影响其它对象的成员关系。
  * 旧文档容器（members 缺省）先按 R2 一次性迁移为显式成员。
  * 无任何实际变化时返回原 state 引用；targets 为空时直接返回原 state。
@@ -4132,7 +4135,7 @@ export function settleContainerMembership(
     let containers = sheet.containers;
     for (const member of members) {
       const rect = containerMemberAssignableRect(state.doc, sheet, member);
-      const owner = rect ? containerOwnerForRect(sheet, rect) : null;
+      const owner = rect ? containerOwnerForRect(sheet, rect, { visual: true }) : null;
       containers = reassignContainerMember(containers, member, owner ? owner.id : null);
     }
     if (containers === sheet.containers) return sheet;
@@ -4145,7 +4148,7 @@ export function settleContainerMembership(
  * - 退出：该容器 members 中「可参与判定（当前页可见 / 类型存在）」且中心不再落入新数据矩形的
  *   对象移除，再按 R2 重新判定归属；隐藏 / 不可见的成员即使中心落出缩小后的新矩形也保留成员资格
  *   （成员资格不随收起、隐藏、几何位置自动变化）；
- * - 纳入：当前没有任何容器归属、中心落入新矩形的可见对象加入该容器；
+ * - 纳入：当前没有任何容器归属、中心落入该容器视觉矩形（收起态为收起盒）的可见对象加入该容器；
  * - 已有归属其它容器的对象不动；成员仍在新矩形内则保持。
  * 旧文档容器先迁移为显式成员。无任何实际变化时返回原 state 引用。
  */
@@ -4164,6 +4167,8 @@ export function settleContainerResize(
     if (targetIndex < 0) return rawSheet;
     const target = containers[targetIndex];
     const area: Rect = { x: target.x, y: target.y, w: target.w, h: target.h };
+    // 纳入区域跟随容器视觉矩形：收起态只认收起盒，避免经右栏改宽高时吞掉收起盒外的卡片。
+    const includeArea: Rect = containerVisualRect(target);
     const currentMembers = Array.isArray(target.members) ? target.members : [];
     const kept: ContainerMemberRef[] = [];
     const exits: ContainerMemberRef[] = [];
@@ -4188,7 +4193,7 @@ export function settleContainerResize(
     }
     for (const member of exits) {
       const rect = containerMemberAssignableRect(state.doc, sheet, member);
-      const owner = rect ? containerOwnerForRect(sheet, rect) : null;
+      const owner = rect ? containerOwnerForRect(sheet, rect, { visual: true }) : null;
       containers = reassignContainerMember(
         containers,
         member,
@@ -4206,7 +4211,7 @@ export function settleContainerResize(
       const key = containerMemberKey(member);
       if (owned.has(key)) continue;
       const rect = containerMemberAssignableRect(state.doc, sheet, member);
-      if (!rect || !centerInsideRect(rect, area)) continue;
+      if (!rect || !centerInsideRect(rect, includeArea)) continue;
       const updated = containers.slice();
       const current = updated[targetIndex];
       updated[targetIndex] = {

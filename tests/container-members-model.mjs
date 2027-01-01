@@ -15,6 +15,11 @@
  * 10. S2：混合文档（旧容器 + 显式容器）导出先迁移成员，代理投影 / 保留 / 成员写出保持一致；
  * 11. S5：损坏数据跨容器重复声明同一成员 → 按 R2 归唯一容器，再次 reconcile 引用稳定。
  * 12. S1 补：未经 reconcile 的损坏快照中失效成员引用在 R4 落定后被移除，隐藏成员仍保留。
+ * 13. R3 视觉落定：收起容器只认收起盒，不吞展开数据矩形内但收起盒外的卡片。
+ * 14. R3 视觉落定：多个收起容器重叠取视觉面积最小者；并列取先出现者。
+ * 15. R4 视觉纳入：收起容器改宽高不吞收起盒外的无主卡片；退出判定仍按数据矩形。
+ * 16. R4 退出重新归属按视觉矩形：不并入收起盒外的数据矩形容器。
+ * 17. 迁移默认语义：旧文档收起容器仍按展开数据矩形迁移成员（防御断言）。
  *
  * 用法：node tests/container-members-model.mjs   （失败退出码 1）
  */
@@ -960,6 +965,203 @@ check('12. S1 补：未经 reconcile 的损坏快照，失效成员引用在 R4 
       .sort(),
     ['hidden', 'stay'],
     '重新显示后隐藏成员仍是成员',
+  );
+});
+
+/* ── 13. R3 视觉落定：收起容器只认收起盒 ─────────────────── */
+
+check('13. R3 视觉落定：收起容器只认收起盒，中心在展开数据矩形内但不吞卡片；收起盒内成为成员', () => {
+  const doc = makeDoc(['outside', 'inside', 'below']);
+  const cCollapsed = { ...container('cCollapsed', { x: 0, y: 0, w: 400, h: 300 }, []), collapsed: true };
+  let state = snap(
+    doc,
+    makeSheet({
+      positions: { outside: { x: 0, y: 0 }, inside: { x: 0, y: 0 }, below: { x: 0, y: 0 } },
+      containers: [cCollapsed],
+    }),
+  );
+  // 收起盒：右上角对齐，最大 240×148 → { x: 160, y: 0, w: 240, h: 148 }；数据矩形 { 0, 0, 400, 300 }。
+  assert.deepEqual(
+    geometryMod.containerVisualRect(containerOf(state, 'cCollapsed')),
+    { x: 160, y: 0, w: 240, h: 148 },
+    '收起容器视觉矩形为右上角收起盒',
+  );
+  state = placeCardCenter(state, 'outside', 80, 80); // 数据矩形内、收起盒左侧外
+  state = placeCardCenter(state, 'inside', 280, 80); // 收起盒内
+  state = placeCardCenter(state, 'below', 280, 200); // 数据矩形内、收起盒下方外
+  const sheet = sheetOf(state);
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'outside')).id,
+    'cCollapsed',
+    '默认语义仍按数据矩形（迁移 / R2 不变）',
+  );
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'outside'), { visual: true }),
+    null,
+    '视觉落定：收起盒外不命中',
+  );
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'inside'), { visual: true }).id,
+    'cCollapsed',
+    '视觉落定：收起盒内命中',
+  );
+  state = settleElements(state, 'outside', 'inside', 'below');
+  assert.equal(hasMember(state, 'cCollapsed', elementMember('outside')), false, '收起盒左侧外的卡片不被吞');
+  assert.equal(hasMember(state, 'cCollapsed', elementMember('below')), false, '收起盒下方外的卡片不被吞');
+  assert.equal(hasMember(state, 'cCollapsed', elementMember('inside')), true, '收起盒内的卡片成为成员');
+  assert.deepEqual(
+    containerOf(state, 'cCollapsed').members,
+    [elementMember('inside')],
+    '只有收起盒内卡片成为成员',
+  );
+  const containerAfter = containerOf(state, 'cCollapsed');
+  assert.deepEqual(
+    [containerAfter.x, containerAfter.y, containerAfter.w, containerAfter.h],
+    [0, 0, 400, 300],
+    '落定不修改容器数据矩形',
+  );
+  assert.equal(containerAfter.collapsed, true, '落定不改变收起状态');
+});
+
+/* ── 14. R3 视觉落定：多个收起容器重叠 ───────────────────── */
+
+check('14. R3 视觉落定：多个收起容器重叠取视觉面积最小；面积并列取先出现者', () => {
+  const doc = makeDoc(['A', 'B']);
+  const p = { ...container('P', { x: 0, y: 0, w: 240, h: 150 }, []), collapsed: true };
+  const q = { ...container('Q', { x: 50, y: 0, w: 300, h: 130 }, []), collapsed: true };
+  const t1 = { ...container('T1', { x: 500, y: 0, w: 240, h: 148 }, []), collapsed: true };
+  const t2 = { ...container('T2', { x: 600, y: 0, w: 240, h: 148 }, []), collapsed: true };
+  let state = snap(
+    doc,
+    makeSheet({
+      positions: { A: { x: 0, y: 0 }, B: { x: 0, y: 0 } },
+      containers: [p, q, t1, t2],
+    }),
+  );
+  state = placeCardCenter(state, 'A', 175, 60); // 同时在 P / Q 收起盒内
+  state = placeCardCenter(state, 'B', 650, 60); // 同时在 T1 / T2 收起盒内
+  const sheet = sheetOf(state);
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'A')).id,
+    'P',
+    '默认数据矩形面积：P(240×150=36000) < Q(300×130=39000) → P',
+  );
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'A'), { visual: true }).id,
+    'Q',
+    '视觉面积：Q(240×130=31200) < P(240×148=35520) → Q，即使 Q 后出现',
+  );
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'B'), { visual: true }).id,
+    'T1',
+    '视觉面积并列取 sheet.containers 中先出现者',
+  );
+  state = settleElements(state, 'A', 'B');
+  assert.equal(hasMember(state, 'Q', elementMember('A')), true, 'A 归视觉面积最小的 Q');
+  assert.equal(hasMember(state, 'P', elementMember('A')), false, 'P 不保留 A');
+  assert.equal(hasMember(state, 'T1', elementMember('B')), true, 'B 归先出现的 T1');
+  assert.equal(hasMember(state, 'T2', elementMember('B')), false, 'B 不归后出现的 T2');
+});
+
+/* ── 15. R4 视觉纳入：收起容器改宽高不吞卡片 ─────────────── */
+
+check('15. R4 视觉纳入：收起容器改宽高不吞收起盒外无主卡片；退出判定仍按数据矩形', () => {
+  const doc = makeDoc(['keep', 'outside', 'insideVisual']);
+  const cC = { ...container('cC', { x: 0, y: 0, w: 600, h: 400 }, [elementMember('keep')]), collapsed: true };
+  let state = snap(
+    doc,
+    makeSheet({
+      positions: { keep: { x: 0, y: 0 }, outside: { x: 0, y: 0 }, insideVisual: { x: 0, y: 0 } },
+      containers: [cC],
+    }),
+  );
+  state = placeCardCenter(state, 'keep', 100, 200); // 新数据矩形内、新收起盒外
+  state = placeCardCenter(state, 'outside', 260, 250); // 新数据矩形内、新收起盒下方外
+  state = placeCardCenter(state, 'insideVisual', 150, 60); // 新收起盒内
+  state = documentMod.updateContainer(state, SHEET_ID, 'cC', { w: 300, h: 300 });
+  // 改宽高后：数据矩形 {0,0,300,300}，收起盒 {60,0,240,148}。
+  assert.deepEqual(
+    geometryMod.containerVisualRect(containerOf(state, 'cC')),
+    { x: 60, y: 0, w: 240, h: 148 },
+    '改宽高后收起盒仍右上角对齐',
+  );
+  const sheet = sheetOf(state);
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'outside')).id,
+    'cC',
+    '默认数据矩形语义下 outside 仍在容器内（证明由视觉判定挡住吞卡片）',
+  );
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'outside'), { visual: true }),
+    null,
+    '视觉判定下 outside 在收起盒外',
+  );
+  state = documentMod.settleContainerResize(state, SHEET_ID, 'cC');
+  assert.equal(hasMember(state, 'cC', elementMember('outside')), false, '收起盒外的无主卡片不被纳入');
+  assert.equal(hasMember(state, 'cC', elementMember('insideVisual')), true, '收起盒内的无主卡片被纳入');
+  assert.equal(hasMember(state, 'cC', elementMember('keep')), true, '已有成员即使在收起盒外也按数据矩形保留');
+  assert.deepEqual(
+    containerOf(state, 'cC').members.map((member) => member.name).sort(),
+    ['insideVisual', 'keep'],
+    '只新增收起盒内的无主卡片',
+  );
+});
+
+/* ── 16. R4 退出重新归属按视觉矩形 ───────────────────────── */
+
+check('16. R4 退出重新归属按视觉矩形：不并入收起盒外的数据矩形容器', () => {
+  const doc = makeDoc(['mover']);
+  const target = container('target', { x: 0, y: 0, w: 400, h: 300 }, [elementMember('mover')]);
+  const collapsed = { ...container('collapsed', { x: 150, y: 0, w: 200, h: 200 }, []), collapsed: true };
+  const wide = container('wide', { x: 100, y: 50, w: 300, h: 250 }, []);
+  let state = snap(
+    doc,
+    makeSheet({ positions: { mover: { x: 0, y: 0 } }, containers: [target, collapsed, wide] }),
+  );
+  state = placeCardCenter(state, 'mover', 200, 150);
+  state = documentMod.updateContainer(state, SHEET_ID, 'target', { w: 160, h: 100 });
+  const sheet = sheetOf(state);
+  // 收起盒 = {150, 0, 200, 148}，中心 (200,150) 在其数据矩形内、收起盒下方外。
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'mover')).id,
+    'collapsed',
+    '默认数据矩形语义：collapsed(40000) 小于 wide(75000) → collapsed',
+  );
+  assert.equal(
+    geometryMod.containerOwnerForRect(sheet, cardRectOf(state, 'mover'), { visual: true }).id,
+    'wide',
+    '视觉落定：collapsed 收起盒不命中 → wide',
+  );
+  state = documentMod.settleContainerResize(state, SHEET_ID, 'target');
+  assert.equal(hasMember(state, 'target', elementMember('mover')), false, '中心落出目标数据矩形 → 退出');
+  assert.equal(hasMember(state, 'collapsed', elementMember('mover')), false, '退出后不并入收起盒外的收起容器');
+  assert.equal(hasMember(state, 'wide', elementMember('mover')), true, '退出后归入视觉命中的 wide');
+});
+
+/* ── 17. 迁移默认语义防御 ─────────────────────────────────── */
+
+check('17. 迁移默认语义：旧文档收起容器仍按展开数据矩形迁移成员', () => {
+  const doc = makeDoc(['a', 'b']);
+  const legacy = { ...container('legacy', { x: 0, y: 0, w: 400, h: 300 }), collapsed: true };
+  let state = snap(
+    doc,
+    makeSheet({ positions: { a: { x: 0, y: 0 }, b: { x: 0, y: 0 } }, containers: [legacy] }),
+  );
+  state = placeCardCenter(state, 'a', 80, 80); // 数据矩形内、收起盒外
+  state = placeCardCenter(state, 'b', 280, 80); // 收起盒内
+  const migrated = geometryMod.migrateLegacyContainerMembers(state.doc, sheetOf(state));
+  assert.deepEqual(
+    migrated.containers[0].members.map((member) => member.name).sort(),
+    ['a', 'b'],
+    '迁移仍按展开数据矩形把收起盒外的 a 写入成员（与旧 UI 测试一致）',
+  );
+  assert.deepEqual(
+    geometryMod
+      .containerMembers(state.doc, sheetOf(state), 'legacy')
+      .elements.map((ref) => ref.name)
+      .sort(),
+    ['a', 'b'],
+    '无显式 members 的旧几何回退仍按数据矩形判定',
   );
 });
 

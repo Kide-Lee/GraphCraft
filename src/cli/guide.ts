@@ -1,5 +1,5 @@
 /** Agent 指南与版本信息（`graphcraft guide` 与 skills/graphcraft-cli/SKILL.md 保持同步）。 */
-export const CLI_VERSION = '1.0.3';
+export const CLI_VERSION = '1.0.4';
 
 export const EXIT_CODES: Record<string, string> = {
   '0': '成功',

@@ -486,20 +486,37 @@ export function centerInsideRect(rect: Rect, area: Rect): boolean {
   return cx >= area.x && cx <= area.x + area.w && cy >= area.y && cy <= area.y + area.h;
 }
 
+export interface ContainerOwnerOptions {
+  /**
+   * true：按容器当前视觉矩形判定（收起容器用右上角收起盒，展开 / 未设置用数据矩形）；
+   * false / 省略：只按容器数据矩形 x/y/w/h 判定（R2 与旧文档迁移的默认语义）。
+   */
+  visual?: boolean;
+}
+
 /**
- * 对象按中心点应当归属的容器（R2）：只看容器数据矩形 x/y/w/h（与是否收起无关），
- * 命中多个取展开矩形面积 w*h 最小者，面积并列取 sheet.containers 中先出现者。
+ * 对象按中心点应当归属的容器（R2 / 视觉落定）：
+ * - 默认只看容器数据矩形 x/y/w/h（与是否收起无关），供迁移与 R2 既有语义使用；
+ * - options.visual=true 时改用 containerVisualRect（收起容器按收起盒矩形）；
+ * 命中多个取判定矩形面积 w*h 最小者，面积并列取 sheet.containers 中先出现者。
  * 没有命中 / 矩形含非有限坐标时返回 null。
  */
-export function containerOwnerForRect(sheet: SheetMeta, rect: Rect): ContainerState | null {
+export function containerOwnerForRect(
+  sheet: SheetMeta,
+  rect: Rect,
+  options?: ContainerOwnerOptions,
+): ContainerState | null {
+  const visual = options?.visual === true;
   const containers = Array.isArray(sheet.containers) ? sheet.containers : [];
   let owner: ContainerState | null = null;
   let bestArea = Infinity;
   for (const container of containers) {
     if (!container) continue;
-    const area: Rect = { x: container.x, y: container.y, w: container.w, h: container.h };
+    const area: Rect = visual
+      ? containerVisualRect(container)
+      : { x: container.x, y: container.y, w: container.w, h: container.h };
     if (!centerInsideRect(rect, area)) continue;
-    const size = container.w * container.h;
+    const size = area.w * area.h;
     if (!Number.isFinite(size)) continue;
     // 严格小于才替换：面积并列时保留先出现的容器。
     if (size < bestArea) {
